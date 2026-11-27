@@ -24,6 +24,7 @@ import psycopg
 import structlog
 from psycopg.types.json import Jsonb
 
+from app import progress
 from app.defect import gates as gate_rules
 from app.defect.pipeline import FixOutcome, FixRunFailed, FixSettings, run_fix
 from app.defect.policy import DefectPolicy, RunnerPolicy
@@ -312,9 +313,12 @@ class FixWorker:
         fixes_enabled: bool = True,
         starters_enabled: bool = False,
         after_answer: Callable[[str, str], object] | None = None,
+        progress_sink: progress.ProgressSink | None = None,
     ) -> None:
         # RPT-02: called with (project, ticket) once a run is answered. It must not raise.
         self._after_answer = after_answer
+        # Run page: where a run's stages are written as they are reached. None writes nothing.
+        self._progress = progress_sink
         # One worker takes every deep request; which kinds it works on is configuration
         # (DEFECT_PIPELINE_ENABLED, STARTER_PIPELINE_ENABLED). The other kind is answered
         # BLOCKED, as it would be when it arrives.
@@ -338,7 +342,13 @@ class FixWorker:
 
     def _process(self, claimed: ClaimedFix) -> None:
         log = structlog.get_logger()
-        with claimed.event.logging_scope():
+        with (
+            claimed.event.logging_scope(),
+            progress.progress_scope(self._progress, claimed.request.run_id, claimed.attempt),
+        ):
+            progress.record(
+                "fix_claimed", "intelligence", attempt=claimed.attempt, max_attempts=MAX_ATTEMPTS
+            )
             log.info(
                 "fix_claimed",
                 attempt=claimed.attempt,
@@ -385,6 +395,14 @@ class FixWorker:
                         )
                         if spent is not None:
                             insert_calls(connection, claimed.request.run_id, spent)
+                    progress.record(
+                        "attempt_failed",
+                        "intelligence",
+                        "failed",
+                        error_type=cause,
+                        attempt=claimed.attempt,
+                        retry_in_seconds=delay,
+                    )
                     log.warning(
                         "fix_deferred",
                         error_type=cause,
@@ -425,6 +443,12 @@ class FixWorker:
                 outcome = failed_fix(claimed, self._settings)
                 with self._connect() as connection:
                     stored = store(connection, claimed, outcome, self._context)
+            progress.record(
+                "fix_stored",
+                "database",
+                state=outcome.result.state,
+                verdict=outcome.result.verdict,
+            )
             log.info(
                 "fix_answered" if stored else "fix_already_answered",
                 fix_id=str(outcome.result.fix_id),

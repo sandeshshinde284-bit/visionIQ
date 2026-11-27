@@ -27,6 +27,7 @@ from dataclasses import dataclass
 
 import structlog
 
+from app import progress
 from app.brief import guidance as guidance_rules
 from app.brief import risk as risk_rules
 from app.brief.history import BriefSources, HistoryFacts
@@ -206,6 +207,16 @@ def build_brief(
                 total_ms=int((clock() - started) * 1000),
             ),
         )
+        progress.record(
+            "brief_built",
+            "intelligence",
+            state=brief.state,
+            risk_band=risk.band,
+            advice=len(advice),
+            evidence=len(evidence),
+            reason_codes=list(reasons),
+            duration_ms=brief.timings.total_ms,
+        )
         log.info(
             "brief_built",
             state=brief.state,
@@ -236,12 +247,20 @@ def build_brief(
     flags.extend(scan("ticket", f"{ticket.title}\n{ticket.text}"))
 
     step = clock()
+    progress.record("history_search", "database", "started")
     bundle = sources.search(
         f"{ticket.title}\n{ticket.text}", exclude=[ticket.item_key], limit=settings.evidence_limit
     )
     retrieval_ms = int((clock() - step) * 1000)
     snapshot_id = bundle.snapshot_id
     evidence, evidence_ids = _evidence(bundle)
+    progress.record(
+        "history_search",
+        "database",
+        evidence=len(evidence),
+        lessons=len(bundle.lessons),
+        duration_ms=retrieval_ms,
+    )
     for item in evidence:
         flags.extend(scan(item.id, f"{item.title}\n{item.snippet}"))
     if flags:
@@ -327,7 +346,15 @@ def build_brief(
     )
     step = clock()
     task = TaskKind.ENHANCEMENT_APPROACH if enhancement else TaskKind.BRIEF_DRAFT
+    progress.record("brief_draft", "model", "started")
     draft = gateway.generate(task, context, ledger)
+    progress.record(
+        "brief_draft",
+        "model",
+        "done" if draft.result is not None else "failed",
+        model=draft.result.model_id if draft.result is not None else None,
+        duration_ms=int((clock() - step) * 1000),
+    )
     if draft.result is None:
         generation_ms = int((clock() - step) * 1000)
         reasons.append(draft.reason or "llm_unavailable")
@@ -389,6 +416,7 @@ def build_brief(
         # v1.11 routing: a second opinion on guidance when other repositories depend on this one.
         signals_for_review.add(guidance_rules.ESCALATE_CROSS_REPOSITORY)
     if advice and signals_for_review and drafted_by is not None:
+        progress.record("brief_check", "model", "started")
         review = gateway.escalate(
             task,
             TaskKind.EVIDENCE_CRITIQUE,
@@ -402,6 +430,12 @@ def build_brief(
             ledger,
             signals_for_review,
             drafted_by,
+        )
+        progress.record(
+            "brief_check",
+            "model",
+            "done" if review.result is not None else "failed",
+            model=review.result.model_id if review.result is not None else None,
         )
         if review.result is not None:
             reviewed_by = review.result.provider

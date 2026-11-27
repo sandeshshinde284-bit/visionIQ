@@ -176,6 +176,9 @@ class Settings(BaseSettings):
     # The API records the posted comment and the pull request after a run is answered. The
     # report is written once more when it has, within this many seconds. 0: no second writing.
     report_follow_up_seconds: int = 180
+    # Run page: write each stage of a run to knowledge.run_progress as it is reached, so the
+    # API can show a run while it is running. Off (the default) writes nothing.
+    run_progress_enabled: bool = False
     # LLM_MODE=offline only: prepared test and patch answers for a demo (see app/defect/cli.py).
     defect_offline_script: Path | None = None
 

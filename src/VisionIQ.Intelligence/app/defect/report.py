@@ -180,7 +180,7 @@ def ticket_name(title: str, ticket_id: str) -> str:
     title starts "Bug 117024: [VisionIQ E2E] ...", so the PR title named the ticket twice and
     carried the ticket's tags."""
     text = " ".join(title.split())
-    own_id = rf"^[A-Za-z][A-Za-z ]{{0,30}}?\s+#?{re.escape(ticket_id)}\s*[:\-–]\s*"
+    own_id = rf"^[A-Za-z][A-Za-z ]{{0,30}}?\s+#?{re.escape(ticket_id)}\s*[:\-\u2013]\s*"
     text = re.sub(own_id, "", text)
     return _TAGS.sub("", text).strip()
 

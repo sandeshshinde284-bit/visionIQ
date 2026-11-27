@@ -19,6 +19,7 @@ import psycopg
 import structlog
 from psycopg.types.json import Jsonb
 
+from app import progress
 from app.brief.history import BriefSources
 from app.brief.pipeline import BriefOutcome, BriefRequest, BriefSettings, build_brief
 from app.brief.schema import Brief, Generation, Risk, RiskFactor, TicketRef, Timings
@@ -240,9 +241,12 @@ class AnalysisWorker:
         settings: BriefSettings,
         context: EventContext,
         after_answer: Callable[[str, str], object] | None = None,
+        progress_sink: progress.ProgressSink | None = None,
     ) -> None:
         # RPT-02: called with (project, ticket) once a run is answered. It must not raise.
         self._after_answer = after_answer
+        # Run page: where a run's stages are written as they are reached. None writes nothing.
+        self._progress = progress_sink
         self._connect = connect
         self._sources_for = sources_for
         self._gateway = gateway
@@ -259,7 +263,11 @@ class AnalysisWorker:
 
     def _process(self, claimed: ClaimedRequest) -> None:
         log = structlog.get_logger()
-        with claimed.event.logging_scope():
+        with (
+            claimed.event.logging_scope(),
+            progress.progress_scope(self._progress, claimed.request.run_id, claimed.attempt),
+        ):
+            progress.record("brief_started", "intelligence", attempt=claimed.attempt)
             try:
                 outcome = build_brief(
                     claimed.request,
@@ -307,6 +315,7 @@ class AnalysisWorker:
                 outcome = failed_brief(claimed)
                 with self._connect() as connection:
                     stored = store(connection, claimed, outcome, self._context)
+            progress.record("brief_stored", "database", state=outcome.brief.state)
             log.info(
                 "analysis_answered" if stored else "analysis_already_answered",
                 result_state=outcome.brief.state,

@@ -37,6 +37,7 @@ from typing import Any
 
 import structlog
 
+from app import progress
 from app.brief.history import TicketText
 from app.defect import gates as gate_rules
 from app.defect import guardrails, report
@@ -776,6 +777,12 @@ class _FixRun:
 
     def execute(self) -> FixOutcome:
         request = self.request
+        progress.record(
+            "fix_started",
+            "intelligence",
+            ticket_id=request.ticket.id,
+            repository_id=request.repository_id,
+        )
         _log().info(
             "fix_started",
             project_id=request.ticket.project,
@@ -844,6 +851,13 @@ class _FixRun:
         code = self._context_files(ticket, files)
         self._rate_complexity(code)
         described = self.runner.describe()
+        progress.record(
+            "workspace_ready",
+            "intelligence",
+            runner=described.kind,
+            baseline_files=len(files),
+            context_files=[file.path for file in code],
+        )
         _log().info(
             "fix_workspace_ready",
             runner=described.kind,
@@ -905,6 +919,7 @@ class _FixRun:
 
     def _blocked(self, reason: str) -> FixOutcome:
         self.reasons.append(reason)
+        progress.record("fix_not_started", "intelligence", "failed", reason=reason)
         _log().warning("fix_not_started", reason=reason)
         return self._finish("BLOCKED", "BLOCKED")
 
@@ -1025,6 +1040,13 @@ class _FixRun:
             )
             _log().warning("fix_task_not_published", reason=type(error).__name__)
             return None
+        progress.record(
+            "local_task_published",
+            "developer_machine",
+            "started",
+            wait_seconds=int(wait),
+            deadline_epoch=task["deadline_epoch"],
+        )
         _log().info(
             "fix_task_published",
             task=task_name,
@@ -1047,11 +1069,27 @@ class _FixRun:
                 f"No developer machine took the fix within {int(wait // 60)} minutes, so "
                 f"{self._instead}."
             )
+            progress.record(
+                "local_fallback_cloud",
+                "developer_machine",
+                "failed",
+                waited_ms=self.fix_ms,
+                backup=self.settings.local_backup,
+            )
             _log().warning("fix_task_unanswered", waited_ms=self.fix_ms)
             return None
         result, problem = parse_result(raw, run_id, request.base_commit_sha)
         if result is None:
             return self._local_unused(problem)
+        progress.record(
+            "local_result_received",
+            "developer_machine",
+            result_status=result.status,
+            tests=[test.path for test in result.tests],
+            changes=[change.path for change in result.changes],
+            agent=result.agent.name,
+            waited_ms=self.fix_ms,
+        )
         _log().info(
             "fix_local_result_received",
             status=result.status,
@@ -1076,6 +1114,12 @@ class _FixRun:
             self.limitations.append(f"{said} The cloud fixer ran instead, as the backup.")
         else:
             self.limitations.append(f"{said} No fix was made: {_NO_BACKUP}.")
+        progress.record(
+            "local_fallback_cloud",
+            "developer_machine",
+            "failed",
+            backup=self.settings.local_backup,
+        )
         _log().warning("fix_local_result_refused", reason=problem)
 
     @property
@@ -1200,6 +1244,14 @@ class _FixRun:
             baseline,
         )
         paths = [file.path for file in checked.files]
+        progress.record(
+            "fix_checked",
+            "intelligence",
+            "done" if checked.status == "PASS" else "failed",
+            iteration=1,
+            policy_status=checked.status,
+            files=paths,
+        )
         _log().info(
             "fix_patch_checked",
             iteration=1,
@@ -1279,6 +1331,7 @@ class _FixRun:
             policy_status=checked.status,
             findings=list(checked.findings),
         )
+        progress.record("fix_committed", "intelligence", iteration=1, files=paths)
         _log().info("fix_candidate_committed", iteration=1, candidate_sha=sha, branch=branch)
 
         # The referee's runs, recorded as executions of a runner that is the developer's machine.
@@ -1424,6 +1477,15 @@ class _FixRun:
             first_outcome=suite.outcome,
             execution_ids=[execution],
             failure_signature=redact(broken).text if broken else None,
+        )
+        progress.record(
+            "suite_checked",
+            "developer_machine",
+            "done" if suite.outcome == "PASS" else "failed",
+            outcome=suite.outcome,
+            cases=suite.cases,
+            broken=len(suite.broken),
+            already_failing=len(suite.already_failing),
         )
         _log().info(
             "fix_suite_run",
@@ -1659,6 +1721,14 @@ class _FixRun:
             merged.extend(rest_searched[index : index + 1])
             merged.extend(rest_predicted[index : index + 1])
         merged = merged[: max(1, repo.limits.max_context_files // 2)]
+        progress.record(
+            "files_chosen",
+            "intelligence",
+            agreed=len(both),
+            searched=len(searched),
+            predicted=len(predicted),
+            files=merged,
+        )
         _log().info(
             "fix_scope_combined",
             agreed=len(both),
@@ -2081,6 +2151,16 @@ class _FixRun:
             )
             _log().warning("fix_time_budget_exhausted", execution_id=execution_id)
         else:
+            progress.record(
+                "sandbox_run",
+                "sandbox",
+                "started",
+                execution_id=execution_id,
+                purpose=purpose,
+                code="baseline" if tree == "base" else "candidate",
+                recipe=recipe,
+                test_path=test_path,
+            )
             run = self.runner.run(argv, root, min(timeout, remaining), log)
         outcome: Outcome
         if not benchmark:
@@ -2118,6 +2198,20 @@ class _FixRun:
         # pass or fail is per-item detail (LOG_LEVEL=DEBUG). The failure text stays in the run's
         # log file: test output is untrusted and is never copied into the service log.
         broken = outcome in ("ENVIRONMENT_ERROR", "TIMEOUT")
+        # The failure text was masked above; the run page shows it as the proof of the failure.
+        progress.record(
+            "sandbox_run",
+            "sandbox",
+            "failed" if broken else "done",
+            execution_id=execution_id,
+            purpose=purpose,
+            code="baseline" if tree == "base" else "candidate",
+            recipe=recipe,
+            test_path=test_path,
+            outcome=outcome,
+            duration_ms=run.duration_ms,
+            failure=signature,
+        )
         (_log().warning if broken else _log().debug)(
             "fix_execution",
             execution_id=execution_id,
@@ -2404,6 +2498,16 @@ class _FixRun:
             )
             self.limitations.extend(proposal.limitations)
             reproduced = outcome == "FAIL_TARGET_SIGNATURE"
+            progress.record(
+                "test_checked",
+                "sandbox",
+                "done" if reproduced else "failed",
+                attempt=attempt,
+                test_path=proposal.path,
+                test_id=proposal.test_id,
+                outcome=outcome,
+                execution_ids=list(last.execution_ids),
+            )
             (_log().info if reproduced else _log().warning)(
                 "fix_reproduction_attempt",
                 attempt=attempt,
@@ -2475,6 +2579,13 @@ class _FixRun:
             self.reasons.append(_REPRODUCTION_REASON.get(last.outcome, "reproduction_inconclusive"))
         elif not self.reasons:
             self.reasons.append(TEST_INVALID)
+        progress.record(
+            "not_reproduced",
+            "intelligence",
+            "failed",
+            reproducibility=self.reproduction.reproducibility,
+            reason_codes=list(self.reasons),
+        )
         _log().warning(
             "fix_not_reproduced",
             reproducibility=self.reproduction.reproducibility,
@@ -2572,6 +2683,14 @@ class _FixRun:
                 findings=list(checked.findings),
             )
             # S11-06: which rules the proposal hit. Rule codes and paths; never the change itself.
+            progress.record(
+                "fix_checked",
+                "intelligence",
+                "done" if checked.status == "PASS" else "failed",
+                iteration=iteration,
+                policy_status=checked.status,
+                files=paths,
+            )
             (_log().info if checked.status == "PASS" else _log().warning)(
                 "fix_patch_checked",
                 iteration=iteration,
@@ -2663,6 +2782,7 @@ class _FixRun:
                     "diff_truncated": len(diff) > MAX_DIFF_CHARS,
                 }
             )
+            progress.record("fix_committed", "intelligence", iteration=iteration, files=paths)
             _log().info(
                 "fix_candidate_committed",
                 iteration=iteration,
@@ -2679,6 +2799,15 @@ class _FixRun:
                 "green",
             )
             self.candidate_test = self._evidence(test.path, test.test_id, verdict)
+            progress.record(
+                "fix_tested",
+                "sandbox",
+                "done" if verdict.outcome == "PASS" else "failed",
+                iteration=iteration,
+                test_id=test.test_id,
+                outcome=verdict.outcome,
+                execution_ids=list(verdict.execution_ids),
+            )
             (_log().info if verdict.outcome == "PASS" else _log().warning)(
                 "fix_candidate_tested",
                 iteration=iteration,
@@ -2719,6 +2848,14 @@ class _FixRun:
             # DEF-04: a fix that passes the new test but breaks an old one stops here.
             self.regression = self._replay(ticket, paths, baseline, test.path, manifest)
             replayed = self.regression.tests
+            progress.record(
+                "regression_checked",
+                "sandbox",
+                "done" if self.regression.status in ("PASS", "NOT_FOUND") else "failed",
+                iteration=iteration,
+                outcome=self.regression.status,
+                tests=len(replayed),
+            )
             (_log().info if self.regression.status in ("PASS", "NOT_FOUND") else _log().warning)(
                 "fix_regression_replayed",
                 iteration=iteration,
@@ -3276,6 +3413,15 @@ class _FixRun:
             execution_ids=ids,
             failure_signature=signature,
         )
+        progress.record(
+            "suite_checked",
+            "sandbox",
+            "done" if outcome == "PASS" else "failed",
+            outcome=outcome,
+            cases=len(cases),
+            broken=len(broken),
+            already_failing=len(already),
+        )
         (_log().info if outcome == "PASS" else _log().warning)(
             "fix_suite_run",
             outcome=outcome,
@@ -3656,6 +3802,15 @@ class _FixRun:
                     )
                 }
             )
+        progress.record(
+            "fix_finished",
+            "intelligence",
+            state=state,
+            verdict=verdict,
+            reason_codes=list(result.reason_codes),
+            draft_pr=result.pull_request is not None,
+            duration_ms=result.timings.total_ms,
+        )
         structlog.get_logger().info(
             "fix_built",
             state=state,

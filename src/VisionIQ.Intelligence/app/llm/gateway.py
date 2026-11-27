@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import structlog
 from jsonschema import Draft202012Validator
 
+from app import progress
 from app.llm.prompts import CACHED_TASKS, TEMPLATES, render_user_prompt_parts
 from app.llm.routing import (
     REASON_TIER_FALLBACK,
@@ -197,12 +198,25 @@ class ModelGateway:
             output_schema=template.output_schema,
             user_prompt_stable_chars=len(stable) if kind in CACHED_TASKS else 0,
         )
+        # Before the timeout is worked out: the call's time budget starts once this is written.
+        progress.record("model_call", "model", "started", task=kind.value, model=provider.model_id)
         policy = ModelPolicy(
             timeout_seconds=max(0.1, min(self._call_timeout, ledger.budget.remaining_seconds())),
             max_output_tokens=self._max_output_tokens,
         )
         result = self._generate(provider, task, context, policy)
         ledger.budget.charge(result)
+        progress.record(
+            "model_call",
+            "model",
+            "done" if result.status == "OK" else "failed",
+            task=kind.value,
+            role=decision.role,
+            model=result.model_id,
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            duration_ms=result.elapsed_ms,
+        )
         ledger.calls.append(
             CallRecord(result, kind, decision.role, decision.reason, task.classification)
         )

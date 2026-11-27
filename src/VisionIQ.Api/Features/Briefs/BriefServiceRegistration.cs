@@ -18,8 +18,14 @@ public static class BriefServiceRegistration
         ArgumentNullException.ThrowIfNull(services);
         var options = BriefPublishOptions.FromConfiguration(configuration);
         services.AddSingleton(options);
+        var statusComments = StatusCommentsEnabled(configuration);
         if (options.Mode == BriefPublishMode.Off)
         {
+            if (statusComments)
+            {
+                throw new InvalidOperationException("STATUS_COMMENT_ENABLED=true needs BRIEF_PUBLISH_MODE record or ado.");
+            }
+
             return options;
         }
 
@@ -45,6 +51,40 @@ public static class BriefServiceRegistration
             offerStarter: provider.GetService<Starters.StarterPullRequestOptions>() is { Mode: Starters.StarterPullRequestMode.OnRequest } &&
                           provider.GetService<Fixes.FixPullRequestOptions>() is { Mode: not Fixes.FixPullRequestMode.Off }));
         services.AddHostedService<BriefPublishWorker>();
+        if (statusComments)
+        {
+            AddStatusComments(services, policy);
+        }
+
         return options;
+    }
+
+    /// <summary>
+    /// The status comment (started, brief posted, working on a fix, pull request or none): off unless
+    /// <c>STATUS_COMMENT_ENABLED=true</c>. It is delivered the way the brief is (<c>BRIEF_PUBLISH_MODE</c>), and it
+    /// links to the run page when that is on.
+    /// </summary>
+    private static bool StatusCommentsEnabled(IConfiguration configuration) =>
+        (configuration["STATUS_COMMENT_ENABLED"] ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "" or "false" => false,
+            "true" => true,
+            _ => throw new InvalidOperationException("STATUS_COMMENT_ENABLED must be true or false."),
+        };
+
+    private static void AddStatusComments(IServiceCollection services, PickupPolicy? policy)
+    {
+        services.AddSingleton<IStatusCommentStore>(provider =>
+            new PostgresStatusCommentStore(provider.GetRequiredService<NpgsqlDataSource>()));
+        services.AddSingleton<IStatusCommentPublisher>(provider =>
+            provider.GetRequiredService<IBriefCommentPublisher>() as IStatusCommentPublisher
+            ?? new RecordingStatusCommentPublisher());
+        services.AddSingleton(provider => new StatusCommentReconciler(
+            provider.GetRequiredService<IStatusCommentStore>(),
+            provider.GetRequiredService<IStatusCommentPublisher>(),
+            provider.GetService<RunPage.RunPageOptions>() ?? RunPage.RunPageOptions.Disabled,
+            policy,
+            provider.GetRequiredService<ILogger<StatusCommentReconciler>>()));
+        services.AddHostedService<StatusCommentWorker>();
     }
 }

@@ -35,6 +35,15 @@ def stored_access_only(item_key: str) -> bool:
 _report_publishers: dict[tuple[str, str, int], object] = {}
 
 
+def build_progress_sink(settings: Settings, connect):
+    """Where a run's stages are written while it runs (RUN_PROGRESS_ENABLED); None when off."""
+    if not settings.run_progress_enabled:
+        return None
+    from app.progress import PostgresProgressSink
+
+    return PostgresProgressSink(connect)
+
+
 def build_report_publisher(settings: Settings):
     """RPT-02: writes a ticket's report to REPORT_BUCKET after each answered run, or None when
     no bucket is configured. The brief and fix workers share one publisher, so a ticket is
@@ -92,6 +101,7 @@ def build_analysis_worker(settings: Settings, context: EventContext):
         ),
         context,
         after_answer=build_report_publisher(settings),
+        progress_sink=build_progress_sink(settings, open_connection),
     )
 
 
@@ -149,6 +159,7 @@ def build_fix_worker(settings: Settings, context: EventContext):
         fixes_enabled=settings.defect_pipeline_enabled,
         starters_enabled=settings.starter_pipeline_enabled,
         after_answer=build_report_publisher(settings),
+        progress_sink=build_progress_sink(settings, open_connection),
     )
 
 

@@ -72,6 +72,13 @@ if (eventing.DispatchEnabled)
 
 // BRF-01 ticket pickup: off unless PICKUP_POLICY_FILE is set (then PICKUP_WEBHOOK_SECRET is required).
 var pickup = builder.Services.AddTicketPickup(builder.Configuration);
+// Run page: off unless RUN_PAGE_BASE_URL and RUN_PAGE_SECRET are both set.
+var runPage = VisionIQ.Api.Features.RunPage.RunPageOptions.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(runPage);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<VisionIQ.Api.Features.RunPage.IRunPageReader>(services =>
+    new VisionIQ.Api.Features.RunPage.PostgresRunPageReader(
+        services.GetRequiredService<NpgsqlDataSource>(), services.GetRequiredService<TimeProvider>()));
 // BRF-05 brief delivery: off unless BRIEF_PUBLISH_MODE is record or ado (ado also needs ADO_COMMENT_PAT).
 builder.Services.AddBriefPublishing(builder.Configuration, pickup?.Policy);
 // DEF-05 draft pull requests: off unless FIX_PR_MODE is record or ado (ado also needs ADO_PR_PAT).
@@ -110,6 +117,11 @@ if (graphApi)
     VisionIQ.Api.Features.GraphApi.GraphApiEndpoints.MapGraphApi(app);
 }
 app.MapPubSubPush();
+if (runPage.Enabled)
+{
+    VisionIQ.Api.Features.RunPage.RunPageEndpoints.MapRunPage(app);
+}
+
 if (pickup is not null)
 {
     app.MapAdoPickupWebhook();
