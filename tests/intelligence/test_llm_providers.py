@@ -265,6 +265,34 @@ def test_claude_asks_for_structured_output_and_keeps_thinking_adaptive() -> None
     assert result.model_version == "claude-opus-5-5"
 
 
+def test_the_part_of_a_fix_prompt_that_stays_the_same_is_cached() -> None:
+    # Seen live (117279): 623,213 input tokens in 4 calls, the same code re-sent each time.
+    client = FakeClaude(message(DRAFT))
+    prompt = "ticket and code\n\nfeedback of attempt 2"
+    task = TASK.model_copy(update={"user_prompt": prompt, "user_prompt_stable_chars": 15})
+
+    result = ClaudeProvider(client).generate(task, CONTEXT, POLICY)
+
+    assert client.requests[0]["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "ticket and code", "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": "\n\nfeedback of attempt 2"},
+            ],
+        }
+    ]
+    assert (result.input_tokens, result.cached_input_tokens) == (900, 200)
+
+
+def test_a_prompt_with_nothing_worth_caching_is_sent_as_plain_text() -> None:
+    client = FakeClaude(message(DRAFT))
+
+    ClaudeProvider(client).generate(TASK, CONTEXT, POLICY)
+
+    assert client.requests[0]["messages"][0]["content"] == TASK.user_prompt
+
+
 def test_claude_strips_unsupported_array_limits_without_weakening_local_schema() -> None:
     client = FakeClaude(message({"reproducible": False, "limitations": []}))
     template = TEMPLATES[TaskKind.REPRODUCTION_TEST]

@@ -327,4 +327,8 @@ def build_runner(policy: RunnerPolicy, production: bool = False) -> Runner:
         if production:
             raise ValueError("The local runner has no network isolation; use docker.")
         return LocalRunner(policy)
+    if policy.kind == "cloud_run_job":
+        from app.defect.cloud_runner import build_cloud_runner
+
+        return build_cloud_runner(policy)
     return DockerRunner(policy)

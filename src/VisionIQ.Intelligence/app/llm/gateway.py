@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import structlog
 from jsonschema import Draft202012Validator
 
-from app.llm.prompts import TEMPLATES, render_user_prompt
+from app.llm.prompts import CACHED_TASKS, TEMPLATES, render_user_prompt_parts
 from app.llm.routing import (
     REASON_TIER_FALLBACK,
     REASON_TIER_PREFIX,
@@ -186,14 +186,16 @@ class ModelGateway:
             log.warning("llm_budget_exhausted", task=kind.value, limit=spent, role=decision.role)
             return GatewayOutcome(None, REASON_BUDGET)
         template = TEMPLATES[kind]
+        stable, changing = render_user_prompt_parts(kind, context)
         task = TaskSpec(
             kind=kind,
             run_id=ledger.run_id,
             classification=ledger.classification,
             system_prompt=template.system,
-            user_prompt=render_user_prompt(kind, context),
+            user_prompt=f"{stable}\n\n{changing}" if changing else stable,
             prompt_template_version=template.template_version,
             output_schema=template.output_schema,
+            user_prompt_stable_chars=len(stable) if kind in CACHED_TASKS else 0,
         )
         policy = ModelPolicy(
             timeout_seconds=max(0.1, min(self._call_timeout, ledger.budget.remaining_seconds())),
@@ -220,6 +222,7 @@ class ModelGateway:
             status=result.status,
             error_code=result.error_code,
             input_tokens=result.input_tokens,
+            cached_input_tokens=result.cached_input_tokens,
             output_tokens=result.output_tokens,
             elapsed_ms=result.elapsed_ms,
         )

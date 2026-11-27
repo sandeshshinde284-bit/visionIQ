@@ -78,7 +78,8 @@ class Settings(BaseSettings):
     llm_mode: Literal["live", "offline"] = "live"
     gcp_project_id: str | None = None
     vertex_location: str = "europe-west3"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash"
+    gemini_location: str | None = None
     # Decision D04: where Claude runs and what data it may receive. Off until decided.
     claude_route: Literal["off", "vertex", "anthropic"] = "off"
     claude_model: str = "claude-opus-5-5"
@@ -145,8 +146,36 @@ class Settings(BaseSettings):
     # Per-run budget of a fix. The seconds cover the test runs as well as the model calls.
     # Up to 3 tests, 2 fixes, choosing files once and related tests once per fix.
     defect_max_calls_per_run: int = Field(default=10, ge=1, le=30)
-    defect_max_tokens_per_run: int = Field(default=400_000, ge=1_000, le=5_000_000)
+    # Tokens: seen live, one reproduction call on a large repository is about 100,000 tokens,
+    # so 400,000 ended a run after four calls, before any fix could be written.
+    defect_max_tokens_per_run: int = Field(default=1_500_000, ge=1_000, le=5_000_000)
     defect_max_seconds_per_run: float = Field(default=1800.0, gt=0, le=14_400)
+    # Phase 2: who writes the tests and the fix. "cloud" (default) as before. "local" hands the
+    # fix to Claude Code on a developer's machine through fix tasks in DEFECT_FIX_TASK_BUCKET
+    # (its own bucket, never the evidence bucket; unset keeps the cloud fixer); with no answer
+    # within DEFECT_LOCAL_WAIT_SECONDS the cloud fixer runs instead, as the backup.
+    defect_fix_mode: Literal["cloud", "local"] = "cloud"
+    # With "local": false makes the developer's machine the only fixer. A ticket no machine fixes
+    # ends BLOCKED (local_fix_unavailable) with no cloud fix and no pull request.
+    defect_local_backup: bool = True
+    defect_fix_task_bucket: str | None = None
+    defect_local_wait_seconds: float = Field(default=2400.0, gt=0, le=10_800)
+    defect_local_poll_seconds: float = Field(default=10.0, gt=0, le=300)
+    # The Claude Code model a fix task asks for, by the run's complexity tier (the same rating
+    # as DEFECT_MODEL_*): a Claude Code alias (sonnet, opus, haiku) or a full model id. The task
+    # carries the choice, so the developer's machine follows the service's policy.
+    defect_local_model_simple: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    defect_local_model_standard: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    defect_local_model_complex: str = Field(default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    defect_local_max_turns: int = Field(default=80, ge=5, le=400)
+    # RPT-02 proof of concept: when set, the report of a ticket is written to this private
+    # bucket each time one of its runs is answered (reports/<project>/<ticket>/report.html).
+    # Empty (the default) writes nothing. The bucket must exist; it is never created.
+    report_bucket: str | None = None
+    report_prefix: str = "reports"
+    # The API records the posted comment and the pull request after a run is answered. The
+    # report is written once more when it has, within this many seconds. 0: no second writing.
+    report_follow_up_seconds: int = 180
     # LLM_MODE=offline only: prepared test and patch answers for a demo (see app/defect/cli.py).
     defect_offline_script: Path | None = None
 
@@ -184,6 +213,7 @@ class Settings(BaseSettings):
         "claude_effort",
         "defect_model_selection",
         "defect_repo_fetch",
+        "defect_fix_mode",
         mode="before",
     )
     @classmethod

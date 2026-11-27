@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using VisionIQ.Api.Features.Briefs;
+using VisionIQ.Api.Features.Fixes;
 using static VisionIQ.Api.Tests.BriefTestData;
 
 namespace VisionIQ.Api.Tests;
@@ -143,14 +144,14 @@ public sealed class BriefPublisherTests
     [Fact]
     public async Task The_ado_publisher_posts_one_comment_with_the_bot_token()
     {
-        var handler = new FakeHandler(Reply("""{"id": 51, "text": "x"}"""));
+        var handler = new FakeHandler(Reply("""{"comments": []}"""), Reply("""{"id": 51, "text": "x"}"""));
         var publisher = Ado(handler);
 
         var id = await publisher.PublishAsync("Payments Core", 4711, "<p>brief</p>", "visioniq-brief run=r1", false, default);
 
         Assert.Equal("51", id);
-        var request = Assert.Single(handler.Requests);
-        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal([HttpMethod.Get, HttpMethod.Post], handler.Requests.Select(r => r.Method));
+        var request = handler.Requests[1];
         Assert.Equal(
             "https://dev.azure.com/contoso/Payments%20Core/_apis/wit/workItems/4711/comments?api-version=7.1-preview.4",
             request.Uri);
@@ -181,6 +182,86 @@ public sealed class BriefPublisherTests
 
         Assert.Equal("61", id);
         Assert.Equal([HttpMethod.Get, HttpMethod.Post], handler.Requests.Select(r => r.Method));
+    }
+
+    private const string EarlierRun = "11111111-1111-1111-1111-111111111111";
+
+    [Fact]
+    public async Task A_new_run_updates_visioniqs_own_earlier_brief_instead_of_adding_another()
+    {
+        // Seen live: 117024 carried more than ten VisionIQ brief comments, one per run.
+        var handler = new FakeHandler(
+            Reply($$"""
+                {"comments": [
+                  {"id": 70, "text": "ADV-001 accepted"},
+                  {"id": 66, "text": "<p>brief</p><p><small>visioniq-brief run={{EarlierRun}} result={{EarlierRun}}</small></p>"},
+                  {"id": 40, "text": "<p>older brief</p><p><small>visioniq-brief run={{EarlierRun}} result={{EarlierRun}}</small></p>"}
+                ]}
+                """),
+            Reply("""{"id": 66}"""));
+
+        var id = await Ado(handler).PublishAsync("Payments", 4711, "<p>new brief</p>", "visioniq-brief run=r2", false, default);
+
+        Assert.Equal("66", id); // the latest earlier brief, not the engineer's reply and not the oldest brief
+        Assert.Equal([HttpMethod.Get, HttpMethod.Patch], handler.Requests.Select(r => r.Method));
+        Assert.EndsWith("/workItems/4711/comments/66?api-version=7.1-preview.4", handler.Requests[1].Uri, StringComparison.Ordinal);
+        Assert.Equal("<p>new brief</p>", JsonNode.Parse(handler.Requests[1].Body!)!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_fix_runs_comment_never_replaces_the_brief()
+    {
+        // Seen live (117024): the "no pull request" comment of a fix run overwrote the ticket's brief.
+        var handler = new FakeHandler(
+            Reply($$"""{"comments": [{"id": 66, "text": "<p>brief</p><p><small>visioniq-brief run={{EarlierRun}} result={{EarlierRun}}</small></p>"}]}"""),
+            Reply("""{"id": 73}"""));
+
+        var id = await Ado(handler).PublishAsync(
+            "Payments", 4711, "<p>no pull request</p>", FixNoPullRequestComment.Marker(Guid.Parse(EarlierRun)), false, default);
+
+        Assert.Equal("73", id);
+        Assert.Equal([HttpMethod.Get, HttpMethod.Post], handler.Requests.Select(r => r.Method));
+    }
+
+    [Fact]
+    public async Task A_fix_runs_retry_reuses_its_own_comment()
+    {
+        var marker = FixNoPullRequestComment.Marker(Guid.Parse(EarlierRun));
+        var handler = new FakeHandler(
+            Reply($$"""{"comments": [{"id": 74, "text": "<p>no pull request</p><small>{{marker}}</small>"}, {"id": 66, "text": "visioniq-brief run={{EarlierRun}} result={{EarlierRun}}"}]}"""));
+
+        var id = await Ado(handler).PublishAsync("Payments", 4711, "<p>no pull request</p>", marker, true, default);
+
+        Assert.Equal("74", id);
+        Assert.Equal([HttpMethod.Get], handler.Requests.Select(r => r.Method));
+    }
+
+    [Fact]
+    public async Task A_comment_that_only_quotes_the_marker_word_is_never_updated()
+    {
+        var handler = new FakeHandler(
+            Reply("""{"comments": [{"id": 70, "text": "why does visioniq-brief run=? keep posting"}]}"""),
+            Reply("""{"id": 71}"""));
+
+        var id = await Ado(handler).PublishAsync("Payments", 4711, "<p>brief</p>", "visioniq-brief run=r2", false, default);
+
+        Assert.Equal("71", id);
+        Assert.Equal([HttpMethod.Get, HttpMethod.Post], handler.Requests.Select(r => r.Method));
+    }
+
+    [Fact]
+    public async Task An_update_azure_devops_refuses_becomes_a_new_comment()
+    {
+        // Azure DevOps lets the bot change only the comments it wrote: someone else's copy of the marker stays.
+        var handler = new FakeHandler(
+            Reply($$"""{"comments": [{"id": 66, "text": "visioniq-brief run={{EarlierRun}} result={{EarlierRun}}"}]}"""),
+            Reply("{}", HttpStatusCode.Forbidden),
+            Reply("""{"id": 72}"""));
+
+        var id = await Ado(handler).PublishAsync("Payments", 4711, "<p>brief</p>", "visioniq-brief run=r2", false, default);
+
+        Assert.Equal("72", id);
+        Assert.Equal([HttpMethod.Get, HttpMethod.Patch, HttpMethod.Post], handler.Requests.Select(r => r.Method));
     }
 
     [Theory]

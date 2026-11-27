@@ -19,16 +19,18 @@ Nothing here pushes, approves or merges.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import math
 import posixpath
 import re
 import shutil
+import textwrap
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -39,28 +41,57 @@ from app.brief.history import TicketText
 from app.defect import gates as gate_rules
 from app.defect import guardrails, report
 from app.defect import regression as regression_rules
+from app.defect.cloud_runner import SANDBOX_FAILED, SANDBOX_UNAVAILABLE
 from app.defect.complexity import Complexity, assess, tier_for_attempt
 from app.defect.generate import (
+    PATCH_EDIT_INVALID,
     REPRODUCTION_UNAVAILABLE,
     TEST_INVALID,
     Declined,
     PatchProposal,
     TestProposal,
+    add_to_existing,
+    clean,
     context_for,
     propose_patch,
     propose_test,
     select,
 )
+from app.defect.local_fix import (
+    BACKUP_RESERVE_SECONDS,
+    RESULT_PREFIX,
+    TASK_PREFIX,
+    VERDICT_RESERVE_SECONDS,
+    BucketChannel,
+    LocalFixResult,
+    LocalRun,
+    brief_knowledge,
+    build_task,
+    parse_result,
+    pull_request_url,
+    wait_for_result,
+    work_item_url,
+)
 from app.defect.performance import compare, measure_pairs
 from app.defect.policy import DefectPolicy, RepositoryPolicy, RunnerPolicy, matches, render
-from app.defect.results import CheckVerdict, Observation, classify, parse_report, run_with_policy
-from app.defect.runner import Runner, RunResult, build_runner, store_log
+from app.defect.results import (
+    Case,
+    CheckVerdict,
+    Observation,
+    classify,
+    find_cases,
+    parse_report,
+    run_with_policy,
+)
+from app.defect.results import signature as case_signature
+from app.defect.runner import LAUNCH_FAILED, Runner, RunResult, build_runner, store_log
 from app.defect.schema import (
     Attempt,
     CheckEvidence,
     Execution,
     ExecutionManifest,
     ExpectedFailure,
+    FileChange,
     FixRequest,
     FixResult,
     FixState,
@@ -73,6 +104,7 @@ from app.defect.schema import (
     RegressionTest,
     Reproducibility,
     Reproduction,
+    RunnerInfo,
     Timings,
     Verdict,
 )
@@ -92,7 +124,7 @@ from app.llm.gateway import Budget, RunLedger
 from app.llm.gateway import ModelGateway as Gateway
 from app.llm.injection import scan
 from app.llm.routing import ROUTING_REVISION
-from app.llm.types import CodeFile, DataClassification, TaskKind
+from app.llm.types import CodeFile, DataClassification, ModelResult, TaskKind
 
 # Reason codes (analysis.completed carries them).
 # Files that use a chosen file by name (see FixPipeline._referrers). A name shorter than this, or a
@@ -102,6 +134,32 @@ MIN_REFERENCE_NAME = 5
 # result about the code, as opposed to a crash, an import error or a broken setup.
 _ASSERTION_FAILURE = re.compile(r"(?i)assert")
 MAX_REFERRERS = 12
+# Source files a model may ask for (per attempt) when it cannot write the test from the code
+# shown, and how many paths of files that are not shown it is given to ask from.
+MAX_REQUESTED_FILES = 4
+MAX_LISTED_FILES = 400
+# Plain search of the repository for the ticket's own words (see ``search_ticket``). A word found
+# in more files than MAX_TERM_FILES says nothing about where the defect is. A file counts only
+# when it holds a sentence the ticket quotes or a label it names; its words then rank the files.
+MAX_SEARCHED_FILES = 3
+MAX_SEARCH_TERMS = 30
+MAX_SEARCH_PHRASES = 5
+MAX_TERM_FILES = 60
+MIN_TERM_CHARS = 4
+MIN_PHRASE_CHARS = 16
+PHRASE_WEIGHT = 3.0
+# Text a ticket quotes: what the user saw on the screen, or an error message. Straight double
+# quotes and curly quotes; an apostrophe is too common in prose to mark a quotation.
+_QUOTED = re.compile('["\u201c\u2018]([^"\u201c\u201d\u2018\u2019\\n]{8,200})["\u201d\u2019]')
+# A name written in capitals inside a sentence, three to five words: usually the label of a button
+# or a screen ("Click the View Travel Zone button").
+_LABEL = re.compile(r"\b[A-Z][A-Za-z0-9]*(?: [A-Z][A-Za-z0-9]*){2,4}\b")
+LABEL_WEIGHT = 2.0
+# Words of a ticket's form, not of the defect.
+_TICKET_WORDS = frozenset(
+    {"actual", "area", "changed", "context", "copied", "description", "evidence", "expected"}
+    | {"repro", "reproduce", "result", "should", "state", "steps", "task"}
+)
 GENERIC_NAMES = frozenset(
     {"index", "main", "utils", "helpers", "common", "types", "constants", "config", "program"}
 )
@@ -117,11 +175,20 @@ CANDIDATE_TEST_INCONCLUSIVE = "candidate_test_inconclusive"
 REGRESSION_FAILED = "regression_failed"
 REGRESSION_INCONCLUSIVE = "regression_inconclusive"
 SUITE_FAILED = "suite_failed"
+REPRODUCTION_NOT_RED = "reproduction_not_red"
 SUITE_INCONCLUSIVE = "suite_inconclusive"
 # The new test asserts an internal step, not the result the ticket reports.
 REPRODUCTION_INDIRECT = "reproduction_indirect"
+# Phase 2: the tests ran on a developer's machine and VisionIQ did not re-run them.
+LOCAL_PROOF_UNCHECKED = "local_proof_unchecked"
+# Phase 2 with no cloud fixer as backup: no developer's machine produced a usable fix.
+LOCAL_FIX_UNAVAILABLE = "local_fix_unavailable"
+_NO_BACKUP = "only a developer's machine fixes tickets here, the cloud fixer is off"
+# A way to reach the reported fault that the new test does not go through.
+REPRODUCTION_PARTIAL = "reproduction_partial"
 # An existing test fails with the fix and is stated to expect the reported defect.
 EXISTING_TEST_CONTRADICTS = "existing_test_contradicts_ticket"
+EXISTING_TEST_UPDATED = "existing_test_updated"
 PERFORMANCE_REGRESSION = "performance_regression"
 PERFORMANCE_INCONCLUSIVE = "performance_inconclusive"
 
@@ -164,6 +231,8 @@ _WORKSPACE_TEXT = {
     "repository_timeout": "Cloning the repository took too long.",
 }
 _FAILED: tuple[Outcome, ...] = ("FAIL_TARGET_SIGNATURE", "FAIL_DIFFERENT_SIGNATURE")
+# The test room could not run at all: no test would fare differently.
+_ROOM_ERRORS = frozenset({LAUNCH_FAILED, SANDBOX_UNAVAILABLE, SANDBOX_FAILED})
 
 MAX_LIMITATIONS = 12
 MAX_DIFF_CHARS = 60_000
@@ -181,7 +250,7 @@ class FixSettings:
     artifact_dir: Path
     classification: DataClassification = DataClassification.INTERNAL
     max_calls: int = 6
-    max_tokens: int = 400_000
+    max_tokens: int = 1_500_000
     max_seconds: float = 1800.0
     keep_workspace: bool = False
     bot_name: str = "VisionIQ Bot"
@@ -199,6 +268,22 @@ class FixSettings:
     repo_fetch: str = "full"
     # "fixed": the code tasks follow the routing table. "by_complexity": see app/defect/complexity.
     model_selection: str = "fixed"
+    # RPT-02: where the ticket's report is written (REPORT_BUCKET, REPORT_PREFIX), so the draft
+    # pull request can link to it. No bucket: no link.
+    report_bucket: str | None = None
+    report_prefix: str = "reports"
+    # Phase 2 (app/defect/local_fix.py): "local" hands the tests and the fix to Claude Code on a
+    # developer's machine; "cloud" writes them here. The bucket holds the tasks and results.
+    fix_mode: str = "cloud"
+    # False: no cloud fixer after the machine (DEFECT_LOCAL_BACKUP); the run ends BLOCKED instead.
+    local_backup: bool = True
+    fix_task_bucket: str | None = None
+    local_wait_seconds: float = 2400.0
+    local_poll_seconds: float = 10.0
+    # The Claude Code model a fix task asks for, by complexity tier, and its turn budget; the
+    # values come from the configuration (DEFECT_LOCAL_MODEL_*, DEFECT_LOCAL_MAX_TURNS).
+    local_models: dict[str, str] = field(default_factory=dict)
+    local_max_turns: int = 80
 
     @staticmethod
     def local_runner_refused(app: Any) -> bool:
@@ -247,7 +332,42 @@ class FixSettings:
             repo_cache_dir=app.defect_repo_cache_dir,
             repo_fetch=app.defect_repo_fetch,
             model_selection=app.defect_model_selection,
+            report_bucket=app.report_bucket,
+            report_prefix=app.report_prefix,
+            fix_mode=app.defect_fix_mode,
+            local_backup=app.defect_local_backup,
+            # Its own bucket, never the evidence bucket (found in review: a developer's machine
+            # would then need access to all evidence). None: laptop fixing stays off.
+            fix_task_bucket=app.defect_fix_task_bucket,
+            local_wait_seconds=app.defect_local_wait_seconds,
+            local_poll_seconds=app.defect_local_poll_seconds,
+            local_models={
+                "simple": app.defect_local_model_simple,
+                "standard": app.defect_local_model_standard,
+                "complex": app.defect_local_model_complex,
+            },
+            local_max_turns=app.defect_local_max_turns,
         )
+
+
+class _MachineRunner:
+    """The developer's machine as the manifests describe it (phase 2). It never runs anything
+    here: its referee runs come back recorded in the result."""
+
+    def __init__(self, result: LocalFixResult) -> None:
+        self._result = result
+
+    def describe(self) -> RunnerInfo:
+        machine = self._result.machine
+        return RunnerInfo(
+            kind="local", os=machine.os, architecture=machine.architecture, network="unrestricted"
+        )
+
+    def environment_names(self) -> list[str]:
+        return []
+
+    def run(self, *_: object, **__: object) -> RunResult:
+        raise WorkspaceError("machine_runner_runs_nothing")
 
 
 @dataclass(frozen=True)
@@ -330,6 +450,97 @@ def _kind(path: str) -> str:
     return regression_rules.kind(path)
 
 
+def resolve_paths(
+    wanted: Sequence[str], eligible: Sequence[str], limit: int, by_stem: bool = False
+) -> list[str]:
+    """The permitted files that ``wanted`` names, in order, at most ``limit``.
+
+    A full path, then a path ending, then a file name. With ``by_stem`` a name without an
+    extension also matches a file by its name before the first dot ("ModalManager" for
+    ModalManager.vue): how a model names a component it has only seen used. A match on the name
+    alone can be another file, so it only counts when exactly one permitted file has that name.
+    """
+    by_lower = {path.lower(): path for path in eligible}
+    chosen: list[str] = []
+    for raw in wanted:
+        if len(chosen) >= limit:
+            break
+        target = raw.replace("\\", "/").lstrip("/").lower()
+        if not target or not is_safe_path(target):
+            continue
+        if target in by_lower:
+            hits = [by_lower[target]]
+        else:
+            hits = [path for path in eligible if path.lower().endswith("/" + target)]
+            name = target.rsplit("/", 1)[-1]
+            if not hits:
+                hits = [path for path in eligible if path.lower().rsplit("/", 1)[-1] == name]
+            if not hits and by_stem and "." not in name:
+                hits = [
+                    path
+                    for path in eligible
+                    if path.lower().rsplit("/", 1)[-1].split(".", 1)[0] == name
+                ]
+        if len(hits) == 1 and hits[0] not in chosen:
+            chosen.append(hits[0])
+    return chosen
+
+
+def search_ticket(
+    text: str, search: Callable[[str], Sequence[str]], allowed: Collection[str]
+) -> list[tuple[str, float, int, int]]:
+    """Source files that hold the ticket's own words: (path, score, phrases, words), best first.
+
+    No model and no index: a plain text search of the pinned tree, so it also works when the
+    brief has no prediction or its search was down. Seen live: the brief predicted two files of
+    a loosely related past fix, while the sentence the ticket quoted from the screen was in the
+    repository word for word.
+
+    A file is found by a sentence the ticket quotes or a label it names in capitals ("the View
+    Travel Zone button"); a ticket with neither gets nothing here, since single words would be
+    a guess. Among the files found, a word counts by how rare it is (a word in 5 files
+    says more than one in 50) and not at all above MAX_TERM_FILES. Only ``allowed`` files count.
+    """
+    total = max(len(allowed), 1)
+    score: dict[str, float] = {}
+    phrases: dict[str, int] = {}
+    words: dict[str, int] = {}
+
+    def count(term: str, weight: float, tally: dict[str, int]) -> None:
+        hits = [path for path in dict.fromkeys(search(term)) if path in allowed]
+        if not hits or len(hits) > MAX_TERM_FILES:
+            return
+        for path in hits:
+            score[path] = score.get(path, 0.0) + weight * math.log(1 + total / len(hits))
+            tally[path] = tally.get(path, 0) + 1
+
+    quoted = (" ".join(m.group(1).split()).strip(" .,;:!?") for m in _QUOTED.finditer(text))
+    for phrase in list(dict.fromkeys(q for q in quoted if len(q) >= MIN_PHRASE_CHARS))[
+        :MAX_SEARCH_PHRASES
+    ]:
+        count(phrase, PHRASE_WEIGHT, phrases)
+    labels = dict.fromkeys(m.group(0) for m in _LABEL.finditer(text))
+    for label in list(labels)[:MAX_SEARCH_PHRASES]:
+        count(label, LABEL_WEIGHT, phrases)
+    terms = [
+        term
+        for term in extract_signals(text).terms
+        if len(term) >= MIN_TERM_CHARS and term not in _TICKET_WORDS and term not in GENERIC_NAMES
+    ]
+    # The longest words first when there are too many: they are the most specific.
+    for term in sorted(terms, key=lambda term: (-len(term), term))[:MAX_SEARCH_TERMS]:
+        count(term, 1.0, words)
+    found = [
+        (path, round(value, 2), phrases.get(path, 0), words.get(path, 0))
+        for path, value in score.items()
+        # Words alone never choose a file: seen live, they pointed at unrelated services that
+        # happened to share a few of the ticket's words. They only order the files that hold
+        # text the ticket quotes or a label it names.
+        if phrases.get(path, 0)
+    ]
+    return sorted(found, key=lambda item: (-item[1], item[0]))
+
+
 def order_imports(paths: Sequence[str]) -> list[str]:
     """Imported files, what a test must set up or mock first (stores, composables, services,
     helpers), then child components, which a component test usually stubs. Seen live, child
@@ -372,6 +583,44 @@ def _shared_folders(first: str, second: str) -> int:
             break
         count += 1
     return count
+
+
+def _case_owner(case: Case, paths: Sequence[str]) -> str | None:
+    """The one test file of ``paths`` a reported case comes from, or None when the report does
+    not say clearly: a file path (vitest, Jest), a dotted module (pytest) or a class named like
+    the file (xUnit, NUnit, JUnit). Never a guess between two files."""
+    hints = [hint.replace("\\", "/").strip("/") for hint in (case.source, case.classname) if hint]
+    owners: set[str] = set()
+    for path in paths:
+        bare = path.rsplit(".", 1)[0] if "." in PurePosixPath(path).name else path
+        for hint in hints:
+            dotted = hint.replace(".", "/")
+            last = hint.rsplit(".", 1)[-1]
+            if (
+                hint == path
+                or path.endswith("/" + hint)
+                or hint.endswith("/" + path)
+                or dotted == bare
+                or bare.endswith("/" + dotted)
+                or (last and last == PurePosixPath(bare).name)
+            ):
+                owners.add(path)
+    return owners.pop() if len(owners) == 1 else None
+
+
+def _case_name(case: Case) -> str:
+    """A test as a reviewer finds it: its file or class, then its name."""
+    where = case.source or case.classname
+    return f"{where} > {case.name}" if where else case.name
+
+
+def _subject(text: str, limit: int = 72) -> str:
+    """A commit subject on one line, cut at a word, never mid-word."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 3].rsplit(" ", 1)[0].rstrip(",;:.-")
+    return cut + "..."
 
 
 def _log() -> structlog.stdlib.BoundLogger:
@@ -418,6 +667,8 @@ class _FixRun:
         settings: FixSettings,
         runner_for: Callable[[RunnerPolicy], Runner],
         clock: Callable[[], float],
+        channel: Any = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.request = request
         self.sources = sources
@@ -426,6 +677,9 @@ class _FixRun:
         self.settings = settings
         self.runner_for = runner_for
         self.clock = clock
+        # Phase 2: where fix tasks and results are exchanged with a developer's machine.
+        self.channel = channel
+        self.sleep = sleep
         self.started = clock()
         self.ledger = RunLedger(
             request.run_id,
@@ -445,6 +699,8 @@ class _FixRun:
         self.generation: dict[str, str | None] = {}
         self.reproduction = Reproduction(reproducibility="INCONCLUSIVE", detail="Not attempted.")
         self.reproduction_ms = self.fix_ms = 0
+        # Learning from outcomes (app/defect/outcomes.py): read once the scope is known.
+        self.lessons: tuple[str, ...] = ()
         self._toolchain: dict[str, str] | None = None
         # The export the last execution ran in (see _run).
         self._stage: str | None = None
@@ -455,8 +711,23 @@ class _FixRun:
         # The files expected to change (ticket, brief, history), without the related files shown
         # beside them: complexity and restricted areas are judged on these.
         self.scope_files: list[str] = []
+        # Source files added because a model asked for them (see _add_requested).
+        self.requested_files: set[str] = set()
         # The accepted reproduction test asserts an internal step, not the reported result.
         self.indirect_test = False
+        # The tests and the fix came from a developer's machine, proven only by what it reported.
+        self.local_proof = False
+        # (path, the machine's reason, existing lines changed or removed, lines inserted between
+        # existing lines) of a test file whose existing tests the machine changed.
+        self.changed_test_files: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = []
+        self.uncovered_scenarios: tuple[str, ...] = ()
+        self._scope_ms = 0  # how long reading the brief's predicted files took (start-up, L5)
+        # The whole suite on the original code, (its run, its cases): run once per run, not per
+        # attempt, since the original code does not change between attempts.
+        self._baseline_suite: tuple[str, list[Case]] | None = None
+        # Per step (reproduction test, fix): why the planned model did not write the answer that
+        # was used, when a fallback model wrote it instead; None when the planned model did.
+        self.fallback_answers: dict[str, str | None] = {}
         self._clear_candidate()
 
     def _clear_candidate(self) -> None:
@@ -466,6 +737,13 @@ class _FixRun:
         self.candidate_test: CheckEvidence | None = None
         # (path, the model's reason, failure) of existing tests that contradict the ticket.
         self.contradicted: list[tuple[str, str, str]] = []
+        # (path, the model's reason, runs red before the fix, runs green with it) of existing
+        # tests updated to the behaviour the ticket asks for.
+        self.test_updates: list[tuple[str, str, list[str], list[str]]] = []
+        # The related tests on the original code, run once and reused by every attempt: per set
+        # of test files run together (the run's id and its cases), and per single test file.
+        self._baseline_batches: dict[tuple[str, ...], tuple[str, list[Case]] | None] = {}
+        self._baseline_files: dict[str, Observation] = {}
         self.suite: CheckEvidence | None = None
         self.regression = Regression(
             status="NOT_RUN", historical_found=False, detail="No candidate reached this step."
@@ -474,7 +752,22 @@ class _FixRun:
             status="NOT_MEASURED", detail="No candidate reached this step."
         )
 
+    def _report_url(self, result: FixResult) -> str | None:
+        """The address of this ticket's report (written when the run is answered, before the
+        pull request is opened), from the same path the publisher writes to. None: no bucket."""
+        if not self.settings.report_bucket:
+            return None
+        from app.report.publish import object_prefix
+
+        path = object_prefix(self.settings.report_prefix, result.ticket.project, result.ticket.id)
+        return f"https://storage.cloud.google.com/{self.settings.report_bucket}/{path}/report.html"
+
     def close(self) -> None:
+        # A runner may keep something for the whole run (the workspace uploaded once).
+        release = getattr(self.runner, "close", None)
+        if callable(release):
+            with contextlib.suppress(Exception):
+                release()
         if self.workspace is not None and not self.settings.keep_workspace:
             self.workspace.cleanup()
             _log().debug("fix_workspace_removed")
@@ -518,6 +811,7 @@ class _FixRun:
         except ValueError:
             self.limitations.append("The configured runner is not allowed in this environment.")
             return self._blocked(RUNNER_NOT_ALLOWED)
+        fetching = self.clock()
         try:
             self.workspace = prepare(
                 repo.source,
@@ -535,7 +829,14 @@ class _FixRun:
                 _WORKSPACE_TEXT.get(error.code, "The workspace could not be prepared.")
             )
             return self._blocked(error.code)
-        if self.runner.describe().network != "none":
+        # Seen in review: about 3 minutes at the start of every run that nothing measured.
+        _log().info(
+            "fix_workspace_prepared",
+            prepare_ms=int((self.clock() - fetching) * 1000),
+            fetch=self.settings.repo_fetch,
+            cached=self.settings.repo_cache_dir is not None,
+        )
+        if self.runner.describe().network == "unrestricted":
             self.limitations.append(
                 "Commands ran on the local runner, which has no network isolation."
             )
@@ -560,6 +861,17 @@ class _FixRun:
             )
             return self._blocked(SCOPE_NOT_RESOLVED)
 
+        self.lessons = self._past_outcomes([file.path for file in code])
+        if self.settings.fix_mode == "local":
+            answered = self._local_fix(ticket, code, files)
+            if answered is not None:
+                return answered
+            # No developer machine answered, or what it sent could not be used: the cloud fixer
+            # below is the backup, and the limitations say why. Without the backup, the run ends.
+            if not self.settings.local_backup:
+                self.reasons.append(LOCAL_FIX_UNAVAILABLE)
+                _log().warning("fix_local_only_ended", reason=LOCAL_FIX_UNAVAILABLE)
+                return self._finish("BLOCKED", "BLOCKED")
         step = self.clock()
         test = self._reproduce(ticket, code, files)
         self.reproduction_ms = int((self.clock() - step) * 1000)
@@ -567,13 +879,595 @@ class _FixRun:
             return self._finish("BLOCKED", "BLOCKED")
         step = self.clock()
         verdict = self._fix(ticket, code, files, test)
-        self.fix_ms = int((self.clock() - step) * 1000)
+        # Added to the wait for a developer's machine, when the cloud fixer ran as its backup.
+        self.fix_ms += int((self.clock() - step) * 1000)
         return self._finish("PUBLISHED" if verdict == "VERIFIED" else "PARTIAL", verdict)
+
+    def _past_outcomes(self, paths: Sequence[str]) -> tuple[str, ...]:
+        """What people did with VisionIQ's earlier fixes and advice. A run never fails for it:
+        without the record, the fix is simply made without these lessons."""
+        ticket = self.request.ticket
+        try:
+            found = tuple(self.sources.past_outcomes(ticket.project, ticket.id, paths))
+        except Exception as error:
+            _log().warning("fix_lessons_unavailable", error=type(error).__name__)
+            return ()
+        _log().info("fix_lessons", count=len(found))
+        return found
+
+    def _lesson_facts(self) -> tuple[str, ...]:
+        if not self.lessons:
+            return ()
+        return (
+            "What people did with VisionIQ's earlier fixes and advice (their decisions, not proof "
+            "of what is right; the tests decide): " + " | ".join(self.lessons),
+        )
 
     def _blocked(self, reason: str) -> FixOutcome:
         self.reasons.append(reason)
         _log().warning("fix_not_started", reason=reason)
         return self._finish("BLOCKED", "BLOCKED")
+
+    # ---- Phase 2: the fix on a developer's machine (app/defect/local_fix.py) -------------
+
+    def _local_fix(
+        self, ticket: TicketText, code: Sequence[CodeFile], files: Sequence[str]
+    ) -> FixOutcome | None:
+        """Hand the tests and the fix to Claude Code on a developer's machine and judge what
+        comes back like any fix: guardrails, the referee's proof, the same verdict and PR.
+        None when no machine answered in time or its result could not be used; the cloud fixer
+        then runs as the backup."""
+        repo, _ = self._ready()
+        request = self.request
+        bucket = self.settings.fix_task_bucket
+        if self.channel is None and not bucket:
+            self.limitations.append(f"No bucket is configured for fix tasks, so {self._instead}.")
+            _log().warning("fix_task_not_published", reason="no_bucket")
+            return None
+        if self.settings.classification.level > DataClassification.INTERNAL.level:
+            # Found in review: the task carries the ticket and the brief to a developer's machine,
+            # where Claude Code sends them to a model outside VisionIQ's gateway (no masking, no
+            # classification limit, no cost record). Only data cleared for that leaves.
+            self.limitations.append(
+                f"The data is classified {self.settings.classification.value}, above what may "
+                f"leave VisionIQ for a developer's machine, so {self._instead}."
+            )
+            _log().warning("fix_task_not_published", reason="classification")
+            return None
+        run_id = str(request.run_id)
+        project, item = request.ticket.project, request.ticket.id
+        organization = self.settings.repo_organization_url
+        scope = list(self.sources.brief_scope(project, item))
+        history = self.sources.historical_fixes(ticket, scope or [file.path for file in code])
+        try:
+            brief = brief_knowledge(self.sources.brief_document(project, item))
+        except Exception as error:  # the task is still useful without the brief's text
+            _log().warning("fix_task_brief_unavailable", error_type=type(error).__name__)
+            brief = {}
+        # The cloud fixer, the backup, keeps enough of the run's time budget to do its work;
+        # without it, only checking the machine's result is left.
+        reserve = BACKUP_RESERVE_SECONDS if self.settings.local_backup else VERDICT_RESERVE_SECONDS
+        wait = min(self.settings.local_wait_seconds, self._seconds_left() - reserve)
+        task = build_task(
+            run_id=run_id,
+            ticket={
+                "project": project,
+                "id": item,
+                "revision": request.ticket.revision,
+                "url": work_item_url(organization, project, item),
+                "title": ticket.title,
+                "text": ticket.text,
+                "text_truncated": ticket.truncated,
+            },
+            repository={"id": repo.repository_id, "source": repo.source},
+            base_sha=request.base_commit_sha,
+            knowledge={
+                "brief_files": scope,
+                "brief": brief,
+                "chosen_files": [file.path for file in code],
+                "risk_band": self.sources.brief_risk_band(project, item),
+                "similar_fixes": [
+                    {
+                        "ticket": fix.ticket_id,
+                        "ticket_url": work_item_url(organization, project, fix.ticket_id),
+                        "fix": fix.fix_reference,
+                        "fix_url": pull_request_url(repo.source, fix.fix_reference),
+                        "files": list(fix.paths),
+                    }
+                    for fix in history[:8]
+                ],
+                "lessons": list(self.lessons),
+            },
+            rules={
+                "writable_paths": list(repo.writable_paths),
+                "new_test_paths": list(repo.new_test_paths),
+                "test_file_patterns": list(repo.test_file_patterns),
+                "test_data_paths": list(repo.test_data_paths),
+                "recipes": {name: list(argv) for name, argv in sorted(repo.recipes.items())},
+                "cover_every_scenario": True,
+                "never_remove_assertions": True,
+                # As for the cloud fixer: in an existing test file, every line stays unchanged and
+                # in order; new tests go at the end, new imports at the top.
+                "existing_test_files_append_only": True,
+                # Whether each test asserts what the ticket reports ("direct" in the result).
+                "report_direct": True,
+            },
+            deadline_epoch=time.time() + wait,
+            agent=self._agent(),
+        )
+        _log().info(
+            "fix_task_agent",
+            model=task["agent"].get("model"),
+            tier=task["agent"]["tier"],
+            max_turns=task["agent"]["max_turns"],
+        )
+        task_name = f"{TASK_PREFIX}{run_id}.json"
+        result_name = f"{RESULT_PREFIX}{run_id}/result.json"
+        if wait <= 0:
+            # Found in review: with the default budget this happened silently.
+            self.limitations.append(
+                "The run's time budget (DEFECT_MAX_SECONDS_PER_RUN) left no time to wait for a "
+                "developer's machine after keeping the time it needs afterwards, so "
+                f"{self._instead}."
+            )
+            _log().warning("fix_task_not_published", reason="no_time_left")
+            return None
+        try:
+            # Built only now: without credentials the backup still runs, the run does not end.
+            channel = self.channel or BucketChannel(bucket or "")
+            # A result left by an earlier try of this same run would be taken as the answer at
+            # the first poll (found in review), so it goes before the task is handed out.
+            channel.delete(result_name)
+            channel.put(task_name, task)
+        except Exception as error:
+            self.limitations.append(
+                f"The fix task could not be handed to a developer's machine, so {self._instead}."
+            )
+            _log().warning("fix_task_not_published", reason=type(error).__name__)
+            return None
+        _log().info(
+            "fix_task_published",
+            task=task_name,
+            wait_seconds=int(wait),
+            similar_fixes=len(task["knowledge"]["similar_fixes"]),
+            brief_advice=len(brief.get("advice", [])),
+            brief_evidence=len(brief.get("evidence", [])),
+        )
+        waiting = self.clock()
+        raw = wait_for_result(
+            channel, result_name, wait, self.settings.local_poll_seconds, self.clock, self.sleep
+        )
+        self.fix_ms = int((self.clock() - waiting) * 1000)
+        # Answered or not, the task is done here: a machine that lists tasks later, or a second
+        # machine, must not start it again.
+        with contextlib.suppress(Exception):
+            channel.delete(task_name)
+        if raw is None:
+            self.limitations.append(
+                f"No developer machine took the fix within {int(wait // 60)} minutes, so "
+                f"{self._instead}."
+            )
+            _log().warning("fix_task_unanswered", waited_ms=self.fix_ms)
+            return None
+        result, problem = parse_result(raw, run_id, request.base_commit_sha)
+        if result is None:
+            return self._local_unused(problem)
+        _log().info(
+            "fix_local_result_received",
+            status=result.status,
+            tests=[test.path for test in result.tests],
+            changes=[change.path for change in result.changes],
+            agent=result.agent.name,
+            agent_version=result.agent.version,
+            turns=result.agent.turns,
+            waited_ms=self.fix_ms,
+        )
+        if result.status != "fixed":
+            said = clean(result.detail) or "No reason was given."
+            return self._local_unused(f"The developer's machine did not produce a fix: {said}")
+        return self._local_verdict(ticket, result, files, bool(history))
+
+    def _local_unused(self, problem: str) -> None:
+        """A machine's result that cannot be used. The cloud fixer, the backup, gets its turn
+        rather than the ticket ending here; the reason stays in the run's limitations."""
+        said = problem.strip()
+        said += "" if said.endswith((".", "!", "?")) else "."
+        if self.settings.local_backup:
+            self.limitations.append(f"{said} The cloud fixer ran instead, as the backup.")
+        else:
+            self.limitations.append(f"{said} No fix was made: {_NO_BACKUP}.")
+        _log().warning("fix_local_result_refused", reason=problem)
+
+    @property
+    def _instead(self) -> str:
+        """What follows when no machine's fix can be used, as the end of a sentence."""
+        if self.settings.local_backup:
+            return "the cloud fixer ran instead"
+        return f"no fix was made ({_NO_BACKUP})"
+
+    def _seconds_left(self) -> float:
+        return self.settings.max_seconds - (self.clock() - self.started)
+
+    def _local_verdict(
+        self, ticket: TicketText, result: LocalFixResult, files: Sequence[str], historical: bool
+    ) -> FixOutcome | None:
+        """The machine's tests and change through the same rules and gates as a cloud fix.
+        None when they break a rule before anything is run: the cloud fixer then runs."""
+        repo, workspace = self._ready()
+        baseline = set(files)
+
+        def read_baseline(path: str) -> str | None:
+            return workspace.read(path)
+
+        def refuse(detail: str) -> None:
+            return self._local_unused(detail)
+
+        added = [test for test in result.tests if test.change == "added"]
+        modified = [test for test in result.tests if test.change == "modified"]
+        lowered = {path.lower() for path in baseline}
+        for test in result.tests:
+            if not matches(test.path, repo.test_file_patterns):
+                return refuse(f"{test.path} is not where this repository keeps its tests.")
+            if len(test.content.encode("utf-8")) > repo.limits.max_file_bytes:
+                return refuse(f"The test file {test.path} is larger than the repository allows.")
+            if matches(test.path, repo.generated_paths):
+                return refuse(f"{test.path} is generated output, not a test to change.")
+            if guardrails.adds_secret(read_baseline(test.path) or "", test.content):
+                return refuse(f"The test file {test.path} adds text that looks like a credential.")
+        for test in added:
+            # Compared without case: on Windows and macOS the other spelling is the same file.
+            if test.path.lower() in lowered or not matches(test.path, repo.new_test_paths):
+                return refuse(f"The new test {test.path} is not a new file in a test folder.")
+            if any(path.startswith(f"{test.path.lower()}/") for path in lowered):
+                return refuse(f"The new test {test.path} is an existing folder.")
+        for test in modified:
+            if test.path not in baseline:
+                return refuse(f"The changed test {test.path} does not exist at the baseline.")
+        if any(matches(change.path, repo.test_file_patterns) for change in result.changes):
+            return refuse("A test file was sent as a code change instead of as a test.")
+        primary = (added or modified)[0]
+        # What each test file will hold: as sent, except a new test added to an existing file.
+        contents = {test.path: test.content for test in result.tests}
+        # For each existing test file the machine changed: its existing lines changed or removed,
+        # and new lines inserted between existing ones (see below), if any.
+        changed_lines: dict[str, tuple[list[str], list[str]]] = {}
+        for test in modified:
+            # New tests went into an existing test file. Found in review: a rewritten file that
+            # lost or weakened its old tests was still VERIFIED. When only new lines were added,
+            # the cloud fixer's rule applies: every existing line stays, unchanged and in order,
+            # and new lines are imports or a new test at the end. Every changed test file is
+            # judged so (seen live, 117024: a second file with only new tests at its end was
+            # refused as too broad an update).
+            old = read_baseline(test.path) or ""
+            merged, appended = add_to_existing(old, test.content)
+            if merged is not None:
+                if guardrails.hides_tests(old, merged):
+                    return refuse(f"The test file {test.path} skips or focuses a test.")
+                contents[test.path] = merged
+                continue
+            # Seen with a real result (117024): the same file also changed an existing test that
+            # asserted the defect, which a correct fix must do. That is an updated existing test,
+            # as in a cloud fix: within its limits, and an engineer confirms the changed lines,
+            # which the run lists.
+            problem, touched, inserted = guardrails.updated_tests_problem(old, test.content)
+            if problem:
+                return refuse(f"The test file {test.path} was refused: {problem}. ({appended})")
+            if touched or inserted:
+                changed_lines[test.path] = (touched, inserted)
+        # The referee's claims, checked before anything is written. Found in review: a test that
+        # failed for another reason counted as the defect, and contradictory claims were taken.
+        if primary.red.outcome != "FAIL_TARGET_SIGNATURE":
+            return refuse(
+                f"The new test {primary.path} did not fail on the original code because of the "
+                f"defect (the referee reported {primary.red.outcome}), so it proves nothing."
+            )
+        suite = result.suite
+        if suite is not None and suite.outcome == "PASS" and (suite.broken or suite.cases == 0):
+            return refuse(
+                "The project's suite was reported as passing with broken tests or with no tests, "
+                "which cannot both be true."
+            )
+        # Found in review: a fix whose own tests or suite failed ended the run as FAIL with no
+        # backup. Every claim is known now, so such a fix hands over to the cloud fixer instead.
+        if primary.green.outcome != "PASS":
+            return refuse(
+                f"The new test {primary.path} still fails with the machine's fix "
+                f"(the referee reported {primary.green.outcome})."
+            )
+        for test in added[1:]:
+            if test.red.outcome != "FAIL_TARGET_SIGNATURE" or test.green.outcome != "PASS":
+                return refuse(
+                    f"The added test {test.path} was not proven to fail before the fix and pass "
+                    "with it."
+                )
+        updates = [test for test in modified if test is not primary]
+        for test in updates:
+            if test.red.outcome not in _FAILED or test.green.outcome != "PASS":
+                return refuse(
+                    f"The updated test {test.path} was not proven to fail before the fix and "
+                    "pass with it."
+                )
+        if suite is not None and suite.outcome in _FAILED:
+            names = "; ".join(suite.broken[:3]) or "tests of the project's suite"
+            return refuse(f"The machine's fix breaks {names}.")
+        proposed = [guardrails.ProposedChange(c.path, c.content) for c in result.changes]
+        checked = guardrails.check(
+            proposed,
+            repo,
+            read_baseline,
+            primary.path,
+            {change.path for change in result.changes},
+            baseline,
+        )
+        paths = [file.path for file in checked.files]
+        _log().info(
+            "fix_patch_checked",
+            iteration=1,
+            policy_status=checked.status,
+            files=paths,
+            changed_lines=sum(f.added_lines + f.removed_lines for f in checked.files),
+            findings=[
+                {"code": f.code, "severity": f.severity, "path": f.path} for f in checked.findings
+            ],
+        )
+        if checked.status == "BLOCKED":
+            return refuse(
+                f"The change was refused by the repository's policy: {checked.feedback()}"
+            )
+        if checked.status == "REVIEW_REQUIRED":
+            # Found in review: ending here left an engineer nothing to review (no diff, no
+            # test). The cloud fixer gets its turn instead.
+            return refuse(
+                f"The change needs an engineer's review before it may be applied: "
+                f"{checked.feedback()}"
+            )
+
+        # Text from the machine goes into the commit message and the limitations only cleaned:
+        # found in review, a line break in it could add lines to the commit message.
+        agent = clean(result.agent.name) or "the local agent"
+        machine_os = clean(result.machine.os) or "unknown system"
+        self.generation.update(
+            fix_provider=agent,
+            fix_model_id=clean(result.agent.model) or agent,
+            fix_prompt_version=f"local-{agent}@{clean(result.agent.version) or 'unknown'}",
+        )
+        # The candidate: the baseline, every test the machine wrote or updated, and the change.
+        workspace.reset_candidate()
+        for path, content in contents.items():
+            workspace.write("candidate", path, content)
+        for change in result.changes:
+            workspace.write("candidate", change.path, change.content)
+        summary = clean(result.summary) or "Fix proposed by Claude Code on a developer's machine."
+        message = "\n".join(
+            [
+                _subject(f"Fix #{self.request.ticket.id}: {ticket.title or summary}"),
+                "",
+                *textwrap.wrap(" ".join(summary.split()), 72),
+                "",
+                "Changed:",
+                *(f"- {change.path}" for change in result.changes),
+                "",
+                "Tests:",
+                *(f"- {test.path}" for test in result.tests),
+                f"Baseline: {self.request.base_commit_sha}",
+                f"Proposed by VisionIQ (run {self.request.run_id}) with {agent} on a "
+                "developer's machine; not reviewed.",
+                "",
+            ]
+        )
+        sha = self.candidate_sha = workspace.commit_candidate(self._branch(), message)
+        branch = self._branch()
+        bundle = self.artifacts / "candidate.bundle"
+        self.artifacts.mkdir(parents=True, exist_ok=True)
+        bundle.unlink(missing_ok=True)
+        # An existing test file whose existing lines changed is shown in the diff too, so the
+        # reviewer sees exactly what changed in it.
+        shown_tests = list(changed_lines)
+        diff = workspace.diff(sha, [*paths, *shown_tests])
+        self.patch = Patch(
+            iteration=1,
+            candidate_sha=sha,
+            tree_sha=workspace.tree_sha(sha),
+            branch=branch,
+            bundle_sha256=workspace.bundle(bundle, branch),
+            bundle_uri=self._uri("candidate.bundle"),
+            files=list(checked.files),
+            diff=diff[:MAX_DIFF_CHARS],
+            diff_truncated=len(diff) > MAX_DIFF_CHARS,
+            cause=clean(result.cause) or "Not stated.",
+            summary=summary,
+            policy_status=checked.status,
+            findings=list(checked.findings),
+        )
+        _log().info("fix_candidate_committed", iteration=1, candidate_sha=sha, branch=branch)
+
+        # The referee's runs, recorded as executions of a runner that is the developer's machine.
+        self.runner = _MachineRunner(result)  # type: ignore[assignment]
+        self._toolchain = dict(result.machine.toolchain)
+        ids = [test_id for test in result.tests for test_id in test.test_ids]
+        red_manifest = self._manifest(None, ids)
+        green_manifest = self._manifest(sha, ids)
+        base = self.request.base_commit_sha
+        red_ids: dict[str, str] = {}
+        green_ids: dict[str, str] = {}
+        for test in result.tests:
+            red_ids[test.path] = self._record(
+                "reproduction", "baseline", base, red_manifest, test.red, test.test_ids[0]
+            )
+            green_ids[test.path] = self._record(
+                "candidate", "candidate", sha, green_manifest, test.green, test.test_ids[0]
+            )
+        red = primary.red  # FAIL_TARGET_SIGNATURE, checked before anything was written
+        signature = redact(red.signature).text if red.signature else None
+        self.reproduction = Reproduction(
+            reproducibility="REPRODUCED",
+            test=GeneratedTest(
+                path=primary.path,
+                test_id=primary.test_ids[0],
+                sha256=sha256_text(contents[primary.path]),
+                content=contents[primary.path],
+                rationale=clean(primary.reason),
+                change=primary.change,
+            ),
+            evidence=CheckEvidence(
+                test_path=primary.path,
+                test_id=primary.test_ids[0],
+                outcome=red.outcome,
+                first_outcome=red.outcome,
+                execution_ids=[red_ids[primary.path]],
+                failure_signature=signature,
+            ),
+            detail="Failed on the original code on the developer's machine (referee check).",
+        )
+        green = primary.green
+        self.candidate_test = CheckEvidence(
+            test_path=primary.path,
+            test_id=primary.test_ids[0],
+            outcome=green.outcome,
+            first_outcome=green.outcome,
+            execution_ids=[green_ids[primary.path]],
+            failure_signature=redact(green.signature).text if green.signature else None,
+        )
+        # Every test was checked red before and green with the fix before anything was written.
+        for test in modified:
+            if test.path in changed_lines:
+                # Not "proven red then green": the referee ran the test ids the machine named,
+                # and the changed existing tests need not be among them (found in review).
+                touched, inserted = changed_lines[test.path]
+                self.changed_test_files.append(
+                    (test.path, clean(test.reason), tuple(touched), tuple(inserted))
+                )
+        failed: list[str] = []
+        self._local_suite(result, sha, green_manifest, failed)
+        if self.suite is None:
+            # Found in review: a result without the suite was still VERIFIED. The suite is the
+            # machine's only proof that the rest of the project still works (the cloud fixer
+            # also runs related and historical tests), so without it the verdict is at most
+            # INCONCLUSIVE.
+            self.limitations.append(
+                "The developer's machine did not run the project's suite, so nothing shows that "
+                "the fix leaves the rest of the project working."
+            )
+        self.regression = Regression(
+            status="PASS"
+            if self.suite is not None and self.suite.outcome == "PASS"
+            else "FAIL"
+            if self.suite is not None and self.suite.outcome in _FAILED
+            else "INCONCLUSIVE",
+            historical_found=historical,
+            detail=(
+                "Covered by the full suite on the developer's machine, compared test by test "
+                "with the original code."
+                if self.suite is not None
+                else "The suite was not run on the developer's machine."
+            ),
+        )
+        # A scenario whose text cleaning withholds still counts as not covered (found in review:
+        # it was dropped, and the fix could be VERIFIED).
+        self.uncovered_scenarios = tuple(
+            clean(line) or "a scenario the machine named as not covered (its text was withheld)"
+            for line in result.uncovered
+            if line.strip()
+        )
+        # The machine says whether its test asserts what the ticket reports, as the cloud
+        # fixer's model does; an internal step proves less (REPRODUCTION_INDIRECT). Not saying
+        # counts as not proven (found in review: it counted as direct).
+        self.indirect_test = primary.direct is not True
+        self.local_proof = True
+        benchmark = repo.benchmark
+        if benchmark is not None and any(matches(path, benchmark.applies_to) for path in paths):
+            # Found in review: the cloud fixer measures performance here, the machine does not.
+            self.performance = Performance(
+                status="INCONCLUSIVE",
+                detail="The change touches code that has a benchmark, and performance was not "
+                "measured on the developer's machine.",
+            )
+        self.limitations.append(
+            f"The tests and the fix were written by {agent} on a developer's machine "
+            f"({machine_os}); the proof comes from a referee check there with no AI, and "
+            "VisionIQ did not run the tests again, so the fix is not verified. Commands on that "
+            "machine ran without the sandbox's network isolation. Its model calls went through "
+            "the developer's own account, outside VisionIQ's gateway, so their cost is not in "
+            "this report."
+        )
+        if failed:
+            self.reasons.extend(failed)
+            return self._finish("PARTIAL", "FAIL")
+        verdict = self._settle()
+        return self._finish("PUBLISHED" if verdict == "VERIFIED" else "PARTIAL", verdict)
+
+    def _local_suite(
+        self, result: LocalFixResult, sha: str, manifest: str, failed: list[str]
+    ) -> None:
+        suite = result.suite
+        if suite is None:
+            return
+        run = LocalRun(outcome=suite.outcome, duration_ms=suite.duration_ms, log=suite.log)
+        execution = self._record("suite", "candidate", sha, manifest, run, None)
+        if suite.already_failing:
+            names = ", ".join(suite.already_failing[:5])
+            more = (
+                f" and {len(suite.already_failing) - 5} more"
+                if len(suite.already_failing) > 5
+                else ""
+            )
+            self.limitations.append(
+                f"{len(suite.already_failing)} test(s) of the project's suite already failed on "
+                f"the code before the fix and still fail; they are not counted against it: "
+                f"{clean(names)}{more}."
+            )
+        broken = "; ".join(suite.broken[:3])
+        self.suite = CheckEvidence(
+            test_path=None,
+            test_id=None,
+            outcome=suite.outcome,
+            first_outcome=suite.outcome,
+            execution_ids=[execution],
+            failure_signature=redact(broken).text if broken else None,
+        )
+        _log().info(
+            "fix_suite_run",
+            outcome=suite.outcome,
+            cases=suite.cases,
+            broken=len(suite.broken),
+            already_failing=len(suite.already_failing),
+            execution_ids=[execution],
+        )
+        if suite.outcome in _FAILED:
+            failed.append(SUITE_FAILED)
+
+    def _record(
+        self,
+        purpose: str,
+        code: str,
+        commit: str,
+        manifest: str,
+        run: LocalRun,
+        test_id: str | None,
+    ) -> str:
+        """A referee run on the developer's machine, as an execution of the result."""
+        execution_id = f"X{len(self.executions) + 1}"
+        bucket = self.settings.fix_task_bucket
+        self.executions.append(
+            Execution(
+                execution_id=execution_id,
+                manifest_id=manifest,
+                purpose=purpose,  # type: ignore[arg-type]
+                code=code,  # type: ignore[arg-type]
+                commit_sha=commit,
+                command=list(run.command),
+                started_at=datetime.now(UTC),
+                duration_ms=run.duration_ms,
+                exit_code=None,
+                timed_out=run.outcome == "TIMEOUT",
+                outcome=run.outcome,
+                test_id=test_id,
+                failure_signature=redact(run.signature).text if run.signature else None,
+                log_uri=f"gs://{bucket}/{run.log}" if bucket and run.log else "",
+                log_sha256=sha256_text(run.model_dump_json()),
+            )
+        )
+        return execution_id
 
     # ---- Context -------------------------------------------------------------------------
 
@@ -581,6 +1475,13 @@ class _FixRun:
         """Model selection by complexity: rate the run once, from its scope and its brief."""
         if self.settings.model_selection != "by_complexity":
             return
+        self.complexity = self._assess()
+        _log().info(
+            "fix_model_tier", tier=self.complexity.tier, reasons=list(self.complexity.reasons)
+        )
+
+    def _assess(self) -> Complexity:
+        """The run's complexity from its scope, its brief's risk band and restricted areas."""
         repo, _ = self._ready()
         ticket = self.request.ticket
         areas = [
@@ -588,14 +1489,25 @@ class _FixRun:
             for area in repo.restricted_areas
             if any(matches(path, area.patterns) for path in self.scope_files)
         ]
-        self.complexity = assess(
+        return assess(
             len(self.scope_files),
             self.sources.brief_risk_band(ticket.project, ticket.id),
             areas,
         )
-        _log().info(
-            "fix_model_tier", tier=self.complexity.tier, reasons=list(self.complexity.reasons)
-        )
+
+    def _agent(self) -> dict[str, Any]:
+        """What a fix task asks of Claude Code: the configured model of the run's complexity tier
+        (rated here even when the cloud fixer follows the routing table) and the turn budget.
+        A tier with no model configured names none, and the machine uses its own default."""
+        complexity = self.complexity or self._assess()
+        agent: dict[str, Any] = {
+            "max_turns": self.settings.local_max_turns,
+            "tier": complexity.tier,
+            "reasons": list(complexity.reasons),
+        }
+        if model := self.settings.local_models.get(complexity.tier):
+            agent["model"] = model
+        return agent
 
     def _tier(self, attempt: int) -> str | None:
         """The model tier of the ``attempt``-th try; None when the routing table decides."""
@@ -612,44 +1524,18 @@ class _FixRun:
         primary and fallback candidates.
         """
         repo, _ = self._ready()
-        eligible = [
-            path
-            for path in files
-            if is_safe_path(path)
-            and not matches(path, repo.test_file_patterns)
-            and not matches(path, repo.secret_paths)
-            and not matches(path, repo.generated_paths)
-        ]
-        by_lower = {path.lower(): path for path in eligible}
+        eligible = self._eligible(files)
 
         def resolved(wanted: Sequence[str]) -> list[str]:
-            chosen: list[str] = []
-            for raw in wanted:
-                target = raw.replace("\\", "/").lstrip("/").lower()
-                if not target or not is_safe_path(target):
-                    continue
-                if target in by_lower:
-                    hits = [by_lower[target]]
-                else:
-                    hits = [path for path in eligible if path.lower().endswith("/" + target)]
-                    if not hits:
-                        name = target.rsplit("/", 1)[-1]
-                        hits = [
-                            path for path in eligible if path.lower().rsplit("/", 1)[-1] == name
-                        ]
-                # A basename-only match can be a renamed file, but is only
-                # defensible when exactly one permitted file has that name.
-                if len(hits) == 1 and hits[0] not in chosen:
-                    chosen.append(hits[0])
-                if len(chosen) >= repo.limits.max_context_files:
-                    break
-            return chosen
+            return resolve_paths(wanted, eligible, repo.limits.max_context_files)
 
+        scoping = self.clock()
         wanted = [
             *self.sources.brief_scope(self.request.ticket.project, self.request.ticket.id),
             *extract_signals(f"{ticket.title}\n{ticket.text}").files,
         ]
-        chosen = resolved(wanted)
+        self._scope_ms = int((self.clock() - scoping) * 1000)
+        chosen = self._with_searched(resolved(wanted), self._searched_files(ticket, eligible))
         if not chosen:
             candidates = self.sources.historical_scope(ticket)
             chosen = resolved(candidates)
@@ -664,16 +1550,10 @@ class _FixRun:
         related = self._referrers(chosen, eligible)
         return self._read([*chosen, *related, *self._imports([*chosen, *related], eligible)])
 
-    def _suggested_files(
-        self, ticket: TicketText, chosen: Sequence[str], eligible: Sequence[str]
-    ) -> list[str]:
-        """Files a model suggests reading, beside the rules' choice: picked from the repository's
-        source files near it, so a defect in code no past fix touched can still be found. Only
-        listed paths are accepted; without a model the rules alone decide."""
+    def _nearby_files(self, chosen: Sequence[str], eligible: Sequence[str]) -> list[str]:
+        """The repository's other source files, nearest to ``chosen`` first: the same top folder
+        and the same kind of file, no test data. What a model may pick from or ask for."""
         repo, _ = self._ready()
-        room = min(MAX_SUGGESTED_FILES, repo.limits.max_context_files - len(chosen) - 1)
-        if room <= 0:
-            return []
         roots = {path.split("/", 1)[0] for path in chosen if "/" in path}
         kinds = {_kind(path) for path in chosen}
         pool = [
@@ -688,13 +1568,28 @@ class _FixRun:
         pool.sort(
             key=lambda path: (-max((_shared_folders(path, c) for c in chosen), default=0), path)
         )
-        pool = pool[:MAX_FILE_CHOICES]
+        return pool
+
+    def _suggested_files(
+        self, ticket: TicketText, chosen: Sequence[str], eligible: Sequence[str]
+    ) -> list[str]:
+        """Files a model suggests reading, beside the rules' choice: picked from the repository's
+        source files near it, so a defect in code no past fix touched can still be found. Only
+        listed paths are accepted; without a model the rules alone decide."""
+        repo, _ = self._ready()
+        room = min(MAX_SUGGESTED_FILES, repo.limits.max_context_files - len(chosen) - 1)
+        if room <= 0:
+            return []
+        pool = self._nearby_files(chosen, eligible)[:MAX_FILE_CHOICES]
         facts = [
             "Files already chosen: " + (", ".join(chosen) if chosen else "none") + ".",
         ]
         context = context_for(ticket.title, ticket.text, facts, (), (), pool)
+        # The run's complexity is rated from these files, so it is not known yet: by complexity,
+        # the choice is made by the standard tier, never by the cheapest model alone.
+        tier = "standard" if self.settings.model_selection == "by_complexity" else None
         picked = select(
-            self.gateway, self.ledger, TaskKind.FILE_SELECTION, context, set(pool), room
+            self.gateway, self.ledger, TaskKind.FILE_SELECTION, context, set(pool), room, tier
         )
         if picked is None:
             _log().info("fix_file_suggestions_unavailable")
@@ -706,6 +1601,125 @@ class _FixRun:
             choices=len(pool),
         )
         return [path for path, _ in picked]
+
+    def _searched_files(self, ticket: TicketText, eligible: Sequence[str]) -> list[str]:
+        """Source files found by a plain search for the ticket's own words (``search_ticket``)."""
+        repo, workspace = self._ready()
+        allowed = {
+            path
+            for path in eligible
+            if regression_rules.is_code(path)
+            and not (repo.test_data_paths and matches(path, repo.test_data_paths))
+        }
+        searches = 0
+        searching = self.clock()
+
+        def search(text: str) -> list[str]:
+            nonlocal searches
+            searches += 1
+            return workspace.search(text)
+
+        found = search_ticket(f"{ticket.title}\n{ticket.text}", search, allowed)
+        search_ms = int((self.clock() - searching) * 1000)
+        # One file per folder: a folder of word lists (translations, constants) holds many of
+        # any ticket's words in every file, and would otherwise take all the places.
+        picked: list[tuple[str, float, int, int]] = []
+        for item in found:
+            if all(posixpath.dirname(item[0]) != posixpath.dirname(p[0]) for p in picked):
+                picked.append(item)
+            if len(picked) == MAX_SEARCHED_FILES:
+                break
+        _log().info(
+            "fix_ticket_search",
+            # Paths and counts only: the ticket's words are never logged.
+            paths=[path for path, *_ in picked],
+            scores=[value for _, value, *_ in picked],
+            quoted_text_matches=[phrases for _, _, phrases, _ in picked],
+            word_matches=[words for *_, words in picked],
+            candidates=len(found),
+            searches=searches,
+            search_ms=search_ms,
+            brief_scope_ms=self._scope_ms,
+        )
+        return [path for path, *_ in picked]
+
+    def _with_searched(self, predicted: Sequence[str], searched: Sequence[str]) -> list[str]:
+        """One list from the two sources: the brief's prediction (and files the ticket names) and
+        the plain search. A file both point at comes first; then they alternate, the search
+        first, since it rests on the ticket's own words and a prediction on similar past work.
+        Room is kept for the files that use them and what those import."""
+        if not searched:
+            return list(predicted)
+        repo, _ = self._ready()
+        both = [path for path in searched if path in predicted]
+        rest_searched = [path for path in searched if path not in both]
+        rest_predicted = [path for path in predicted if path not in both]
+        merged = list(both)
+        for index in range(max(len(rest_searched), len(rest_predicted))):
+            merged.extend(rest_searched[index : index + 1])
+            merged.extend(rest_predicted[index : index + 1])
+        merged = merged[: max(1, repo.limits.max_context_files // 2)]
+        _log().info(
+            "fix_scope_combined",
+            agreed=len(both),
+            searched=len(searched),
+            predicted=len(predicted),
+            scope=merged,
+        )
+        return merged
+
+    def _eligible(self, files: Sequence[str]) -> list[str]:
+        """The baseline files a model may be shown: no tests, secrets or generated output."""
+        repo, _ = self._ready()
+        return [
+            path
+            for path in files
+            if is_safe_path(path)
+            and not matches(path, repo.test_file_patterns)
+            and not matches(path, repo.secret_paths)
+            and not matches(path, repo.generated_paths)
+        ]
+
+    def _add_requested(
+        self, needed: Sequence[str], code: list[CodeFile], files: Sequence[str]
+    ) -> list[str]:
+        """Add to ``code`` the source files a model asked for when it could not write the test;
+        returns the paths added.
+
+        Seen live: a screen opened a modal through a named event, so neither the imports nor the
+        name search reached the component that renders it, and the model could only decline. What
+        it names is a lookup key and nothing more: the same path rules apply as for every other
+        context file, an ambiguous name is not chosen, and the total stays within
+        max_context_files. To make room, files are dropped from the end of ``code`` (the imports
+        furthest from the defect), never the files in scope or a file asked for earlier.
+        """
+        repo, _ = self._ready()
+        shown = {file.path for file in code}
+        paths = [
+            path
+            for path in resolve_paths(
+                needed, self._eligible(files), MAX_REQUESTED_FILES + len(shown), by_stem=True
+            )
+            if path not in shown
+        ][:MAX_REQUESTED_FILES]
+        cap = repo.limits.max_context_files
+        kept = set(self.scope_files) | self.requested_files
+        fixed = sum(1 for file in code if file.path in kept)
+        added = self._read(paths[: max(cap - fixed, 0)])
+        if not added:
+            return []
+        room = max(cap - fixed - len(added), 0)
+        others = [file.path for file in code if file.path not in kept]
+        dropped = set(others[room:])
+        code[:] = [*(file for file in code if file.path not in dropped), *added]
+        self.requested_files.update(file.path for file in added)
+        # Paths only, and only those found in the tree: what the model wrote is not logged.
+        _log().info(
+            "fix_requested_files_added",
+            resolved_paths=[file.path for file in added],
+            dropped_paths=others[room:],
+        )
+        return [file.path for file in added]
 
     def _imports(self, shown: Sequence[str], eligible: Sequence[str]) -> list[str]:
         """The local files the shown code imports: the store a screen reads, the service it calls.
@@ -796,6 +1810,42 @@ class _FixRun:
         ]
         ordered = order_tests([file.path for file in code], tests)
         return self._read(ordered[:MAX_EXISTING_TESTS])
+
+    def _tests_of(
+        self, sources: Sequence[str], files: Sequence[str], shown: Collection[str]
+    ) -> list[CodeFile]:
+        """The existing test file of each source file in ``sources`` that is not shown yet: the
+        nearest test of the same kind named after it.
+
+        Seen live: the model asked for a component, got it, and wrote its test at the path of
+        that component's existing test file, which it had never been shown. The proposal was
+        refused for changing an existing file. A test file larger than max_file_bytes cannot be
+        returned whole, so it is not offered as a place to add to.
+        """
+        repo, workspace = self._ready()
+        found: list[CodeFile] = []
+        taken = set(shown)
+        for source in sources:
+            name = regression_rules.stem(source)
+            if len(name) < MIN_REFERENCE_NAME or name in GENERIC_NAMES:
+                continue
+            homes = [
+                path
+                for path in files
+                if regression_rules.stem(path) == name
+                and _kind(path) == _kind(source)
+                and is_safe_path(path)
+                and matches(path, repo.test_file_patterns)
+            ]
+            homes.sort(key=lambda path: (-_shared_folders(path, source), path))
+            if not homes or homes[0] in taken:
+                continue
+            content = workspace.read(homes[0], "base")
+            if content is None or len(content.encode("utf-8")) > repo.limits.max_file_bytes:
+                continue
+            taken.add(homes[0])
+            found.append(CodeFile(path=homes[0], content=content))
+        return found
 
     def _home_test_file(
         self, proposal: TestProposal, code: Sequence[CodeFile], files: Sequence[str]
@@ -1110,9 +2160,13 @@ class _FixRun:
     # ---- DEF-01: reproduce ---------------------------------------------------------------
 
     def _reproduce(
-        self, ticket: TicketText, code: Sequence[CodeFile], files: Sequence[str]
+        self, ticket: TicketText, code: list[CodeFile], files: Sequence[str]
     ) -> TestProposal | None:
-        """A test that is red on the baseline for the predicted reason, or None with the reason."""
+        """A test that is red on the baseline for the predicted reason, or None with the reason.
+
+        ``code`` gains the source files the model asked for, if any (see ``_add_requested``), so
+        the fix step sees them too.
+        """
         repo, workspace = self._ready()
         tests = order_tests(
             [file.path for file in code],
@@ -1123,6 +2177,7 @@ class _FixRun:
             f"Test files in this repository match: {', '.join(repo.test_file_patterns)}.",
             f"A test file is run with: {' '.join(repo.recipes['test_file'])}",
             "Existing test files: " + (", ".join(tests[:MAX_LISTED_TESTS]) or "none"),
+            *self._lesson_facts(),
         )
         examples = self._test_examples(code, tests)
         test_data = self._test_data(code, {file.path for file in [*code, *examples]})
@@ -1134,17 +2189,76 @@ class _FixRun:
         )
         feedback: list[str] = []
         last: CheckVerdict | None = None
-        for attempt in range(1, repo.limits.max_test_attempts + 1):
-            proposal = propose_test(
+        baseline = set(files)
+        nearby = self._nearby_files([file.path for file in code], self._eligible(files))
+
+        def propose(shown: Sequence[CodeFile], tier: str | None) -> TestProposal | Declined:
+            # The paths of source files that are not shown, nearest first: a model that needs one
+            # more file can name a real one instead of guessing (seen live: three of four
+            # guessed names matched nothing).
+            visible = {file.path for file in shown}
+            listed = [path for path in nearby if path not in visible][:MAX_LISTED_FILES]
+            context = context_for(ticket.title, ticket.text, facts, shown, feedback, listed)
+            return propose_test(
                 self.gateway,
                 self.ledger,
-                context_for(ticket.title, ticket.text, facts, context_code, feedback),
+                context,
                 repo,
-                set(files),
-                self._tier(attempt),
+                baseline,
+                tier,
                 # The complete file at the baseline: a test may be added to an existing test file.
                 lambda path: workspace.read(path, "base"),
             )
+
+        attempts = repo.limits.max_test_attempts
+        forgiven = False
+
+        def forgive_on_last(attempt: int) -> None:
+            # Seen live (ticket 117279): a sound test was refused on the last attempt only for
+            # where it was put, and the run ended BLOCKED. A refused test on the last attempt gets
+            # one more, once per run: the rules stay, a slip just does not end the run.
+            nonlocal attempts, forgiven
+            if not forgiven and attempt == attempts:
+                attempts += 1
+                forgiven = True
+
+        attempt = 0
+        while attempt < attempts:
+            attempt += 1
+            proposal = propose(context_code, self._tier(attempt))
+            if (
+                isinstance(proposal, Declined)
+                and proposal.code == REPRODUCTION_UNAVAILABLE
+                and proposal.needed
+            ):
+                # The model said which source it is missing. If the pinned tree has it, show it
+                # and ask again within this attempt: no test was proposed, so none was rejected.
+                # Once per attempt, so the calls stay bounded by max_test_attempts (and the run's
+                # model budget); a request that adds nothing is not asked again.
+                added = self._add_requested(proposal.needed, code, files)
+                if added:
+                    # The tests of the code just added: a test of it belongs in its test file,
+                    # which must be shown in full to be added to.
+                    shown_paths = {file.path for file in [*code, *examples]}
+                    their_tests = self._tests_of(added, files, shown_paths)
+                    examples = [*examples, *their_tests]
+                    shown_paths.update(file.path for file in their_tests)
+                    context_code = [
+                        *code,
+                        *examples,
+                        *(file for file in test_data if file.path not in shown_paths),
+                    ]
+                    if their_tests:
+                        _log().info(
+                            "fix_requested_tests_shown",
+                            test_paths=[file.path for file in their_tests],
+                        )
+                    feedback.append(
+                        "You asked for more source code. Added: "
+                        + ", ".join([*added, *(file.path for file in their_tests)])
+                        + ". A name that is not in the list of other source files cannot be added."
+                    )
+                    proposal = propose(context_code, self._tier(attempt))
             if isinstance(proposal, Declined):
                 # The code only: an "unavailable" reason is model text and is not logged.
                 _log().warning(
@@ -1154,6 +2268,8 @@ class _FixRun:
                     model_unavailable=proposal.llm,
                     # Why a test was refused, in VisionIQ's own words (never model text).
                     detail=proposal.detail if proposal.code == TEST_INVALID else None,
+                    # A count only: how many source files the model said it was missing.
+                    requested_files=len(proposal.needed),
                 )
                 if proposal.llm:
                     self.reasons.append(proposal.code)
@@ -1162,10 +2278,7 @@ class _FixRun:
                             reproducibility="INCONCLUSIVE", detail=proposal.detail
                         )
                     break
-                if (
-                    proposal.code == REPRODUCTION_UNAVAILABLE
-                    and attempt < repo.limits.max_test_attempts
-                ):
+                if proposal.code == REPRODUCTION_UNAVAILABLE and attempt < attempts:
                     # Seen live: the model answered "cannot be reproduced" and the run ended at
                     # once, with attempts unused. It is asked for another scenario first; the
                     # last attempt's answer stands, and a red is still never invented.
@@ -1199,6 +2312,23 @@ class _FixRun:
                     )
                 )
                 feedback.append(f"Attempt {attempt} was not run: {proposal.detail}")
+                unseen = proposal.existing_test
+                if unseen and all(file.path != unseen for file in context_code):
+                    # The proposal was written at the path of a test file that exists but was
+                    # not shown: show it, so the next attempt can add to it line for line.
+                    content = workspace.read(unseen, "base")
+                    limit = repo.limits.max_file_bytes
+                    if content is not None and len(content.encode("utf-8")) <= limit:
+                        shown_test = CodeFile(path=unseen, content=content)
+                        examples = [*examples, shown_test]
+                        context_code = [*context_code, shown_test]
+                        _log().info("fix_requested_tests_shown", test_paths=[unseen])
+                        feedback.append(
+                            f"{unseen} already exists and is now shown in full. Add your test to "
+                            "it and return the complete file with every existing line unchanged, "
+                            "or choose a path that does not exist."
+                        )
+                forgive_on_last(attempt)
                 continue
             home = self._home_test_file(proposal, code, files)
             if home is not None:
@@ -1227,6 +2357,7 @@ class _FixRun:
                 )
                 feedback.append(f"Attempt {attempt} was not run: {detail}")
                 context_code = [*(f for f in context_code if f.path != home.path), home]
+                forgive_on_last(attempt)
                 continue
             self.generation.update(
                 test_provider=proposal.result.provider,
@@ -1257,6 +2388,7 @@ class _FixRun:
                     sha256=sha256_text(proposal.content),
                     content=proposal.content,
                     rationale=proposal.rationale,
+                    change="modified" if proposal.existing else "added",
                 ),
                 expected_failure=proposal.expected,
                 evidence=self._evidence(proposal.path, proposal.test_id, last),
@@ -1277,6 +2409,7 @@ class _FixRun:
                 attempt=attempt,
                 test_path=proposal.path,
                 test_id=proposal.test_id,
+                uncovered_scenarios=len(proposal.uncovered),
                 outcome=outcome,
                 first_outcome=last.first_outcome,
                 reproducibility=self.reproduction.reproducibility,
@@ -1284,9 +2417,15 @@ class _FixRun:
             )
             if outcome == "FAIL_TARGET_SIGNATURE":
                 self.indirect_test = not proposal.direct
+                self.uncovered_scenarios = proposal.uncovered
+                self.fallback_answers["reproduction test"] = self._fallback(proposal.result)
                 return proposal
             if outcome in ("FLAKY", "TIMEOUT"):
                 break  # another test would not make this one trustworthy
+            if outcome == "ENVIRONMENT_ERROR" and last.signature in _ROOM_ERRORS:
+                # The test room itself could not run (the runner already retried the launch):
+                # another test from the model would meet the same room, at the cost of a call.
+                break
             stable = len(last.execution_ids) > 1 and last.first_outcome == outcome
             if (
                 outcome == "FAIL_DIFFERENT_SIGNATURE"
@@ -1363,6 +2502,7 @@ class _FixRun:
             f"The failing test is {test.test_id} in {test.path}. It must pass unchanged.",
             f"Only files under these paths may be changed: {', '.join(repo.writable_paths)}.",
             "A file marked [file truncated] is shown for context only and may not be edited.",
+            *self._lesson_facts(),
         )
         # A: the existing tests of this code, read only, before any fix is written. Seen live: a
         # fix broke the screen's own test three times over, because the model never saw it.
@@ -1380,9 +2520,14 @@ class _FixRun:
         red = self.reproduction.evidence.failure_signature if self.reproduction.evidence else None
         feedback = [f"On the current code the test fails with: {red}"] if red else []
         tested = False
+        challenged: set[str] = set()
 
         def read_baseline(path: str) -> str | None:
             return workspace.read(path, "base")
+
+        def read_start(path: str) -> str | None:
+            # The file as the fix starts from it: the new test is already in its own file.
+            return test.content if path == test.path else read_baseline(path)
 
         for iteration in range(1, limits.max_fix_iterations + 1):
             proposal = propose_patch(
@@ -1390,7 +2535,14 @@ class _FixRun:
                 self.ledger,
                 context_for(ticket.title, ticket.text, facts, context_code, feedback),
                 self._tier(iteration),
+                read_start,
             )
+            if isinstance(proposal, Declined) and proposal.code == PATCH_EDIT_INVALID:
+                # The model's own slip, not the run's: it is told which edit did not match.
+                _log().warning("fix_patch_declined", iteration=iteration, reason=proposal.code)
+                self._attempt(iteration, PATCH_EDIT_INVALID, proposal.detail)
+                feedback.append(f"Attempt {iteration} could not be applied: {proposal.detail}.")
+                continue
             if isinstance(proposal, Declined):
                 _log().warning("fix_patch_declined", iteration=iteration, reason=proposal.code)
                 self.reasons.append(proposal.code)
@@ -1404,6 +2556,7 @@ class _FixRun:
                 fix_model_id=proposal.result.model_version or proposal.result.model_id,
                 fix_prompt_version=proposal.result.prompt_template_version,
             )
+            self.fallback_answers["fix"] = self._fallback(proposal.result)
             checked = guardrails.check(
                 proposal.changes, repo, read_baseline, test.path, shown, baseline
             )
@@ -1437,6 +2590,22 @@ class _FixRun:
                     f"{checked.feedback()}"
                 )
                 continue
+            only_size = all(f.code == "patch_too_broad" for f in checked.findings)
+            if (
+                checked.status == "REVIEW_REQUIRED"
+                and only_size
+                and iteration < limits.max_fix_iterations
+            ):
+                # Seen live (ticket 117278): a few changed lines came back as a whole file
+                # rewritten, 1,292 lines, and the run stopped. Size alone is asked again, smaller;
+                # a sensitive area or a secret still stops the run at once.
+                self._attempt(iteration, "patch_too_broad", checked.feedback())
+                feedback.append(
+                    f"Attempt {iteration} was not run: {checked.feedback()}. Change only the lines "
+                    "the fix needs, keep every other line and the file's formatting exactly as it "
+                    "is, and leave out anything the ticket does not report."
+                )
+                continue
             if checked.status == "REVIEW_REQUIRED":
                 # 8.6.4: stopped for an engineer whatever the size of the change. Not run.
                 self._attempt(iteration, "needs_engineer_review", checked.feedback())
@@ -1447,8 +2616,28 @@ class _FixRun:
                 )
                 return "NEEDS_REVIEW"
 
+            accepted = self._accepted_updates(proposal, test, challenged, context_code)
+            if isinstance(accepted, str):
+                self._attempt(iteration, "test_update_rejected", accepted)
+                feedback.append(
+                    f"Attempt {iteration}: the updated tests were rejected and not run "
+                    f"({accepted}). Change only the assertions that expect the reported defect, "
+                    "and keep the new failing test unchanged."
+                )
+                continue
+            if accepted:
+                self.patch = self.patch.model_copy(update={"files": [*self.patch.files, *accepted]})
+
             try:
-                sha = self._commit(ticket, test, proposal.changes, proposal.summary)
+                sha = self._commit(
+                    ticket,
+                    test,
+                    [
+                        *proposal.changes,
+                        *(guardrails.ProposedChange(f.path, f.content) for f in accepted),
+                    ],
+                    proposal.summary,
+                )
             except (OSError, WorkspaceError) as error:
                 if isinstance(error, WorkspaceError) and error.code == "git_unavailable":
                     raise  # infrastructure: the worker retries the run
@@ -1459,7 +2648,7 @@ class _FixRun:
                     f"Attempt {iteration} could not be applied to the repository and was not run."
                 )
                 continue
-            diff = workspace.diff(sha, paths)
+            diff = workspace.diff(sha, [*paths, *(f.path for f in accepted if f.path not in paths)])
             branch = self._branch()
             bundle = self.artifacts / "candidate.bundle"
             bundle.unlink(missing_ok=True)
@@ -1516,6 +2705,17 @@ class _FixRun:
                 )
                 return "INCONCLUSIVE"
 
+            self.test_updates = []
+            unproven = self._prove_updates(accepted, test, manifest, proposal) if accepted else None
+            if unproven:
+                tested = True
+                self._attempt(iteration, "test_update_not_proven", unproven)
+                feedback.append(
+                    f"Attempt {iteration}: {unproven} An updated assertion must state what the "
+                    "ticket asks for, so it fails on the current code and passes with the fix."
+                )
+                continue
+
             # DEF-04: a fix that passes the new test but breaks an old one stops here.
             self.regression = self._replay(ticket, paths, baseline, test.path, manifest)
             replayed = self.regression.tests
@@ -1529,6 +2729,31 @@ class _FixRun:
                 not_passing=[item.test_path for item in replayed if item.outcome != "PASS"],
             )
             self.contradicted = self._contradicted(proposal)
+            unchecked = [item for item in self.contradicted if item[0] not in challenged]
+            if unchecked and iteration < limits.max_fix_iterations:
+                # Seen live: the model named an existing test as expecting the defect, but the test
+                # checked another case and the fix was simply too broad. A claim is checked once:
+                # the test is shown, the model reconsiders, and a narrower fix must still pass the
+                # new test, so a fix bent around the defect cannot pass. Named again, it is kept.
+                challenged.update(path for path, _, _ in unchecked)
+                details = "; ".join(f"{path}: {failure}" for path, _, failure in unchecked)
+                self._attempt(iteration, "existing_tests_challenged", details)
+                feedback.append(
+                    f"Attempt {iteration} made the new test pass, but these existing tests now "
+                    f"fail: {details}. You listed them as expecting the reported defect. Read what "
+                    "each one asserts. If it checks a case the ticket does not report as wrong, "
+                    "the change is too broad: narrow it so these tests keep passing and the new "
+                    "test still passes. Only a test that asserts exactly the reported defect may "
+                    "be listed in conflicting_tests again; then also return its file in "
+                    "test_updates, with only the assertions that expect the defect changed to what "
+                    "the ticket asks for."
+                )
+                shown_paths = {file.path for file in context_code}
+                context_code.extend(
+                    self._read([path for path, _, _ in unchecked if path not in shown_paths])
+                )
+                self.contradicted = []
+                continue
             if self.contradicted:
                 # Not a regression to repair: the tests that fail were named with the fix, before
                 # anything ran, as expecting the defect. It is reported, never called green.
@@ -1651,11 +2876,21 @@ class _FixRun:
         workspace.write("candidate", test.path, test.content)
         for change in changes:
             workspace.write("candidate", change.path, change.content)
-        subject = f"Fix #{self.request.ticket.id}: {summary or ticket.title}"[:72]
-        message = (
-            f"{subject}\n\nProposed by VisionIQ, run {self.request.run_id}. Not reviewed.\n"
-            f"Reproduction test: {test.path} ({test.test_id})\n"
-            f"Baseline: {self.request.base_commit_sha}\n"
+        message = "\n".join(
+            [
+                _subject(f"Fix #{self.request.ticket.id}: {ticket.title or summary}"),
+                "",
+                *textwrap.wrap(" ".join(summary.split()), 72),
+                "",
+                "Changed:",
+                *(f"- {change.path}" for change in changes),
+                "",
+                f"Reproduction test: {test.path}",
+                f"  {test.test_id}",
+                f"Baseline: {self.request.base_commit_sha}",
+                f"Proposed by VisionIQ (run {self.request.run_id}); not reviewed.",
+                "",
+            ]
         )
         self.candidate_sha = workspace.commit_candidate(self._branch(), message)
         return self.candidate_sha
@@ -1694,7 +2929,7 @@ class _FixRun:
         found += self._tests_of_users(found, changed, baseline, reproduction_test)
         candidates = self._related_tests(ticket, found, changed)
         tests: list[RegressionTest] = []
-        batch = self._batch(candidates, manifest)
+        batch, attributed = self._batch(candidates, manifest)
         for candidate in candidates:
             common = {
                 "test_path": candidate.test_path,
@@ -1719,6 +2954,15 @@ class _FixRun:
                     )
                 )
                 continue
+            if attributed is not None and candidate.test_path in attributed:
+                # Told apart case by case from the run of all of them, on the fix and on the
+                # original code: no run of its own.
+                tests.append(
+                    RegressionTest(
+                        availability="AVAILABLE", **attributed[candidate.test_path], **common
+                    )
+                )
+                continue
             verdict = self._checked(
                 lambda c=candidate: self._run(
                     "regression", "candidate", "test_file", manifest, c.test_path
@@ -1729,9 +2973,7 @@ class _FixRun:
             baseline_outcome: Outcome | None = None
             if verdict.outcome in _FAILED:
                 # Was it already failing before the change? Then the change did not break it.
-                before, _ = self._run(
-                    "regression", "base", "test_file", manifest, candidate.test_path
-                )
+                before = self._baseline_file(candidate.test_path, manifest)
                 baseline_outcome = before.outcome
                 ids.append(before.execution_id)
             tests.append(
@@ -1877,15 +3119,23 @@ class _FixRun:
 
     def _batch(
         self, candidates: Sequence[regression_rules.RegressionCandidate], manifest: str
-    ) -> str | None:
-        """One run of all the candidate tests, when the policy has a test_files recipe: the run's
-        id if every test in it passed, else None and each test is run alone to tell which one
-        failed."""
+    ) -> tuple[str | None, dict[str, dict[str, Any]] | None]:
+        """One run of all the candidate tests, when the policy has a test_files recipe. Returns
+        the run's id when every test in it passed; else, when its report tells which file each
+        failing case is in, each file's result (compared with the same run on the original code);
+        else (None, None) and each test is run alone, as before.
+
+        Seen live: one attempt took about six sandbox runs, each failing file re-run alone on the
+        fix (with reruns) and on the original code. Case by case it takes one, plus one run on the
+        original code per run of the pipeline, plus one rerun when something looks broken."""
         repo, _ = self._ready()
         paths = [c.test_path for c in candidates if c.available and is_safe_path(c.test_path)]
         if "test_files" not in repo.recipes or len(paths) < 2:
-            return None
-        observed, _ = self._run("regression", "candidate", "test_files", manifest, test_paths=paths)
+            return None, None
+        observed, report = self._run(
+            "regression", "candidate", "test_files", manifest, test_paths=paths
+        )
+        cases = parse_report(report) or []  # read now: the next run removes this export
         passed = observed.outcome == "PASS"
         (_log().info if passed else _log().warning)(
             "fix_regression_batch_run",
@@ -1893,38 +3143,192 @@ class _FixRun:
             tests=len(paths),
             outcome=observed.outcome,
         )
-        return observed.execution_id if passed else None
+        if passed:
+            return observed.execution_id, None
+        if observed.outcome not in _FAILED or not cases:
+            return None, None
+        return None, self._attribute(paths, cases, observed.execution_id, manifest)
+
+    def _attribute(
+        self, paths: Sequence[str], cases: Sequence[Case], run_id: str, manifest: str
+    ) -> dict[str, dict[str, Any]] | None:
+        """Each test file's result from one run of all of them on the fix: a file whose failing
+        cases passed on the original code is broken by the fix (confirmed by one rerun, so a flaky
+        case is not called broken); one whose cases failed there too was failing already. None
+        when a failing case cannot be tied to exactly one file."""
+
+        def key(case: Case) -> tuple[str, str]:
+            return case.classname, case.name
+
+        failing: dict[str, list[Case]] = {}
+        for case in cases:
+            if case.status not in ("failed", "error"):
+                continue
+            owner = _case_owner(case, paths)
+            if owner is None:
+                _log().info("fix_regression_cases_unattributed", tests=len(paths))
+                return None
+            failing.setdefault(owner, []).append(case)
+        before = self._baseline_batch(paths, manifest)
+        if before is None:
+            return None
+        before_id, before_cases = before
+        was_failing = {key(case) for case in before_cases if case.status in ("failed", "error")}
+        broken = {
+            path: [case for case in found if key(case) not in was_failing]
+            for path, found in failing.items()
+        }
+        still: set[tuple[str, str]] | None = None
+        again_id: str | None = None
+        if any(broken.values()):
+            again, report = self._run(
+                "regression", "candidate", "test_files", manifest, test_paths=list(paths)
+            )
+            again_id = again.execution_id
+            still = {
+                key(case)
+                for case in parse_report(report) or []
+                if case.status in ("failed", "error")
+            }
+        results: dict[str, dict[str, Any]] = {}
+        for path in paths:
+            found = failing.get(path, [])
+            if not found:
+                results[path] = {"outcome": "PASS", "execution_ids": [run_id]}
+                continue
+            confirmed = [c for c in broken.get(path, []) if still is None or key(c) in still]
+            flaky = bool(broken.get(path)) and not confirmed and len(found) == len(broken[path])
+            ids = [run_id, before_id, *([again_id] if again_id and broken.get(path) else [])]
+            first = (confirmed or found)[0]
+            results[path] = {
+                "outcome": "FLAKY" if flaky else "FAIL_DIFFERENT_SIGNATURE",
+                "baseline_outcome": "PASS" if confirmed else "FAIL_DIFFERENT_SIGNATURE",
+                "execution_ids": ids,
+                "failure_signature": redact(case_signature(first)).text,
+            }
+        _log().info(
+            "fix_regression_cases_compared",
+            broken=sorted(
+                path for path, result in results.items() if result.get("baseline_outcome") == "PASS"
+            ),
+            runs=2 if again_id else 1,
+        )
+        return results
+
+    def _baseline_batch(self, paths: Sequence[str], manifest: str) -> tuple[str, list[Case]] | None:
+        """The same tests run together on the original code, once per set of files."""
+        key = tuple(sorted(paths))
+        if key not in self._baseline_batches:
+            observed, report = self._run(
+                "regression", "base", "test_files", manifest, test_paths=list(paths)
+            )
+            cases = parse_report(report)
+            self._baseline_batches[key] = (
+                (observed.execution_id, cases)
+                if cases and observed.outcome in ("PASS", *_FAILED)
+                else None
+            )
+        return self._baseline_batches[key]
+
+    def _baseline_file(self, test_path: str, manifest: str) -> Observation:
+        """One test file on the original code, run once per pipeline run and reused."""
+        if test_path not in self._baseline_files:
+            observed, _ = self._run("regression", "base", "test_file", manifest, test_path)
+            self._baseline_files[test_path] = observed
+        return self._baseline_files[test_path]
 
     def _suite(self, manifest: str) -> str | None:
-        """S11-10 in the sandbox: the touched project's suite on the candidate."""
+        """S11-10 in the sandbox: the project's whole suite on the candidate, the way an engineer
+        runs every test before raising a PR. Compared test by test with the original code: only
+        a test that passed there and fails with the fix, again on a rerun, is broken by it. Tests
+        that were failing already are listed, not held against the fix."""
         repo, _ = self._ready()
         if "suite" not in repo.recipes:
             return None
-        verdict = self._checked(
-            lambda: self._run("suite", "candidate", "suite", manifest)[0], "green"
-        )
-        outcome = verdict.outcome
-        ids = verdict.execution_ids
-        if outcome in _FAILED:
+        observed, report = self._run("suite", "candidate", "suite", manifest)
+        cases = parse_report(report) or []
+        ids = [observed.execution_id]
+        outcome: Outcome = observed.outcome
+        signature = observed.signature
+        broken: list[Case] = []
+        already: list[Case] = []
+        if outcome in _FAILED and cases:
+            outcome, signature, broken, already = self._suite_cases(cases, ids, manifest)
+        elif outcome in _FAILED:
             before, _ = self._run("suite", "base", "suite", manifest)
             ids.append(before.execution_id)
             if before.outcome != "PASS":
                 outcome = "INCONCLUSIVE"  # the suite was not passing before the change either
+        if already:
+            names = ", ".join(_case_name(case) for case in already[:5])
+            more = f" and {len(already) - 5} more" if len(already) > 5 else ""
+            line = (
+                f"{len(already)} test(s) of the project's suite already failed on the code before "
+                f"the fix and still fail; they are not counted against it: {names}{more}."
+            )
+            if line not in self.limitations:
+                self.limitations.append(line)
         self.suite = CheckEvidence(
             test_path=None,
             test_id=None,
             outcome=outcome,
-            first_outcome=verdict.first_outcome,
+            first_outcome=observed.outcome,
             execution_ids=ids,
-            failure_signature=verdict.signature,
+            failure_signature=signature,
         )
         (_log().info if outcome == "PASS" else _log().warning)(
             "fix_suite_run",
             outcome=outcome,
-            first_outcome=verdict.first_outcome,
+            first_outcome=observed.outcome,
             execution_ids=ids,
+            cases=len(cases),
+            broken=len(broken),
+            already_failing=len(already),
         )
         return "FAIL" if outcome in _FAILED else outcome
+
+    def _suite_cases(
+        self, cases: Sequence[Case], ids: list[str], manifest: str
+    ) -> tuple[Outcome, str | None, list[Case], list[Case]]:
+        """The suite's failing cases on the fix against the same suite on the original code (run
+        once per pipeline run): (outcome, signature, broken by the fix, failing already)."""
+
+        def key(case: Case) -> tuple[str, str]:
+            return case.classname, case.name
+
+        failing = [case for case in cases if case.status in ("failed", "error")]
+        cached = self._baseline_suite
+        if cached is None:
+            before, report = self._run("suite", "base", "suite", manifest)
+            ran = (parse_report(report) or []) if before.outcome in ("PASS", *_FAILED) else []
+            cached = (before.execution_id, ran)
+            # Kept only when it gave results: a run that timed out or could not start is tried
+            # again at the next attempt instead of leaving every attempt INCONCLUSIVE.
+            if ran:
+                self._baseline_suite = cached
+        before_id, before_cases = cached
+        ids.append(before_id)
+        if not before_cases:
+            return "INCONCLUSIVE", None, [], []
+        was_failing = {key(case) for case in before_cases if case.status in ("failed", "error")}
+        already = [case for case in failing if key(case) in was_failing]
+        new = [case for case in failing if key(case) not in was_failing]
+        if not new:
+            return "PASS", None, [], already
+        again, report = self._run("suite", "candidate", "suite", manifest)
+        ids.append(again.execution_id)
+        rerun = parse_report(report)
+        still = (
+            {key(case) for case in rerun if case.status in ("failed", "error")}
+            if rerun
+            else {key(case) for case in new}
+        )
+        broken = [case for case in new if key(case) in still]
+        if not broken:
+            return "FLAKY", None, [], already
+        names = "; ".join(_case_name(case) for case in broken[:3])
+        detail = redact(f"{names}: {case_signature(broken[0])}").text
+        return "FAIL_DIFFERENT_SIGNATURE", detail, broken, already
 
     def _measure(self, changed: Sequence[str], manifest: str) -> Performance:
         """S11-11: paired benchmark runs, when the change touches a path that has a workload."""
@@ -1994,25 +3398,156 @@ class _FixRun:
             (item.test_path, stated[item.test_path], item.failure_signature or "") for item in broke
         ]
 
+    def _accepted_updates(
+        self,
+        proposal: PatchProposal,
+        test: TestProposal,
+        challenged: Collection[str],
+        shown: Sequence[CodeFile],
+    ) -> list[FileChange] | str:
+        """The existing tests the proposal may change, or why it may not. Only a test named as
+        expecting the defect and challenged once; offered for any other test, it is ignored.
+        In the new test's own file, the new test stays exactly as it was run."""
+        repo, workspace = self._ready()
+        offered = [change for change, _ in proposal.test_updates if change.path in challenged]
+        if not offered:
+            return []
+
+        def before(path: str) -> str | None:
+            return test.content if path == test.path else workspace.read(path, "base")
+
+        checked = guardrails.check_test_updates(
+            offered,
+            repo,
+            before,
+            challenged,
+            {file.path for file in shown if not file.truncated} | {test.path},
+        )
+        if checked.status != "PASS":
+            return checked.feedback()
+        baseline = (workspace.read(test.path, "base") or "").splitlines()
+        added = [
+            line[1:].strip()
+            for line in difflib.unified_diff(baseline, test.content.splitlines(), lineterm="", n=0)
+            if line.startswith("+") and not line.startswith("+++") and line[1:].strip()
+        ]
+        for change in offered:
+            if change.path == test.path:
+                kept = [line.strip() for line in change.content.splitlines()]
+                if any(kept.count(line) < added.count(line) for line in set(added)):
+                    return f"reproduction_test_changed ({test.path})"
+        return list(checked.files)
+
+    def _prove_updates(
+        self,
+        updates: Sequence[FileChange],
+        test: TestProposal,
+        manifest: str,
+        proposal: PatchProposal,
+    ) -> str | None:
+        """An updated test file must fail on the code before the fix in a test other than the
+        new one, and pass in full with the fix: the changed assertions then state what the fix
+        changes, and were not simply loosened. Returns why one is not proven, or None."""
+        reasons = {change.path: reason for change, reason in proposal.test_updates}
+        for update in updates:
+            red, report = self._run(
+                "regression",
+                "base",
+                "test_file",
+                manifest,
+                update.path,
+                overlay={update.path: update.content},
+            )
+            cases = parse_report(report) or []
+            others = [
+                case
+                for case in cases
+                if case not in find_cases(cases, test.test_id)
+                and case.status in ("failed", "error")
+            ]
+            if not others:
+                said = "could not be run" if red.outcome not in (*_FAILED, "PASS") else "passes"
+                return (
+                    f"The updated test {update.path} {said} on the current code, apart from the "
+                    "new test, so the changed assertions do not show the reported defect."
+                )
+            green, _ = self._run("regression", "candidate", "test_file", manifest, update.path)
+            if green.outcome != "PASS":
+                return f"The updated test {update.path} does not pass with the fix."
+            self.test_updates.append(
+                (
+                    update.path,
+                    reasons.get(update.path, ""),
+                    [red.execution_id],
+                    [green.execution_id],
+                )
+            )
+        _log().info("fix_test_updates_proven", tests=[path for path, *_ in self.test_updates])
+        return None
+
     def _settle(self) -> Verdict:
         """The verdict for a candidate that is green on the new test and broke nothing known."""
         unclear: list[str] = []
+        if self.test_updates:
+            # Proven both ways, but VisionIQ changed a check it is judged by: a person confirms.
+            unclear.append(EXISTING_TEST_UPDATED)
+            for path, reason, red, green in self.test_updates:
+                self.limitations.append(
+                    f"The existing test {path} {report.TEST_UPDATED}: "
+                    f"{reason} It fails on the code before the fix (run {', '.join(red)}) and "
+                    f"passes with it (run {', '.join(green)}). Confirm the updated assertions."
+                )
         if self.contradicted:
             unclear.append(EXISTING_TEST_CONTRADICTS)
             for path, reason, _ in self.contradicted:
                 self.limitations.append(
-                    f"The existing test {path} fails with this fix. The model states that it "
-                    f"expects the behaviour the ticket reports as a defect: {reason} An engineer "
+                    f"The existing test {path} {report.TEST_CONTRADICTS} the behaviour the ticket "
+                    f"reports as a defect: {reason} An engineer "
                     "decides whether that test needs updating; until then the fix is not verified."
                 )
         elif self.regression.status == "INCONCLUSIVE":
             unclear.append(REGRESSION_INCONCLUSIVE)
+        for path, reason, changed, inserted in self.changed_test_files:
+            if EXISTING_TEST_UPDATED not in unclear:
+                unclear.append(EXISTING_TEST_UPDATED)
+
+            def listed(lines: tuple[str, ...]) -> str:
+                # Every changed line, up to the most an update may touch (found in review: only six
+                # were listed, and the one that mattered could be among "and N more").
+                kept = [clean(line)[:160] for line in lines if clean(line)]
+                kept = kept[: guardrails.MAX_TEST_UPDATE_LINES]
+                more = f" and {len(lines) - len(kept)} more" if len(lines) > len(kept) else ""
+                return "; ".join(kept) + more
+
+            parts = [f"The test file {path} also changed existing tests"]
+            if reason:
+                parts.append(f" (the machine's reason: {reason.rstrip('.')})")
+            parts.append(".")
+            if changed:
+                parts.append(f" Existing lines changed or removed: {listed(changed)}.")
+            if inserted:
+                parts.append(f" Lines inserted between existing lines: {listed(inserted)}.")
+            parts.append(
+                " Nothing here shows that those existing tests still check what they did: "
+                "confirm them in the diff."
+            )
+            self.limitations.append("".join(parts))
+        if self.local_proof:
+            # Found in review: a laptop's result could be VERIFIED on proof it reported about
+            # itself; VisionIQ ran nothing. Until VisionIQ re-runs the tests on a machine of its
+            # own, such a fix is at most INCONCLUSIVE (a draft PR is still raised where the
+            # repository allows one for an incomplete fix).
+            unclear.append(LOCAL_PROOF_UNCHECKED)
         if self.indirect_test:
             unclear.append(REPRODUCTION_INDIRECT)
             self.limitations.append(
-                "The new test checks an internal step of the code, not the result the ticket "
-                "reports. It shows that step changed; it does not prove that what the ticket "
-                "describes is fixed."
+                f"{report.INDIRECT}, not the result the ticket reports. It shows that step "
+                "changed; it does not prove that what the ticket describes is fixed."
+            )
+        if self.uncovered_scenarios:
+            unclear.append(REPRODUCTION_PARTIAL)
+            self.limitations.extend(
+                f"{report.UNCOVERED}: {scenario}" for scenario in self.uncovered_scenarios
             )
         if not self.regression.historical_found:
             self.limitations.append(
@@ -2034,7 +3569,28 @@ class _FixRun:
 
     # ---- Result --------------------------------------------------------------------------
 
+    def _fallback(self, result: ModelResult) -> str | None:
+        """The model that wrote ``result``, if it was a fallback after the planned model failed."""
+        call = next(
+            (c for c in self.ledger.calls if c.result.invocation_id == result.invocation_id), None
+        )
+        if call is None or call.role != "fallback":
+            return None
+        return result.model_version or result.model_id
+
     def _finish(self, state: FixState, verdict: Verdict) -> FixOutcome:
+        for step, model in self.fallback_answers.items():
+            if model is None:
+                continue
+            # Seen in review: a Sonnet error retried on the default model (Haiku in the cloud)
+            # and nothing said so. A reviewer weighs the answer knowing which model wrote it.
+            line = (
+                f"The {step} {report.FALLBACK} {model}, because the planned "
+                "model returned an error."
+            )
+            if line not in self.limitations:
+                self.limitations.append(line)
+            _log().warning("fix_fallback_model_used", step=step, model=model)
         request = self.request
         repo = self.repo
         head = self.candidate_sha
@@ -2094,7 +3650,11 @@ class _FixRun:
         )
         if draft and repo is not None:
             result = result.model_copy(
-                update={"pull_request": report.pull_request(result, repo.target_branch)}
+                update={
+                    "pull_request": report.pull_request(
+                        result, repo.target_branch, self._report_url(result)
+                    )
+                }
             )
         structlog.get_logger().info(
             "fix_built",
@@ -2119,8 +3679,13 @@ def run_fix(
     settings: FixSettings,
     runner_for: Callable[[RunnerPolicy], Runner] | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    channel: Any = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> FixOutcome:
-    """Run the pipeline for one accepted request. Raises only on infrastructure failures."""
+    """Run the pipeline for one accepted request. Raises only on infrastructure failures, as
+    FixRunFailed with the original error as its cause. ``channel`` exchanges fix tasks with a
+    developer's machine (phase 2); by default the settings' bucket."""
+    started = clock()
     run = _FixRun(
         request,
         sources,
@@ -2129,10 +3694,24 @@ def run_fix(
         settings,
         runner_for or (lambda runner: build_runner(runner, settings.production)),
         clock,
+        channel,
+        sleep,
     )
     # Every line of the run carries its id, also when it is started from the command line.
     with structlog.contextvars.bound_contextvars(run_id=str(request.run_id)):
         try:
             return run.execute()
+        except Exception as error:
+            raise FixRunFailed(run.ledger, int((clock() - started) * 1000)) from error
         finally:
             run.close()
+
+
+class FixRunFailed(Exception):
+    """A run stopped by an infrastructure failure, with what it had spent until then: seen in
+    review, a failed run stored no cause, no time and no tokens, so its cost was never counted."""
+
+    def __init__(self, ledger: RunLedger, elapsed_ms: int) -> None:
+        super().__init__("fix_run_failed")
+        self.ledger = ledger
+        self.elapsed_ms = elapsed_ms

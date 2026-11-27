@@ -58,6 +58,37 @@ def outcome(tmp_path, answers, behaviour=honest, sources=None, demo=None, **kwar
     )
 
 
+def test_the_draft_pull_request_links_to_the_tickets_report(tmp_path: Path) -> None:
+    linked = run(tmp_path, [TEST_ANSWER, SAFE_FIX], report_bucket="team-bucket")
+
+    expected = "https://storage.cloud.google.com/team-bucket/reports/Kiosk/4711/report.html"
+    assert f"[Open the VisionIQ report for this ticket]({expected})" in (
+        linked.pull_request.description
+    )
+
+
+def test_without_a_report_bucket_the_pull_request_has_no_report_link(tmp_path: Path) -> None:
+    plain = run(tmp_path, [TEST_ANSWER, SAFE_FIX])
+
+    assert "VisionIQ report" not in plain.pull_request.description
+
+
+def test_a_backtick_in_the_test_name_cannot_turn_the_pr_text_into_markup(tmp_path: Path) -> None:
+    from app.defect import report
+
+    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX], FakeRunner(honest))
+    test = result.reproduction.test.model_copy(
+        update={"test_id": "a` [x](https://evil.example) @someone `b"}
+    )
+    named = result.model_copy(
+        update={"reproduction": result.reproduction.model_copy(update={"test": test})}
+    )
+
+    text = report.description(named)
+
+    assert "`a' [x](https://evil.example) @someone 'b`" in text
+
+
 def gate(result: FixResult, name: str) -> str:
     return next(g.status for g in result.gates if g.name == name)
 
@@ -234,6 +265,220 @@ def test_a_defect_that_cannot_run_in_a_sandbox_is_unavailable_and_escalated(tmp_
     assert "card reader hardware" in result.limitations[0]
 
 
+DISPLAY = "src/kiosk/display.py"
+MISSING_SOURCE = {
+    "reproducible": False,
+    "unavailable_reason": "The module that shows the message was not provided.",
+    "needed_files": ["display"],
+    "limitations": [],
+}
+
+
+def demo_with_display(tmp_path: Path):
+    """The demo repository plus a module nothing imports or names: only a request reaches it."""
+    demo = make_demo(tmp_path)
+    (demo.repo / DISPLAY).write_text("MESSAGE = 'zone map shown'\n", encoding="utf-8")
+    (demo.repo / "tests/test_display.py").write_text("SECRET_TEST = 1\n", encoding="utf-8")
+    git = ["git", "-C", str(demo.repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "display"], check=True, capture_output=True)
+    sha = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    return demo, sha
+
+
+def test_source_the_model_asks_for_is_added_once_and_the_run_goes_on(tmp_path: Path) -> None:
+    demo, sha = demo_with_display(tmp_path)
+    model = claude(MISSING_SOURCE, TEST_ANSWER, SAFE_FIX)
+
+    with structlog.testing.capture_logs() as logs:
+        result = run(tmp_path, gateway_for(model), honest, demo=demo, request=request(demo, sha))
+
+    assert result.verdict == "VERIFIED" and len(model.tasks) == 3
+    first, second, patch = (task.user_prompt for task in model.tasks)
+    assert "zone map shown" not in first  # nothing leads to the file ...
+    assert "zone map shown" in second and f"Added: {DISPLAY}" in second  # ... but the request
+    assert "zone map shown" in patch  # the fix step sees it too
+    # Asking is not a rejected test: one reproduction attempt is recorded, the one that ran.
+    assert [a.result for a in result.attempts if a.stage == "reproduction_test"] == [
+        "fail_target_signature"
+    ]
+    added = next(e for e in logs if e["event"] == "fix_requested_files_added")
+    assert added["resolved_paths"] == [DISPLAY]
+
+
+@pytest.mark.parametrize(
+    ("needed", "answers", "calls"),
+    [
+        # A declined attempt is followed by one more ("try another scenario"): that is the +1.
+        (["no_such_module"], [], 2),  # not in the tree: nothing to add, no extra question
+        (["tests/test_display.py"], [], 2),  # a test file is not source: same path rules
+        (["../outside.py", "retry_policy"], [], 2),  # unsafe, or already shown
+        (["display"], [MISSING_SOURCE], 3),  # files are added once; a second request adds none
+    ],
+)
+def test_a_request_that_adds_nothing_or_is_repeated_still_ends_unavailable(
+    tmp_path: Path, needed: list[str], answers: list[dict], calls: int
+) -> None:
+    demo, sha = demo_with_display(tmp_path)
+    model = claude({**MISSING_SOURCE, "needed_files": needed}, *answers)
+    runner = FakeRunner(honest)
+
+    with structlog.testing.capture_logs() as logs:
+        result = run(tmp_path, gateway_for(model), runner, demo=demo, request=request(demo, sha))
+
+    assert (result.state, result.reason_codes) == ("BLOCKED", ["reproduction_unavailable"])
+    assert result.reproduction.reproducibility == "UNAVAILABLE"
+    assert len(model.tasks) == calls and runner.calls == []
+    assert sum(e["event"] == "fix_requested_files_added" for e in logs) == (calls == 3)
+
+
+def _other_files(prompt: str) -> str:
+    """The listing of files that are not shown, as the model reads it."""
+    return prompt.split('source="other_files">')[1].split("</untrusted_data>")[0]
+
+
+def test_the_model_is_given_the_paths_it_may_ask_for_and_may_ask_again_later(
+    tmp_path: Path,
+) -> None:
+    # Seen live: the model guessed file names (three of four matched nothing), and the two
+    # attempts after its only request could not succeed because nothing new was shown.
+    demo, sha = demo_with_display(tmp_path)
+    guess = {**MISSING_SOURCE, "needed_files": ["DisplayComponent.vue"]}  # no such file
+    model = claude(guess, MISSING_SOURCE, TEST_ANSWER, SAFE_FIX)
+
+    with structlog.testing.capture_logs() as logs:
+        result = run(tmp_path, gateway_for(model), honest, demo=demo, request=request(demo, sha))
+
+    first, second, third = (task.user_prompt for task in model.tasks[:3])
+    # The path of the file is listed from the start, its content is not shown ...
+    assert DISPLAY in _other_files(first) and "zone map shown" not in first
+    # ... the wrong guess adds nothing, and on the next attempt the real path does.
+    assert "zone map shown" not in second and "zone map shown" in third
+    # A file that is now shown is no longer listed as one to ask for.
+    assert DISPLAY not in _other_files(third)
+    assert result.verdict == "VERIFIED" and len(model.tasks) == 4
+    declined = [e for e in logs if e["event"] == "fix_reproduction_test_declined"]
+    assert [e["requested_files"] for e in declined] == [1]  # a count, never the names
+
+
+def test_a_file_asked_for_earlier_is_not_dropped_by_a_later_request(tmp_path: Path) -> None:
+    demo, sha = demo_with_display(tmp_path)
+    (demo.repo / "src/kiosk/extra.py").write_text("EXTRA = 'second request'\n", encoding="utf-8")
+    git = ["git", "-C", str(demo.repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "extra"], check=True, capture_output=True)
+    sha = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    entry = demo.policy.repositories[0]
+    limits = entry.limits.model_copy(update={"max_context_files": 3})
+    policy = demo.policy.model_copy(
+        update={"repositories": (entry.model_copy(update={"limits": limits}),)}
+    )
+    again = {**MISSING_SOURCE, "needed_files": ["src/kiosk/extra.py"]}
+    # One request is served per attempt: the second is asked twice, and served on attempt 2.
+    model = claude(MISSING_SOURCE, again, again, TEST_ANSWER, SAFE_FIX)
+
+    with structlog.testing.capture_logs() as logs:
+        run(
+            tmp_path,
+            gateway_for(model),
+            honest,
+            demo=demo,
+            policy=policy,
+            request=request(demo, sha),
+        )
+
+    first, second = (e for e in logs if e["event"] == "fix_requested_files_added")
+    assert first["resolved_paths"] == [DISPLAY]
+    assert second["resolved_paths"] == ["src/kiosk/extra.py"]
+    # Room is made by a related file; the scope and the first request stay.
+    assert DISPLAY not in second["dropped_paths"] and SOURCE not in second["dropped_paths"]
+    last = model.tasks[3].user_prompt
+    assert "zone map shown" in last and "second request" in last
+
+
+def demo_with_many_tests(tmp_path: Path):
+    """As demo_with_display, with enough other tests that the display's own is not an example."""
+    demo, _ = demo_with_display(tmp_path)
+    for name in ("a", "b", "c"):
+        (demo.repo / f"tests/test_{name}.py").write_text(f"OTHER_{name} = 1\n", encoding="utf-8")
+    git = ["git", "-C", str(demo.repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "more tests"], check=True, capture_output=True)
+    sha = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    return demo, sha
+
+
+def test_the_test_file_of_requested_source_is_shown_with_it(tmp_path: Path) -> None:
+    # Seen live: the model asked for a component, got it, and wrote its test at the path of the
+    # component's existing test file, which it had never seen: refused three times in a row.
+    demo, sha = demo_with_many_tests(tmp_path)
+    model = claude(MISSING_SOURCE, TEST_ANSWER, SAFE_FIX)
+
+    with structlog.testing.capture_logs() as logs:
+        result = run(tmp_path, gateway_for(model), honest, demo=demo, request=request(demo, sha))
+
+    first, second = (task.user_prompt for task in model.tasks[:2])
+    assert "SECRET_TEST" not in first  # the display's test is not among the examples ...
+    assert "zone map shown" in second and "SECRET_TEST" in second  # ... until it is asked for
+    shown = next(e for e in logs if e["event"] == "fix_requested_tests_shown")
+    assert shown["test_paths"] == ["tests/test_display.py"]
+    assert result.verdict == "VERIFIED"
+
+
+def test_an_existing_test_file_changed_unseen_is_shown_before_the_next_attempt(
+    tmp_path: Path,
+) -> None:
+    demo, sha = demo_with_many_tests(tmp_path)
+    unseen = {**TEST_ANSWER, "test_path": "tests/test_display.py"}  # exists, was never shown
+    model = claude(unseen, TEST_ANSWER, SAFE_FIX)
+
+    with structlog.testing.capture_logs() as logs:
+        result = run(tmp_path, gateway_for(model), honest, demo=demo, request=request(demo, sha))
+
+    first, second = (task.user_prompt for task in model.tasks[:2])
+    assert "SECRET_TEST" not in first
+    assert "SECRET_TEST" in second and "is now shown in full" in second
+    shown = next(e for e in logs if e["event"] == "fix_requested_tests_shown")
+    assert shown["test_paths"] == ["tests/test_display.py"]
+    assert result.verdict == "VERIFIED"
+    assert [a.result for a in result.attempts if a.stage == "reproduction_test"] == [
+        "test_rejected",
+        "fail_target_signature",
+    ]
+
+
+def test_requested_source_stays_within_the_context_limit(tmp_path: Path) -> None:
+    demo, sha = demo_with_display(tmp_path)
+    entry = demo.policy.repositories[0]
+    limits = entry.limits.model_copy(update={"max_context_files": 2})
+    policy = demo.policy.model_copy(
+        update={"repositories": (entry.model_copy(update={"limits": limits}),)}
+    )
+    model = claude(MISSING_SOURCE, TEST_ANSWER, SAFE_FIX)
+
+    with structlog.testing.capture_logs() as logs:
+        run(
+            tmp_path,
+            gateway_for(model),
+            honest,
+            demo=demo,
+            policy=policy,
+            request=request(demo, sha),
+        )
+
+    before = next(e for e in logs if e["event"] == "fix_workspace_ready")["context_files"]
+    added = next(e for e in logs if e["event"] == "fix_requested_files_added")
+    # The file in scope stays; the related file furthest from the defect makes room.
+    assert before[0] == SOURCE and len(before) == 2
+    assert added["resolved_paths"] == [DISPLAY] and added["dropped_paths"] == [before[1]]
+
+
 def test_a_rejected_test_gets_one_more_attempt_and_both_are_recorded(tmp_path: Path) -> None:
     outside = {**TEST_ANSWER, "test_path": "src/kiosk/test_sneaky.py"}
     model = claude(outside, TEST_ANSWER, SAFE_FIX)
@@ -266,7 +511,24 @@ def test_a_test_proposal_outside_the_rules_is_never_run(tmp_path: Path, change: 
     result = run(tmp_path, [bad, bad], runner)
 
     assert result.reason_codes == ["reproduction_test_invalid"] and runner.calls == []
-    assert [a.result for a in result.attempts] == ["test_rejected", "test_rejected"]
+    # Two attempts, and one free correction after a refusal on the last one: never run.
+    assert [a.result for a in result.attempts] == ["test_rejected"] * 3
+
+
+def test_a_test_refused_on_the_last_attempt_gets_one_correction(tmp_path: Path) -> None:
+    # Seen live (ticket 117279): a sound test was refused on the last attempt only for where it
+    # was put, and the run ended BLOCKED with nothing proven.
+    outside = {**TEST_ANSWER, "test_path": "src/kiosk/test_sneaky.py"}
+    model = claude(outside, outside, TEST_ANSWER, SAFE_FIX)
+
+    result = run(tmp_path, gateway_for(model), honest)
+
+    assert result.verdict == "VERIFIED"
+    assert [a.result for a in result.attempts if a.stage == "reproduction_test"] == [
+        "test_rejected",
+        "test_rejected",
+        "fail_target_signature",
+    ]
 
 
 def test_with_no_model_allowed_to_see_code_the_run_says_so(tmp_path: Path) -> None:
@@ -279,6 +541,99 @@ def test_with_no_model_allowed_to_see_code_the_run_says_so(tmp_path: Path) -> No
 
 
 # ---- DEF-02: bounded fix ---------------------------------------------------------------------
+
+
+def _one_line_edit(demo) -> dict:
+    """SAFE_FIX as an edit: the one line of the demo source it changes."""
+    base = (demo.repo / SOURCE).read_text(encoding="utf-8").splitlines()
+    old = next(line for line in base if line not in SAFE.splitlines())
+    new = next(line for line in SAFE.splitlines() if line not in base)
+    return {**SAFE_FIX, "changes": [{"path": SOURCE, "edits": [{"find": old, "replace": new}]}]}
+
+
+def test_a_fix_given_as_edits_changes_only_those_lines(tmp_path: Path) -> None:
+    # Seen live (ticket 117278): a few changed lines came back as a whole file, re-typed with
+    # drift on every line. An edit leaves every line it does not name exactly as it was.
+    demo = make_demo(tmp_path)
+
+    result = run(tmp_path, [TEST_ANSWER, _one_line_edit(demo)], demo=demo)
+
+    assert result.verdict == "VERIFIED"
+    assert [(f.path, f.added_lines, f.removed_lines) for f in result.patch.files] == [
+        (SOURCE, 1, 1)
+    ]
+
+
+def test_an_edit_that_does_not_match_the_file_is_asked_again(tmp_path: Path) -> None:
+    wrong = {
+        **SAFE_FIX,
+        "changes": [{"path": SOURCE, "edits": [{"find": "no such", "replace": "x"}]}],
+    }
+    model = claude(TEST_ANSWER, wrong, SAFE_FIX)
+
+    result = run(tmp_path, gateway_for(model), honest)
+
+    assert any(attempt.result == "patch_edit_invalid" for attempt in result.attempts)
+    assert "does not occur" in model.tasks[2].user_prompt
+    assert result.verdict == "VERIFIED"
+
+
+def test_an_edit_must_name_a_unique_piece_of_an_existing_file() -> None:
+    from app.defect.generate import EditError, apply_edits
+
+    files = {"a.py": "x = 1\nx = 1\ny = 2\n"}
+    assert apply_edits("a.py", [{"find": "y = 2", "replace": "y = 3"}], files.get) == (
+        "x = 1\nx = 1\ny = 3\n"
+    )
+    for path, edits, said in [
+        ("a.py", [{"find": "x = 1", "replace": "x = 2"}], "occurs 2 times"),
+        ("a.py", [{"find": "", "replace": "z"}], "both required"),
+        ("new.py", [{"find": "a", "replace": "b"}], "does not exist"),
+    ]:
+        with pytest.raises(EditError, match=said):
+            apply_edits(path, edits, files.get)
+
+
+def test_edits_keep_a_files_windows_line_endings() -> None:
+    # .NET repositories often use CRLF; a model writes plain line breaks. The edit must still
+    # match, and the file must keep its endings, or every line would show as changed.
+    from app.defect.generate import _changed_file
+
+    files = {"a.cs": "int x = 1;\r\nint y = 2;\r\n", "b.py": "x = 1\ny = 2\n"}
+    edit = [{"find": "int x = 1;\nint y = 2;", "replace": "int x = 1;\nint y = 3;"}]
+
+    assert _changed_file({"path": "a.cs", "edits": edit}, files.get).content == (
+        "int x = 1;\r\nint y = 3;\r\n"
+    )
+    whole = _changed_file({"path": "a.cs", "content": "int x = 5;\nint y = 2;\n"}, files.get)
+    assert whole.content == "int x = 5;\r\nint y = 2;\r\n"
+    plain = _changed_file(
+        {"path": "b.py", "edits": [{"find": "y = 2", "replace": "y = 3"}]}, files.get
+    )
+    assert plain.content == "x = 1\ny = 3\n"  # a file with plain endings stays as it is
+
+
+def test_a_fix_that_is_only_too_large_is_asked_again_smaller(tmp_path: Path) -> None:
+    # Seen live (ticket 117278): a whole file came back rewritten and the run stopped for review.
+    demo = make_demo(tmp_path, limits={"max_changed_lines": 4})
+    broad = fix(SAFE + "# one\n# two\n# three\n# four\n")
+    model = claude(TEST_ANSWER, broad, SAFE_FIX)
+
+    result = run(tmp_path, gateway_for(model), honest, demo=demo)
+
+    assert any(attempt.result == "patch_too_broad" for attempt in result.attempts)
+    assert "Change only the lines the fix needs" in model.tasks[2].user_prompt
+    assert result.verdict == "VERIFIED" and result.reason_codes == []
+
+
+def test_a_fix_still_too_large_on_the_last_attempt_stops_for_an_engineer(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path, limits={"max_changed_lines": 4, "max_fix_iterations": 2})
+    broad = fix(SAFE + "# one\n# two\n# three\n# four\n")
+
+    result = run(tmp_path, gateway_for(claude(TEST_ANSWER, broad)), honest, demo=demo)
+
+    assert (result.state, result.verdict) == ("PARTIAL", "NEEDS_REVIEW")
+    assert result.candidate_sha is None and result.pull_request is None
 
 
 def test_a_change_in_a_restricted_area_stops_for_an_engineer_and_is_not_run(tmp_path: Path) -> None:
@@ -475,6 +830,76 @@ def test_a_suite_the_fix_breaks_fails_the_candidate(tmp_path: Path) -> None:
     assert gate(result, "touched_suite") == "FAIL" and result.verdict == "FAIL"
 
 
+class SuiteRunner(FakeRunner):
+    """The whole suite as several cases: ``failing(call)`` names the cases that fail in it."""
+
+    def __init__(self, failing) -> None:
+        super().__init__(honest)
+        self.failing = failing
+
+    def run(self, argv, tree, timeout_seconds, log):
+        from datetime import UTC, datetime
+
+        from app.defect.runner import RunResult, store_log
+
+        if argv[0] != "suite":
+            return super().run(argv, tree, timeout_seconds, log)
+        call = Call("suite", tree.name, None, tree, len(self.calls) + 1)
+        self.calls.append(call)
+        failing = self.failing(call)
+        red = '<failure message="AssertionError: wrong total">t</failure>'
+        rows = [
+            f'<testcase classname="tests/test_{name}.py" name="{name}">'
+            f"{red if name in failing else ''}</testcase>"
+            for name in ("cart", "receipt", "legacy")
+        ]
+        (tree / argv[-1]).write_text("<testsuite>" + "".join(rows) + "</testsuite>", "utf-8")
+        return RunResult(
+            datetime.now(UTC), 5, 1 if failing else 0, False, store_log(log, b"x"), None
+        )
+
+
+def test_a_suite_test_that_already_failed_is_listed_not_held_against_the_fix(
+    tmp_path: Path,
+) -> None:
+    # Seen live (ticket 117024): the Kiosk suite has tests that fail on the original code too.
+    runner = SuiteRunner(lambda call: {"legacy"})
+
+    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX], runner)
+
+    assert (result.verdict, result.reason_codes) == ("VERIFIED", [])
+    assert gate(result, "touched_suite") == "PASS"
+    assert any("already failed" in line and "legacy" in line for line in result.limitations)
+    assert [call.tree for call in runner.calls if call.kind == "suite"] == ["candidate", "base"]
+
+
+def test_a_suite_test_the_fix_breaks_is_named_and_sent_back(tmp_path: Path) -> None:
+    runner = SuiteRunner(lambda call: {"legacy"} if call.tree == "base" else {"legacy", "receipt"})
+
+    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX, SAFE_FIX, SAFE_FIX], runner)
+
+    assert result.reason_codes == ["fix_budget_exhausted", "suite_failed"]
+    assert "receipt" in result.suite.failure_signature
+    assert "legacy" not in result.suite.failure_signature
+    # The original code's suite ran once for the whole run, not once per attempt.
+    assert [call.tree for call in runner.calls if call.kind == "suite"].count("base") == 1
+
+
+def test_a_suite_failure_gone_on_a_rerun_is_flaky_not_broken(tmp_path: Path) -> None:
+    candidate_runs = []
+
+    def failing(call: Call) -> set[str]:
+        if call.tree == "base":
+            return set()
+        candidate_runs.append(call)
+        return {"receipt"} if len(candidate_runs) == 1 else set()
+
+    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX], SuiteRunner(failing))
+
+    assert result.verdict == "INCONCLUSIVE" and "suite_inconclusive" in result.reason_codes
+    assert result.suite.outcome == "FLAKY"
+
+
 # ---- What cannot be started ----------------------------------------------------------------------
 
 
@@ -648,11 +1073,15 @@ def test_a_run_logs_each_stage_with_ids_and_codes(tmp_path: Path) -> None:
     stages = [e["event"] for e in events if e["event"] not in ("fix_execution", "llm_call")]
     assert stages == [
         "fix_started",
+        "fix_workspace_prepared",  # how long the repository fetch and checkout took
+        # The plain search for the ticket's own words: this ticket quotes nothing, so it adds none.
+        "fix_ticket_search",
         # No Gemini in this test: the file suggestion is skipped and the rules alone decide.
         "llm_not_routed",
         "fix_file_suggestions_unavailable",
         "fix_related_files_added",
         "fix_workspace_ready",
+        "fix_lessons",  # what people did with earlier fixes and advice: none here
         "fix_test_context",
         "fix_manifest_written",
         "fix_reproduction_attempt",
@@ -907,6 +1336,8 @@ def test_a_test_added_to_the_existing_test_file_is_proven_and_the_old_tests_repl
 
     assert result.verdict == "VERIFIED"
     assert result.reproduction.test.path == OLD_TEST
+    # The file exists on the baseline: the API must push it as a change, not as a new file.
+    assert result.reproduction.test.change == "modified"
     first = result.regression.tests[0]
     assert (first.test_path, first.outcome) == (OLD_TEST, "PASS")
     assert first.discovery_method == "existing_tests_of_the_file_the_new_test_was_added_to"
@@ -920,6 +1351,7 @@ def test_a_decline_is_asked_for_another_scenario_before_the_run_gives_up(tmp_pat
 
     assert "try a different scenario" in seen[1].feedback[-1]
     assert result.verdict == "VERIFIED" and result.reason_codes == []
+    assert result.reproduction.test.change == "added"  # a new test file
 
 
 def test_a_decline_on_every_attempt_still_ends_unavailable(tmp_path: Path) -> None:
@@ -956,22 +1388,90 @@ def test_a_test_that_does_not_say_what_it_checks_is_not_taken_as_direct(tmp_path
     assert result.verdict == "INCONCLUSIVE" and "reproduction_indirect" in result.reason_codes
 
 
+def test_a_scenario_the_test_does_not_cover_cannot_give_a_verified_fix(tmp_path: Path) -> None:
+    # Seen live (ticket 117024): the test went through clicking "None" again, not the screen
+    # opening with "None" already chosen, and the fix left that case broken.
+    partial = {
+        **TEST_ANSWER,
+        "scenarios": [
+            {"description": "The user chooses None again", "covered": True},
+            {"description": "The screen opens with None already chosen", "covered": False},
+        ],
+    }
+
+    result = run(tmp_path, [partial, SAFE_FIX])
+
+    assert (result.state, result.verdict) == ("PARTIAL", "INCONCLUSIVE")
+    assert result.reason_codes == ["reproduction_partial"]
+    assert any("opens with None already chosen" in limit for limit in result.limitations)
+
+
+def test_every_line_a_reviewer_must_see_is_listed_first_even_when_the_pr_list_is_cut(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Seen live (PR 38851): the uncovered scenario was cut by the 5-line limit of Please check.
+    from app.defect import pipeline, report
+
+    monkeypatch.setattr(pipeline._FixRun, "_fallback", lambda self, result: "backup-model")
+    partial = {
+        **TEST_ANSWER,
+        "scenarios": [
+            {"description": "The user chooses None again and presses Continue", "covered": False},
+            {"description": "The user chooses None again and presses Back", "covered": False},
+        ],
+    }
+    result = run(tmp_path, [partial, SAFE_FIX])
+    noisy = result.model_copy(
+        update={
+            "limitations": [f"Note number {n} about something else." for n in range(8)]
+            + result.limitations
+        }
+    )
+
+    check = report.description(noisy).split("### Please check", 1)[1].split("###", 1)[0]
+
+    lines = check.strip().splitlines()
+    # Both scenarios, though they share a long start, and both steps the backup model wrote:
+    # the pipeline's own sentences, so rewording them cannot quietly undo the order.
+    must = lines[:4]
+    assert sum("presses Continue" in line or "presses Back" in line for line in must) == 2
+    assert sum("written by the fallback model backup-model" in line for line in must) == 2
+    assert sum("Note number" in line for line in lines) == 5
+
+
+def test_a_test_that_covers_every_scenario_can_give_a_verified_fix(tmp_path: Path) -> None:
+    complete = {
+        **TEST_ANSWER,
+        "scenarios": [
+            {"description": "The user chooses None again", "covered": True},
+            {"description": "The screen opens with None already chosen", "covered": True},
+        ],
+    }
+
+    result = run(tmp_path, [complete, SAFE_FIX], FakeRunner(honest))
+
+    assert result.verdict == "VERIFIED" and "reproduction_partial" not in result.reason_codes
+
+
 def test_an_existing_test_that_expects_the_defect_is_named_not_worked_around(
     tmp_path: Path,
 ) -> None:
     # Seen live: an existing test expected the behaviour the ticket called a defect, and the fix
-    # was bent to keep it passing. Named with the fix, it is reported and no repair is asked for.
+    # was bent to keep it passing. Named with the fix, the claim is checked once; named again, it
+    # is reported and no further repair is asked for.
     named = {
         **UNSAFE_FIX,
         "conflicting_tests": [
             {"path": OLD_TEST, "reason": "It expects the retry the ticket rejects."}
         ],
     }
-    model = claude(TEST_ANSWER, named)
+    model = claude(TEST_ANSWER, named)  # the script repeats its last answer: named twice
 
     result = run(tmp_path, gateway_for(model), honest)
 
-    assert len(model.tasks) == 2  # the test, one fix: no repair round against that test
+    assert len(model.tasks) == 3  # the test, the fix, the same fix after the one challenge
+    assert "You listed them as expecting the reported defect" in model.tasks[2].user_prompt
+    assert any(attempt.result == "existing_tests_challenged" for attempt in result.attempts)
     assert (result.state, result.verdict) == ("PARTIAL", "INCONCLUSIVE")
     # The demo's suite contains that test, so it is reported as unclear too, not as a failure.
     assert result.reason_codes == ["existing_test_contradicts_ticket", "suite_inconclusive"]
@@ -980,6 +1480,203 @@ def test_an_existing_test_that_expects_the_defect_is_named_not_worked_around(
         OLD_TEST in limit and "It expects the retry the ticket rejects." in limit
         for limit in result.limitations
     )
+
+
+def test_a_test_named_as_conflicting_is_challenged_and_a_narrower_fix_wins(tmp_path: Path) -> None:
+    # Seen live: the model blamed an existing test that checked another case; the fix was too
+    # broad. Asked once to check the claim, it narrows the fix and both tests pass.
+    named = {**UNSAFE_FIX, "conflicting_tests": [{"path": OLD_TEST, "reason": "Expects it."}]}
+    model = claude(TEST_ANSWER, named, SAFE_FIX)
+
+    result = run(tmp_path, gateway_for(model), honest)
+
+    assert "You listed them as expecting the reported defect" in model.tasks[2].user_prompt
+    assert OLD_TEST in model.tasks[2].user_prompt
+    assert result.verdict == "VERIFIED" and result.reason_codes == []
+
+
+UPDATED = "# Updated: a captured payment is never retried, whatever the limit.\n"
+NAMED = {
+    **UNSAFE_FIX,
+    "conflicting_tests": [{"path": OLD_TEST, "reason": "It expects the retry the ticket rejects."}],
+}
+
+
+def _update(content: str) -> dict:
+    return {
+        **NAMED,
+        "test_updates": [
+            {"path": OLD_TEST, "content": content, "reason": "It expects the rejected retry."}
+        ],
+    }
+
+
+class CaseRunner(FakeRunner):
+    """The fake runner, with a run of several test files reported case by case: one case per
+    file, named after it (or not at all, when ``named`` is False). The old test breaks when the
+    source loses the attempt limit, as in ``honest``."""
+
+    def __init__(self, named: bool = True) -> None:
+        super().__init__(honest)
+        self.named = named
+
+    def run(self, argv, tree, timeout_seconds, log):
+        from datetime import UTC, datetime
+
+        from app.defect.runner import RunResult, store_log
+
+        if argv[0] != "test-files":
+            return super().run(argv, tree, timeout_seconds, log)
+        call = Call("test-files", tree.name, None, tree, len(self.calls) + 1)
+        self.calls.append(call)
+        keeps_limit = "attempt < self.max_attempts" in call.source()
+        rows, failed = [], False
+        for path in argv[1].split(";"):
+            broken = path == OLD_TEST and not keeps_limit
+            failed = failed or broken
+            body = (
+                '<failure message="AssertionError: retry did not stop">t</failure>'
+                if broken
+                else ""
+            )
+            owner = path if self.named else ""
+            rows.append(f'<testcase classname="{owner}" name="test_case">{body}</testcase>')
+        (tree / argv[-1]).write_text("<testsuite>" + "".join(rows) + "</testsuite>", "utf-8")
+        return RunResult(
+            datetime.now(UTC), 5, 1 if failed else 0, False, store_log(log, b"x"), None
+        )
+
+
+def _demo_with_batch(tmp_path: Path):
+    """Two related old tests, and a recipe that runs several test files in one go."""
+    from app.defect.sources import HistoricalFix
+
+    demo, sha = demo_with_many_tests(tmp_path)
+    entry = demo.policy.repositories[0]
+    recipes = {**entry.recipes, "test_files": ["test-files", "{test_paths}", "{junit}"]}
+    policy = demo.policy.model_copy(
+        update={"repositories": (entry.model_copy(update={"recipes": recipes}),)}
+    )
+    fixes = (HistoricalFix("101", "PR 201", (SOURCE, OLD_TEST, "tests/test_a.py")),)
+    return demo, sha, policy, FakeFixSources(fixes=fixes)
+
+
+def test_a_broken_old_test_is_found_case_by_case_without_running_each_file(
+    tmp_path: Path,
+) -> None:
+    # Seen live: one attempt took about six sandbox runs, each failing file run alone on the fix
+    # (with reruns) and on the original code. Now: the run of all of them, the same run on the
+    # original code once, and one rerun to confirm what broke.
+    demo, sha, policy, sources = _demo_with_batch(tmp_path)
+    runner = CaseRunner()
+    model = claude(TEST_ANSWER, UNSAFE_FIX, SAFE_FIX)
+
+    result = run(
+        tmp_path,
+        gateway_for(model),
+        runner,
+        sources,
+        demo,
+        policy=policy,
+        request=request(demo, sha),
+    )
+
+    assert result.verdict == "VERIFIED"
+    assert "broke tests that passed before" in model.tasks[2].user_prompt
+    assert not [c for c in runner.calls if c.kind == "test-file" and c.test_path == OLD_TEST]
+    batches = [(c.kind, c.tree) for c in runner.calls if c.kind == "test-files"]
+    # Attempt 1: the fix, the original code, the confirming rerun. Attempt 2: the fix, passing.
+    assert batches == [
+        ("test-files", "candidate"),
+        ("test-files", "base"),
+        ("test-files", "candidate"),
+        ("test-files", "candidate"),
+    ]
+
+
+def test_cases_a_report_does_not_tie_to_a_file_fall_back_to_one_run_per_file(
+    tmp_path: Path,
+) -> None:
+    demo, sha, policy, sources = _demo_with_batch(tmp_path)
+    runner = CaseRunner(named=False)
+    model = claude(TEST_ANSWER, UNSAFE_FIX, SAFE_FIX)
+
+    result = run(
+        tmp_path,
+        gateway_for(model),
+        runner,
+        sources,
+        demo,
+        policy=policy,
+        request=request(demo, sha),
+    )
+
+    assert result.verdict == "VERIFIED"
+    assert [c for c in runner.calls if c.kind == "test-file" and c.test_path == OLD_TEST]
+
+
+class OldTestRunner(FakeRunner):
+    """The fake runner, with the old test file reported under its own test name."""
+
+    def run(self, argv, tree, timeout_seconds, log):
+        result = super().run(argv, tree, timeout_seconds, log)
+        report = tree / argv[-1]
+        if argv[0] == "test-file" and argv[1] == OLD_TEST and report.is_file():
+            text = report.read_text("utf-8").replace(f'name="{TEST_ID}"', 'name="test_old"')
+            report.write_text(text, "utf-8")
+        return result
+
+
+def updated_test_follows_the_fix(call: Call) -> str | float:
+    """The updated old test asserts the ticket's behaviour: red before the fix, green with it."""
+    marked = (call.root / OLD_TEST).read_text("utf-8").startswith(UPDATED)
+    fixed = "not captured" in call.source()
+    if marked and (call.kind == "suite" or call.test_path == OLD_TEST):
+        return "pass" if fixed else "fail:AssertionError: captured payment was retried"
+    return honest(call)
+
+
+def test_a_test_proven_to_expect_the_defect_is_updated_red_before_and_green_after(
+    tmp_path: Path,
+) -> None:
+    # Seen live (ticket 117024): the existing test asserted the very defect, the engineer's fix
+    # flipped that assertion, and VisionIQ could only report the conflict and stop short.
+    model = claude(TEST_ANSWER, NAMED, _update(UPDATED + DEMO.OLD_TESTS))
+
+    result = run(tmp_path, gateway_for(model), OldTestRunner(updated_test_follows_the_fix))
+
+    assert "test_updates" in model.tasks[2].user_prompt  # offered once the claim was challenged
+    assert (result.state, result.verdict) == ("PARTIAL", "INCONCLUSIVE")
+    assert result.reason_codes == ["existing_test_updated"]  # a person confirms the update
+    assert OLD_TEST in [file.path for file in result.patch.files]
+    assert result.regression.status == "PASS"
+    assert any(
+        OLD_TEST in limit and "fails on the code before the fix" in limit
+        for limit in result.limitations
+    )
+    proof = [e for e in result.executions if e.purpose == "regression" and e.code == "baseline"]
+    assert any(e.outcome in ("FAIL_TARGET_SIGNATURE", "FAIL_DIFFERENT_SIGNATURE") for e in proof)
+
+
+def test_an_updated_test_that_passes_before_the_fix_is_not_accepted(tmp_path: Path) -> None:
+    # A loosened test passes on the current code too: it proves nothing about the defect.
+    loosened = DEMO.OLD_TESTS + "# loosened\n"
+    model = claude(TEST_ANSWER, NAMED, _update(loosened))
+
+    result = run(tmp_path, gateway_for(model), OldTestRunner(honest))
+
+    assert any(attempt.result == "test_update_not_proven" for attempt in result.attempts)
+    assert "existing_test_updated" not in result.reason_codes
+    assert result.verdict != "VERIFIED"
+
+
+def test_an_update_offered_before_the_challenge_is_ignored(tmp_path: Path) -> None:
+    model = claude(TEST_ANSWER, _update(UPDATED + DEMO.OLD_TESTS), SAFE_FIX)
+
+    result = run(tmp_path, gateway_for(model), OldTestRunner(updated_test_follows_the_fix))
+
+    assert result.verdict == "VERIFIED" and result.reason_codes == []
+    assert OLD_TEST not in [file.path for file in result.patch.files]
 
 
 def test_a_broken_test_that_was_not_named_is_still_a_regression(tmp_path: Path) -> None:

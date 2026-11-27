@@ -106,6 +106,9 @@ class TaskSpec(BaseModel):
     user_prompt: str
     prompt_template_version: str
     output_schema: dict[str, Any]
+    # How many leading characters of user_prompt stay the same between the attempts of a run
+    # (ticket, facts, code): a provider may cache them. 0 = nothing worth caching.
+    user_prompt_stable_chars: int = 0
 
 
 class ModelPolicy(BaseModel):
@@ -126,6 +129,8 @@ class ModelResult(BaseModel):
     output: dict[str, Any] = Field(default_factory=dict)
     cited_evidence_ids: list[str] = Field(default_factory=list)
     input_tokens: int = 0
+    # Of input_tokens, those read from the provider's prompt cache (billed at about a tenth).
+    cached_input_tokens: int = 0
     output_tokens: int = 0
     elapsed_ms: int = 0
     invocation_id: uuid.UUID = Field(default_factory=uuid.uuid4)

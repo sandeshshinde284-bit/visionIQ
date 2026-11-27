@@ -8,6 +8,7 @@ namespace VisionIQ.Ingestor.Tests;
 
 internal static class Fixture
 {
+    // nosemgrep: unsafe-path-combine
     public static string Read(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
 }
 

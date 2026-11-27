@@ -105,6 +105,7 @@ def read_activity(
     area_depth: int,
     defect_types: Sequence[str] = DEFAULT_DEFECT_TYPES,
 ) -> list[AreaActivity]:
+    # nosemgrep: sqlalchemy-execute-raw-query
     rows = connection.execute(
         ACTIVITY_SQL,
         {

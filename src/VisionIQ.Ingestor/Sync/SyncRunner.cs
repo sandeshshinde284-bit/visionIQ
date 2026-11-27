@@ -1217,7 +1217,7 @@ public sealed class SyncRunner
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             var result = report.Streams.Count > before ? report.Streams[^1] : report.Add(kind, fallbackScope);
-            Failed(result, $"Unexpected {error.GetType().Name}: {error.Message} Checkpoint not advanced.");
+            Failed(result, $"Unexpected {error.GetType().Name}{Diagnostics.ExceptionOrigin.Suffix(error)}: {error.Message} Checkpoint not advanced.");
         }
     }
 

@@ -22,7 +22,9 @@ public sealed record FixDocument(
     FixPatch? Patch = null,
     IReadOnlyList<FixGate>? Gates = null,
     FixPullRequestDraft? PullRequest = null,
-    string Kind = FixDocument.FixKind)
+    string Kind = FixDocument.FixKind,
+    IReadOnlyList<string>? ReasonCodes = null,
+    IReadOnlyList<string>? Limitations = null)
 {
     public const int SupportedSchemaVersion = 1;
     public const string FixKind = "fix";
@@ -72,13 +74,20 @@ public sealed record FixDocument(
                 : null;
         }
 
-        if (Reproduction?.Test is not { Path.Length: > 0, Content: not null } test || Patch?.Files is not { Count: > 0 } files ||
+        if (Reproduction?.Test is not { Path.Length: > 0, Content: not null, Change: "added" or "modified" } test ||
+            Patch?.Files is not { Count: > 0 } files ||
             files.Any(file => file is null || string.IsNullOrEmpty(file.Path) || file.Content is null || file.Change is not ("added" or "modified")))
         {
             return null;
         }
 
-        return [new FixFileChange(test.Path, "added", test.Content), .. files];
+        // The test may have been added to a test file the baseline already has: that file is then changed,
+        // not added. Azure DevOps refuses a push that adds a path which exists.
+        // An existing test updated with the fix can live in that same file: the patch then carries its final content
+        // (the new test included), and Azure DevOps refuses a push that names a path twice.
+        return files.Any(file => file.Path == test.Path)
+            ? [.. files]
+            : [new FixFileChange(test.Path, test.Change, test.Content), .. files];
     }
 }
 
@@ -86,7 +95,11 @@ public sealed record FixTicket(string Project, string Id, int Revision, string? 
 
 public sealed record FixReproduction(string Reproducibility, FixGeneratedTest? Test = null);
 
-public sealed record FixGeneratedTest(string Path, string TestId, string Content);
+/// <summary>
+/// The reproduction test with the complete content of its file. <c>Change</c> is added (a new test file, and
+/// what a result written before the field existed means) or modified (the test was added to an existing file).
+/// </summary>
+public sealed record FixGeneratedTest(string Path, string TestId, string Content, string Change = "added");
 
 public sealed record FixPatch(
     IReadOnlyList<FixFileChange> Files, string PolicyStatus, string? CandidateSha = null, string? TreeSha = null,

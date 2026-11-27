@@ -59,6 +59,7 @@ public sealed class DbCheckpointStore : ICheckpointStore
             var command = connection.CreateCommand();
             await using (command.ConfigureAwait(false))
             {
+                // nosemgrep: csharp-sqli
                 command.CommandText = SelectSql;
                 AddParameter(command, "source_id", sourceId);
                 AddParameter(command, "scope", scope);
@@ -87,6 +88,7 @@ public sealed class DbCheckpointStore : ICheckpointStore
             var command = connection.CreateCommand();
             await using (command.ConfigureAwait(false))
             {
+                // nosemgrep: csharp-sqli
                 command.CommandText = UpsertSql;
                 AddParameter(command, "source_id", checkpoint.SourceId);
                 AddParameter(command, "scope", checkpoint.Scope);

@@ -40,7 +40,8 @@ public static class FixServiceRegistration
             provider.GetRequiredService<IFixPullRequestStore>(),
             provider.GetRequiredService<IFixPullRequestPublisher>(),
             policy,
-            provider.GetRequiredService<ILogger<FixPullRequestPublisher>>()));
+            provider.GetRequiredService<ILogger<FixPullRequestPublisher>>(),
+            provider.GetService<Briefs.IBriefCommentPublisher>()));
         services.AddSingleton(provider => new FixPullRequestHeadWatcher(
             provider.GetRequiredService<IFixPullRequestStore>(),
             provider.GetRequiredService<IFixPullRequestPublisher>(),

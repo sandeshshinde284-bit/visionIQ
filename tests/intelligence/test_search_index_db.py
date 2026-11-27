@@ -170,6 +170,29 @@ def test_one_query_is_answered_by_both_keyword_and_vector_search() -> None:
     assert elsewhere == []  # another scope sees nothing
 
 
+def test_a_long_query_is_cut_before_it_is_embedded(monkeypatch) -> None:
+    monkeypatch.setenv("EMBEDDING_QUERY_MAX_CHARS", "500")
+    corpus = Corpus()
+    bug = corpus.add("work_item_current", BUG)
+    corpus.index()
+
+    class Recording(HashingEmbedder):
+        queries: list[str] = []
+
+        def embed_query(self, text: str) -> list[float]:
+            self.queries.append(text)
+            return super().embed_query(text)
+
+    embedder = Recording()
+    long_query = "barcode receipt retry kiosk " + "unrelated words " * 2000
+    with psycopg.connect(_conninfo("INTELLIGENCE")) as conn:
+        hits = search.vector(conn, embedder, long_query, [corpus.scope])
+
+    assert len(embedder.queries[0]) == 500
+    assert embedder.queries[0].startswith("barcode receipt retry kiosk")
+    assert bug in {hit.item_key for hit in hits}
+
+
 def test_reruns_change_nothing_and_a_new_revision_replaces_old_chunks() -> None:
     corpus = Corpus()
     bug = corpus.add("work_item_current", BUG)

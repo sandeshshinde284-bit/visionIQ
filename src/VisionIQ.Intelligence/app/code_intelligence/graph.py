@@ -7,11 +7,13 @@ and exactly the same full commit SHA.
 """
 
 import hashlib
+import os
 import struct
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 import psycopg
 
@@ -178,6 +180,11 @@ def project_fix_change_edges(
     fix's own current ADO revision (never the scan's), fetched here so only a confirmed, still
     current (not tombstoned) revision can be cited -- the same guard already used to bridge
     ``commit_file`` edges to an ADO commit node above.
+
+    ``repository_id`` may be the repository's name (as the scan records it) while ADO fixes
+    carry its ID: a fix matches on either. ADO paths start with "/", scanned paths do not.
+    Only paths the scan recorded as files are linked. Only nodes and assertions not yet stored
+    are written, committed batch by batch, so a long run never holds locks other jobs need.
     """
     written = 0
     with (
@@ -192,12 +199,26 @@ def project_fix_change_edges(
             JOIN evidence.source_items AS si ON si.item_key = fcs.provenance_item_key
             JOIN evidence.source_revisions AS sr
               ON sr.item_key = si.item_key AND sr.provider_revision_id = si.latest_revision_id
-            WHERE fcs.source_instance = %s AND fcs.project_id = %s AND fcs.repository_id = %s
+            WHERE fcs.source_instance = %(instance)s AND fcs.project_id = %(project)s
+              AND (fcs.repository_id = %(repository)s
+                   OR position(lower(%(git_segment)s) IN lower(sr.source_url)) > 0)
               AND si.latest_revision_id IS NOT NULL AND si.deleted_at IS NULL
             """,
-            (approved_ado_instance, project_id, repository_id),
+            {
+                "instance": approved_ado_instance,
+                "project": project_id,
+                "repository": repository_id,
+                "git_segment": f"/_git/{quote(repository_id, safe='')}/",
+            },
         )
         rows = cursor.fetchall()
+
+        cursor.execute(
+            "SELECT native_id FROM evidence.graph_nodes "
+            "WHERE anchor_item_key = %s AND node_kind = 'file'",
+            (scan_item_key,),
+        )
+        scanned_files = {row[0] for row in cursor.fetchall()}
 
         edges: list[tuple[GraphCodeEdge, str, str, object]] = []
         for (
@@ -211,7 +232,7 @@ def project_fix_change_edges(
             relation = "commit_changed_file" if fix_kind == "commit" else "pr_changed_file"
             node_kind = "commit" if fix_kind == "commit" else "pull_request"
             fix_node = GraphCodeNode(provenance_item_key, node_kind, fix_id)
-            for path in paths:
+            for path in sorted({p.lstrip("/") for p in paths} & scanned_files):
                 edges.append(
                     (
                         GraphCodeEdge(
@@ -227,23 +248,29 @@ def project_fix_change_edges(
         for edge, _, _, _ in edges:
             nodes[edge.source.key()] = edge.source
             nodes[edge.target.key()] = edge.target
-        for key, node in nodes.items():
-            cursor.execute(
-                """
-                INSERT INTO evidence.graph_nodes (node_key, anchor_item_key, node_kind, native_id)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (node_key) DO NOTHING
-                """,
-                (key, node.anchor, node.kind, node.native_id),
-            )
-            cursor.execute(
-                "SELECT anchor_item_key, node_kind, native_id FROM evidence.graph_nodes "
-                "WHERE node_key = %s",
-                (key,),
-            )
-            if cursor.fetchone() != (node.anchor, node.kind, node.native_id):
+        node_rows = {key: (node.anchor, node.kind, node.native_id) for key, node in nodes.items()}
+        node_query = (
+            "SELECT node_key, anchor_item_key, node_kind, native_id FROM evidence.graph_nodes "
+            "WHERE node_key = ANY(%s)"
+        )
+        stored_nodes = _fetch_by_keys(cursor, node_query, list(node_rows))
+        new_nodes = [key for key in node_rows if key not in stored_nodes]
+        _insert_in_batches(
+            connection,
+            cursor,
+            """
+            INSERT INTO evidence.graph_nodes (node_key, anchor_item_key, node_kind, native_id)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (node_key) DO NOTHING
+            """,
+            [(key, *node_rows[key]) for key in new_nodes],
+        )
+        stored_nodes.update(_fetch_by_keys(cursor, node_query, new_nodes))
+        for key, row in node_rows.items():
+            if stored_nodes.get(key) != row:
                 raise ValueError("Graph node collision with immutable source identity")
 
+        assertions: dict[str, tuple] = {}
         for edge, provenance_item_key, provenance_revision_id, source_updated_at in edges:
             relation_key = _hash(
                 edge.source.key(),
@@ -256,37 +283,74 @@ def project_fix_change_edges(
                 source_updated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "0+00:00"
             )
             content = _hash(assertion, "Explicit", "Active", canonical_time, "")
-            cursor.execute(
-                """
-                INSERT INTO evidence.graph_assertions (
-                    assertion_key, relationship_key, from_node_key, to_node_key,
-                    relation_type, classification, assertion_state,
-                    provenance_item_key, provenance_revision_id,
-                    source_asserted_at, content_sha256
-                ) VALUES (
-                    %s, %s, %s, %s, %s, 'explicit', 'active', %s, %s, %s, %s
-                ) ON CONFLICT (assertion_key) DO NOTHING
-                """,
-                (
-                    assertion,
-                    relation_key,
-                    edge.source.key(),
-                    edge.target.key(),
-                    edge.kind,
-                    provenance_item_key,
-                    provenance_revision_id,
-                    source_updated_at,
-                    content,
-                ),
+            assertions[assertion] = (
+                assertion,
+                relation_key,
+                edge.source.key(),
+                edge.target.key(),
+                edge.kind,
+                provenance_item_key,
+                provenance_revision_id,
+                source_updated_at,
+                content,
             )
-            cursor.execute(
-                "SELECT content_sha256 FROM evidence.graph_assertions WHERE assertion_key = %s",
-                (assertion,),
-            )
-            if cursor.fetchone()[0] != content:
+        content_query = (
+            "SELECT assertion_key, content_sha256 FROM evidence.graph_assertions "
+            "WHERE assertion_key = ANY(%s)"
+        )
+        stored_content = _fetch_by_keys(cursor, content_query, list(assertions))
+        new_assertions = [key for key in assertions if key not in stored_content]
+        _insert_in_batches(
+            connection,
+            cursor,
+            """
+            INSERT INTO evidence.graph_assertions (
+                assertion_key, relationship_key, from_node_key, to_node_key,
+                relation_type, classification, assertion_state,
+                provenance_item_key, provenance_revision_id,
+                source_asserted_at, content_sha256
+            ) VALUES (
+                %s, %s, %s, %s, %s, 'explicit', 'active', %s, %s, %s, %s
+            ) ON CONFLICT (assertion_key) DO NOTHING
+            """,
+            [assertions[key] for key in new_assertions],
+        )
+        stored_content.update(_fetch_by_keys(cursor, content_query, new_assertions))
+        for assertion, row in assertions.items():
+            if stored_content.get(assertion) != (row[-1],):
                 raise ValueError("Immutable structural graph assertion conflict")
-            written += 1
+        written = len(assertions)
     return written
+
+
+DEFAULT_GRAPH_BATCH_SIZE = 5000
+
+
+def _graph_batch_size() -> int:
+    """Rows per database batch: GRAPH_BATCH_SIZE when it is a positive number, else 5000."""
+    try:
+        size = int(os.environ.get("GRAPH_BATCH_SIZE", ""))
+    except ValueError:
+        return DEFAULT_GRAPH_BATCH_SIZE
+    return size if size > 0 else DEFAULT_GRAPH_BATCH_SIZE
+
+
+def _insert_in_batches(connection, cursor, query: str, rows: list[tuple]) -> None:
+    """Insert ``rows`` and commit after each batch, so no lock is held for the whole run."""
+    batch = _graph_batch_size()
+    for start in range(0, len(rows), batch):
+        cursor.executemany(query, rows[start : start + batch])
+        connection.commit()
+
+
+def _fetch_by_keys(cursor, query: str, keys: list[str]) -> dict[str, tuple]:
+    """Rows of ``query`` (whose first column is the key) for ``keys``, a batch at a time."""
+    batch = _graph_batch_size()
+    found: dict[str, tuple] = {}
+    for start in range(0, len(keys), batch):
+        cursor.execute(query, (keys[start : start + batch],))
+        found.update({row[0]: tuple(row[1:]) for row in cursor.fetchall()})
+    return found
 
 
 def project_rename_edges(

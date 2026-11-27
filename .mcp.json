@@ -1,5 +1,9 @@
 {
   "mcpServers": {
+    "gitlab": {
+      "type": "http",
+      "url": "https://gitlab.kazan.myworldline.com/api/v4/mcp"
+    },
     "github": {
       "type": "http",
       "url": "https://api.githubcopilot.com/mcp/",

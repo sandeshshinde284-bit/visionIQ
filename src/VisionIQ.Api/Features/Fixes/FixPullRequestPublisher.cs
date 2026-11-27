@@ -14,7 +14,7 @@ namespace VisionIQ.Api.Features.Fixes;
 /// </summary>
 public sealed class FixPullRequestPublisher(
     IFixPullRequestStore store, IFixPullRequestPublisher pullRequests, PickupPolicy? policy,
-    ILogger<FixPullRequestPublisher> logger)
+    ILogger<FixPullRequestPublisher> logger, Briefs.IBriefCommentPublisher? comments = null)
 {
     public const int MaxAttempts = 8;
     // One delivery makes about ten calls to Azure DevOps, each with its own timeout: the lease must outlast
@@ -63,6 +63,7 @@ public sealed class FixPullRequestPublisher(
             // Not verified, blocked or stopped for review: there is nothing to offer for review.
             await store.SkipAsync(pending.RunId, "no_draft_pull_request", cancellationToken);
             FixLog.Skipped(logger, pending.RunId, fix.Verdict);
+            await ExplainOnTicketAsync(pending, fix, cancellationToken);
             return;
         }
 
@@ -173,6 +174,33 @@ public sealed class FixPullRequestPublisher(
         }
     }
 
+    /// <summary>
+    /// Seen live (tickets 117278 and 117279): a run ended without a pull request and the ticket said nothing, so
+    /// nobody knew why. The comment is best effort: a failure to post it never changes the run's outcome.
+    /// </summary>
+    private async Task ExplainOnTicketAsync(PendingFixPullRequest pending, FixDocument fix, CancellationToken cancellationToken)
+    {
+        if (comments is null || fix.IsStarter ||
+            !int.TryParse(pending.TicketId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var workItem) ||
+            (policy is not null && !policy.IsWorkItemAllowed(workItem)))
+        {
+            return;
+        }
+
+        try
+        {
+            await comments.PublishAsync(
+                ProjectName(policy, pending.ProjectId), workItem, FixNoPullRequestComment.Render(fix, pending.RunId),
+                FixNoPullRequestComment.Marker(pending.RunId), pending.Attempt > 1, cancellationToken);
+            FixLog.Explained(logger, pending.RunId, fix.Verdict);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            // Type only: provider messages can include connection details.
+            FixLog.ExplainFailed(logger, pending.RunId, error.GetType().Name);
+        }
+    }
+
     private async Task FailAsync(Guid runId, string reason, CancellationToken cancellationToken)
     {
         await store.FailAsync(runId, reason, cancellationToken);
@@ -200,9 +228,17 @@ public sealed class FixPullRequestHeadWatcher(
     public const string Unchanged = "head_unchanged";
     public const string Invalidated = "checks_invalidated";
     public const string Restored = "checks_restored";
+    public const string Completed = "outcome_completed";
+    public const string Abandoned = "outcome_abandoned";
+    public const string Reopened = "outcome_reopened";
+    public const string OutcomeUnchanged = "outcome_unchanged";
+    public const string Deleted = "outcome_deleted";
 
-    /// <summary>Applies a "pull request updated" delivery; returns a fixed outcome code.</summary>
-    public async Task<string> OnUpdatedAsync(PullRequestUpdate update, CancellationToken cancellationToken)
+    /// <summary>
+    /// Applies a "pull request updated" delivery; returns a fixed outcome code. <paramref name="current"/> is true
+    /// when <paramref name="update"/> was just read from Azure DevOps (the sweep), not taken from a delivery.
+    /// </summary>
+    public async Task<string> OnUpdatedAsync(PullRequestUpdate update, CancellationToken cancellationToken, bool current = false)
     {
         ArgumentNullException.ThrowIfNull(update);
         var opened = await store.FindOpenedAsync(
@@ -213,6 +249,46 @@ public sealed class FixPullRequestHeadWatcher(
             return UnknownPullRequest;
         }
 
+        // Deliveries can arrive late, twice or out of order (found in review: a late "active" after an abandon
+        // cleared the recorded outcome), so the status is the one Azure DevOps reports now, as the head below is.
+        if (!current && update.Status is "completed" or "abandoned" or "active")
+        {
+            try
+            {
+                var reading = FixPullRequestPublisher.ProjectName(policy, opened.ProjectId);
+                var now = await pullRequests.StateAsync(reading, opened.RepositoryId, opened.PullRequestId, cancellationToken);
+                if (now is not null)
+                {
+                    update = update with { Status = now.Status, ClosedAt = now.ClosedAt, HeadSha = now.HeadSha };
+                }
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // The delivery's own status is used; the sweep reads the current one again within minutes.
+                FixLog.OutcomeCheckFailed(logger, opened.RunId, opened.PullRequestId, error.GetType().Name);
+            }
+        }
+
+        // Learning from outcomes: a person completed or abandoned the pull request (HG-01). Its checks no longer
+        // matter; what is kept is the end and the head at that moment, which shows whether people changed the fix.
+        if (update.Status is "completed" or "abandoned")
+        {
+            var closedAt = update.ClosedAt ?? DateTimeOffset.UtcNow;
+            var ended = await store.MarkOutcomeAsync(opened.RunId, update.Status, closedAt, update.HeadSha, cancellationToken);
+            var code = !ended ? OutcomeUnchanged : update.Status == "completed" ? Completed : Abandoned;
+            var changedByPeople = !string.Equals(opened.VerifiedHeadSha, update.HeadSha, StringComparison.OrdinalIgnoreCase);
+            FixLog.OutcomeRecorded(logger, opened.RunId, opened.PullRequestId, code, changedByPeople);
+            return code;
+        }
+
+        // An abandoned pull request can be reactivated; a completed one cannot.
+        var reopened = update.Status == "active" &&
+            await store.MarkOutcomeAsync(opened.RunId, null, null, null, cancellationToken);
+        if (reopened)
+        {
+            FixLog.OutcomeRecorded(logger, opened.RunId, opened.PullRequestId, Reopened, false);
+        }
+
         // The delivery only says that something changed. Deliveries can arrive late, twice or out of order, so
         // the head is the one Azure DevOps reports now, not the one in the body.
         var project = FixPullRequestPublisher.ProjectName(policy, opened.ProjectId);
@@ -221,7 +297,7 @@ public sealed class FixPullRequestHeadWatcher(
         if (string.Equals(opened.CurrentHeadSha, head, StringComparison.OrdinalIgnoreCase))
         {
             FixLog.HeadUpdateIgnored(logger, update.PullRequestId, Unchanged);
-            return Unchanged;
+            return reopened ? Reopened : Unchanged;
         }
 
         // A result that cannot be read gives no gates, and then every check is posted as pending.
@@ -234,22 +310,81 @@ public sealed class FixPullRequestHeadWatcher(
         FixLog.HeadChanged(logger, opened.RunId, opened.PullRequestId, restored ? Restored : Invalidated);
         return restored ? Restored : Invalidated;
     }
+
+    /// <summary>
+    /// Asks Azure DevOps how each open VisionIQ pull request stands and records the ones people completed or
+    /// abandoned, through the same path as a delivery. It needs no service hook, so outcomes are learned even
+    /// where none may be created. Read-only towards Azure DevOps. Returns how many ends it recorded.
+    /// </summary>
+    public async Task<int> SweepOutcomesAsync(int limit, CancellationToken cancellationToken)
+    {
+        var recorded = 0;
+        foreach (var opened in await store.ListOpenAsync(limit, cancellationToken))
+        {
+            // One pull request Azure DevOps cannot answer for (deleted: 404) must not stop the sweep, or the
+            // same one would be asked first again at every sweep and nothing after it ever learned (found in
+            // review).
+            try
+            {
+                var project = FixPullRequestPublisher.ProjectName(policy, opened.ProjectId);
+                var state = await pullRequests.StateAsync(project, opened.RepositoryId, opened.PullRequestId, cancellationToken);
+                if (state is { Status: "completed" or "abandoned" } &&
+                    await OnUpdatedAsync(state, cancellationToken, current: true) is Completed or Abandoned)
+                {
+                    recorded++;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (FixPublishException error) when (error.Reason == "ado_repository_not_found")
+            {
+                // The pull request no longer exists: nobody merged it. Recorded once as ended, so it is not asked
+                // about again at every sweep (found in review: a warning every ten minutes, for ever).
+                if (await store.MarkOutcomeAsync(opened.RunId, "abandoned", DateTimeOffset.UtcNow, opened.CurrentHeadSha, cancellationToken))
+                {
+                    FixLog.OutcomeRecorded(logger, opened.RunId, opened.PullRequestId, Deleted, false);
+                    recorded++;
+                }
+            }
+            catch (Exception error)
+            {
+                // Type only: provider messages can include connection details.
+                FixLog.OutcomeCheckFailed(logger, opened.RunId, opened.PullRequestId, error.GetType().Name);
+            }
+        }
+
+        return recorded;
+    }
 }
 
 /// <summary>Runs <see cref="FixPullRequestPublisher"/> continuously.</summary>
 public sealed class FixPullRequestWorker(
-    FixPullRequestPublisher publisher, FixPullRequestOptions options, ILogger<FixPullRequestWorker> logger)
+    FixPullRequestPublisher publisher, FixPullRequestOptions options, ILogger<FixPullRequestWorker> logger,
+    FixPullRequestHeadWatcher? watcher = null)
     : BackgroundService
 {
+    /// <summary>How often open pull requests are asked how they stand (learning from outcomes).</summary>
+    public static readonly TimeSpan OutcomeSweepInterval = TimeSpan.FromMinutes(10);
+
+    public const int OutcomeSweepBatch = 50;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         FixLog.Enabled(logger, options.Mode);
+        var nextSweep = DateTimeOffset.UtcNow;
         while (!stoppingToken.IsCancellationRequested)
         {
             var claimed = 0;
             try
             {
                 claimed = await publisher.ProcessPendingAsync(cancellationToken: stoppingToken);
+                if (watcher is not null && options.Mode == FixPullRequestMode.Ado && DateTimeOffset.UtcNow >= nextSweep)
+                {
+                    nextSweep = DateTimeOffset.UtcNow + OutcomeSweepInterval;
+                    await watcher.SweepOutcomesAsync(OutcomeSweepBatch, stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -300,6 +435,12 @@ internal static partial class FixLog
     [LoggerMessage(EventId = 648, Level = LogLevel.Error, Message = "Pull request update could not be applied ({ErrorType}); ADO will retry")]
     public static partial void HeadUpdateFailed(ILogger logger, string errorType);
 
+    [LoggerMessage(EventId = 669, Level = LogLevel.Information, Message = "Run {RunId} ended without a pull request ({Verdict}); the ticket was told why")]
+    public static partial void Explained(ILogger logger, Guid runId, string verdict);
+
+    [LoggerMessage(EventId = 670, Level = LogLevel.Warning, Message = "Run {RunId} ended without a pull request; the ticket comment could not be posted ({ErrorType})")]
+    public static partial void ExplainFailed(ILogger logger, Guid runId, string errorType);
+
     [LoggerMessage(EventId = 649, Level = LogLevel.Debug, Message = "Delivering the fix result of run {RunId} ({ProjectId} #{TicketId}), attempt {Attempt}")]
     public static partial void Delivering(ILogger logger, Guid runId, string projectId, string ticketId, int attempt);
 
@@ -330,6 +471,9 @@ internal static partial class FixLog
     [LoggerMessage(EventId = 658, Level = LogLevel.Warning, Message = "Azure DevOps {Method} {Operation} failed: {Reason}")]
     public static partial void AdoCallFailed(ILogger logger, string method, string operation, string reason);
 
+    [LoggerMessage(EventId = 668, Level = LogLevel.Warning, Message = "Azure DevOps refused {Method} {Operation} with HTTP {Status}, error type {ErrorType}")]
+    public static partial void AdoRequestRejected(ILogger logger, string method, string operation, int status, string errorType);
+
     [LoggerMessage(EventId = 659, Level = LogLevel.Debug, Message = "Pull request {PullRequestId} update ignored: {Outcome}")]
     public static partial void HeadUpdateIgnored(ILogger logger, string pullRequestId, string outcome);
 
@@ -338,4 +482,10 @@ internal static partial class FixLog
 
     [LoggerMessage(EventId = 660, Level = LogLevel.Debug, Message = "No fix run after the brief of run {BriefRunId}: not a picked-up defect, or one already exists")]
     public static partial void NoFixRun(ILogger logger, Guid briefRunId);
+
+    [LoggerMessage(EventId = 671, Level = LogLevel.Information, Message = "Pull request {PullRequestId} of run {RunId}: {Outcome} (changed by people: {ChangedByPeople})")]
+    public static partial void OutcomeRecorded(ILogger logger, Guid runId, string pullRequestId, string outcome, bool changedByPeople);
+
+    [LoggerMessage(EventId = 672, Level = LogLevel.Warning, Message = "Pull request {PullRequestId} of run {RunId}: its state could not be read ({ErrorType}); the sweep goes on")]
+    public static partial void OutcomeCheckFailed(ILogger logger, Guid runId, string pullRequestId, string errorType);
 }

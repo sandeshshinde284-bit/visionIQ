@@ -25,6 +25,7 @@ public static class BriefCommentRenderer
 
     private const int MaxEvidence = 12;
     private const int MaxScope = 8;
+    private const int MaxReferenceLines = 6;
     private const int MaxOtherTitle = 90;
 
     // The order and labels are contract-owned, not taken from the stored model document.
@@ -162,18 +163,64 @@ public static class BriefCommentRenderer
 
             html.Append("<li>").Append(Encode(factor.Label)).Append(": <b>")
                 .Append(factor.Value.Value.ToString(CultureInfo.InvariantCulture)).Append("</b>");
-            var references = (factor.References ?? []).Distinct(StringComparer.Ordinal).ToList();
-            if (references.Count > 0)
-            {
-                html.Append(" (").Append(Encode(string.Join("; ", references))).Append(')');
-            }
-
+            AppendReferences(html, factor.References ?? []);
             html.Append("</li>");
         }
 
         if (missing.Count > 0)
         {
             html.Append("<li><i>Not available:</i> ").Append(Encode(string.Join("; ", missing))).Append("</li>");
+        }
+
+        html.Append("</ul>");
+    }
+
+    /// <summary>
+    /// A factor's references as a short list, one line per ticket: "ticket 104154: PR 37553, commit c6ce1ed1485c"
+    /// rather than every "ticket -> fix" pair in one long bracket.
+    /// </summary>
+    private static void AppendReferences(StringBuilder html, IEnumerable<string> references)
+    {
+        var lines = new List<(string Key, List<string> Fixes)>();
+        foreach (var reference in references.Distinct(StringComparer.Ordinal))
+        {
+            var split = reference.IndexOf(" -> ", StringComparison.Ordinal);
+            var key = split > 0 ? reference[..split] : reference;
+            var fix = split > 0 ? reference[(split + 4)..] : null;
+            var line = lines.FirstOrDefault(l => l.Key == key);
+            if (line.Fixes is null)
+            {
+                line = (key, []);
+                lines.Add(line);
+            }
+
+            if (fix is not null)
+            {
+                line.Fixes.Add(fix);
+            }
+        }
+
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        html.Append("<ul>");
+        foreach (var (key, fixes) in lines.Take(MaxReferenceLines))
+        {
+            html.Append("<li>").Append(Encode(key));
+            if (fixes.Count > 0)
+            {
+                html.Append(": ").Append(Encode(string.Join(", ", fixes)));
+            }
+
+            html.Append("</li>");
+        }
+
+        if (lines.Count > MaxReferenceLines)
+        {
+            html.Append("<li>and ").Append((lines.Count - MaxReferenceLines).ToString(CultureInfo.InvariantCulture))
+                .Append(" more</li>");
         }
 
         html.Append("</ul>");

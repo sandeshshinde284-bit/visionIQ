@@ -243,6 +243,45 @@ public sealed class TicketFixProjectionSinkTests
     }
 
     [Fact]
+    public async Task A_title_matched_revert_whose_write_deadlocked_is_recorded_when_the_write_is_retried()
+    {
+        // The original/revert pair is marked as recorded before it is written. If that write deadlocks,
+        // DeadlockRetryingSink repeats the whole write; the pair must then be written, not skipped as "already recorded".
+        var links = new RecordingLinkStore();
+        var sink = new DeadlockRetryingSink(
+            new TicketFixProjectionSink(new RecordingEvidenceSink(), links, Organization),
+            delay: (_, _) => Task.CompletedTask);
+        var originalSha = new string('1', 40);
+        var revertSha = new string('2', 40);
+        var original = new PullRequestRecord(9001, "repo-id", "repo", "Project-A", "completed",
+            "Enable door alarm", DateTimeOffset.UtcNow.AddHours(-2))
+        {
+            WorkItemIds = [5001],
+            CommitIds = [originalSha],
+            MergeCommitId = originalSha,
+            ClosedDate = DateTimeOffset.UtcNow.AddHours(-2),
+        };
+        await sink.WriteAsync("pull-requests", "source/original", original);
+
+        links.CandidateDeadlocks = 1;
+        var revert = original with
+        {
+            Id = 9002,
+            Title = "Revert 'Enable door alarm'",
+            CommitIds = [revertSha],
+            MergeCommitId = revertSha,
+            ClosedDate = DateTimeOffset.UtcNow,
+        };
+        await sink.WriteAsync("pull-requests", "source/revert", revert);
+
+        Assert.Equal(0, links.CandidateDeadlocks);
+        Assert.Contains(links.Claims, claim =>
+            claim.TicketId == "5001" && claim.CommitSha == originalSha &&
+            claim.SourceEvidenceRefs.Any(reference =>
+                reference.StartsWith("candidate-revert:pr-title-match:pr9002:", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task Two_pull_requests_sharing_the_same_title_are_never_guessed_as_the_revert_target()
     {
         // Feedback from a second review: a title is not a unique identifier like a Git SHA. If two
@@ -424,11 +463,20 @@ public sealed class TicketFixProjectionSinkTests
             return Task.FromResult(claim.AssociationKey());
         }
 
+        /// <summary>How many of the next candidate-evidence writes fail with a PostgreSQL deadlock.</summary>
+        public int CandidateDeadlocks { get; set; }
+
         /// <summary>Third-pass correction, Finding #1: records evidence without ever clearing a
         /// retraction -- mirrors PostgresTicketFixLinkStore.UpsertCandidateEvidenceAsync.</summary>
         public Task<string> UpsertCandidateEvidenceAsync(TicketFixClaim claim,
             CancellationToken cancellationToken = default)
         {
+            if (CandidateDeadlocks > 0)
+            {
+                CandidateDeadlocks--;
+                throw new Npgsql.PostgresException("deadlock detected", "ERROR", "ERROR", "40P01");
+            }
+
             Claims.Add(claim);
             return Task.FromResult(claim.AssociationKey());
         }

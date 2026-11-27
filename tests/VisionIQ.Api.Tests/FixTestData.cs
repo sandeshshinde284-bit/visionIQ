@@ -53,6 +53,16 @@ internal static class FixTestData
             string project, string repositoryId, string pullRequestId, CancellationToken cancellationToken) =>
             Task.FromResult(CurrentHead);
 
+        /// <summary>How the platform reports the pull request now; null as in record mode.</summary>
+        public PullRequestUpdate? State { get; set; }
+
+        /// <summary>Thrown when the state is asked for, as for a pull request deleted in Azure DevOps.</summary>
+        public Exception? StateFailure { get; set; }
+
+        public Task<PullRequestUpdate?> StateAsync(
+            string project, string repositoryId, string pullRequestId, CancellationToken cancellationToken) =>
+            StateFailure is null ? Task.FromResult(State) : Task.FromException<PullRequestUpdate?>(StateFailure);
+
         public Task<PublishedPullRequest> PublishAsync(
             string project, FixDocument fix, bool mayAlreadyExist, CancellationToken cancellationToken)
         {
@@ -146,6 +156,32 @@ internal static class FixTestData
             }
 
             return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<OpenedFixPullRequest>> ListOpenAsync(int limit, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<OpenedFixPullRequest>>(
+                Opened is { } opened && Outcome is null ? [opened] : []);
+
+        /// <summary>The outcome as the database keeps it: completed is final, a reopen clears only abandoned.</summary>
+        public (string Outcome, DateTimeOffset ClosedAt, string HeadSha)? Outcome { get; private set; }
+
+        public Task<bool> MarkOutcomeAsync(
+            Guid runId, string? outcome, DateTimeOffset? closedAt, string? headSha, CancellationToken cancellationToken)
+        {
+            if (outcome is null)
+            {
+                var cleared = Outcome?.Outcome == "abandoned";
+                Outcome = cleared ? null : Outcome;
+                return Task.FromResult(cleared);
+            }
+
+            if (Outcome?.Outcome == "completed" || Outcome?.Outcome == outcome)
+            {
+                return Task.FromResult(false);
+            }
+
+            Outcome = (outcome, closedAt!.Value, headSha!);
+            return Task.FromResult(true);
         }
     }
 

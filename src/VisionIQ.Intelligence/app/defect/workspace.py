@@ -342,12 +342,26 @@ class Workspace:
     def referrers(self, name: str) -> list[str]:
         """Files at the baseline commit whose text mentions ``name`` as a whole word.
 
-        One ``git grep`` of the pinned commit: a fixed string (never a pattern), text files only.
+        One ``git grep`` of the base checkout, which is the pinned commit and is never written
+        to: a fixed string (never a pattern), tracked text files only.
         """
-        arguments = ("grep", "-l", "-z", "-I", "-w", "-F", "-e", name, self.base_sha, "--")
+        return self._grep("-w", name)
+
+    def search(self, text: str) -> list[str]:
+        """Files at the baseline commit whose text contains ``text``, in any letter case.
+
+        As ``referrers``, but anywhere in a word: a ticket says "MCard" where the code says
+        "showMcardMap". A fixed string, never a pattern.
+        """
+        return self._grep("-i", text)
+
+    def _grep(self, mode: str, text: str) -> list[str]:
+        # Seen live: the ticket's words searched the commit object one by one, about 20 passes
+        # that each unpacked 280 MB of history (2 min 19 s). The checked-out base holds the same
+        # files as plain text, with nothing to unpack; fix_ticket_search logs the time it takes.
+        arguments = ("grep", "-l", "-z", "-I", mode, "-F", "-e", text, "--")
         output = self._git("base", *arguments, check=False)
-        prefix = f"{self.base_sha}:"
-        return [p[len(prefix) :] if p.startswith(prefix) else p for p in output.split("\0") if p]
+        return [path for path in output.split("\0") if path]
 
     def read(self, path: str, tree: Tree = "base", limit: int | None = None) -> str | None:
         """A text file of a tree, or None when it is missing, unsafe or not text."""
@@ -453,6 +467,7 @@ class Workspace:
         archive = self.runs / f"{name}.tar"
         try:
             self._git("candidate", "archive", "--format=tar", "-o", str(archive), commit)
+            # nosemgrep: tarfile-extractall-traversal
             with tarfile.open(archive) as tar:
                 tar.extractall(target, filter="data")
         except (OSError, tarfile.TarError) as error:

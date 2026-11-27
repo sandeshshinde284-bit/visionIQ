@@ -19,6 +19,24 @@ from typing import Any
 from app.llm.types import EvidenceContext, ModelPolicy, ModelResult, TaskSpec, failed
 
 REFUSAL_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# The SDK retries a rate limit, a server error, a dropped connection or a timeout with backoff.
+# Seen live: one 429 ended a whole fix run. Each retry is bounded by the call's own timeout.
+MAX_RETRIES = 2
+
+
+def _user_content(task: TaskSpec) -> str | list[dict[str, Any]]:
+    """The user turn, with a cache breakpoint after the part that stays the same between the
+    attempts of a run (ticket, facts, code), so later attempts read it from the cache."""
+    cut = task.user_prompt_stable_chars
+    if cut <= 0 or cut > len(task.user_prompt):
+        return task.user_prompt
+    blocks: list[dict[str, Any]] = [
+        {"type": "text", "text": task.user_prompt[:cut], "cache_control": {"type": "ephemeral"}}
+    ]
+    rest = task.user_prompt[cut:]
+    if rest.strip():
+        blocks.append({"type": "text", "text": rest})
+    return blocks
 
 
 def _claude_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -57,13 +75,14 @@ class ClaudeProvider:
         import anthropic
 
         # Credentials come from the environment (ANTHROPIC_API_KEY or an `ant auth login` profile).
-        return cls(anthropic.Anthropic(max_retries=0), model, effort, refusal_fallback)
+        return cls(anthropic.Anthropic(max_retries=MAX_RETRIES), model, effort, refusal_fallback)
 
     @classmethod
     def for_vertex(cls, project: str, region: str, model: str, effort: str) -> ClaudeProvider:
         from anthropic import AnthropicVertex
 
-        return cls(AnthropicVertex(project_id=project, region=region, max_retries=0), model, effort)
+        client = AnthropicVertex(project_id=project, region=region, max_retries=MAX_RETRIES)
+        return cls(client, model, effort)
 
     def generate(
         self, task: TaskSpec, context: EvidenceContext, policy: ModelPolicy
@@ -74,7 +93,7 @@ class ClaudeProvider:
             "model": self.model_id,
             "max_tokens": policy.max_output_tokens,
             "system": task.system_prompt,
-            "messages": [{"role": "user", "content": task.user_prompt}],
+            "messages": [{"role": "user", "content": _user_content(task)}],
             "output_config": {
                 "effort": self._effort,
                 "format": {
@@ -116,6 +135,7 @@ class ClaudeProvider:
             input_tokens=int(usage.input_tokens or 0)
             + int(getattr(usage, "cache_read_input_tokens", 0) or 0)
             + int(getattr(usage, "cache_creation_input_tokens", 0) or 0),
+            cached_input_tokens=int(getattr(usage, "cache_read_input_tokens", 0) or 0),
             output_tokens=int(usage.output_tokens or 0),
             elapsed_ms=elapsed(),
         )

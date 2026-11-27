@@ -239,7 +239,10 @@ class AnalysisWorker:
         gateway: ModelGateway,
         settings: BriefSettings,
         context: EventContext,
+        after_answer: Callable[[str, str], object] | None = None,
     ) -> None:
+        # RPT-02: called with (project, ticket) once a run is answered. It must not raise.
+        self._after_answer = after_answer
         self._connect = connect
         self._sources_for = sources_for
         self._gateway = gateway
@@ -309,6 +312,12 @@ class AnalysisWorker:
                 result_state=outcome.brief.state,
                 reason_codes=outcome.brief.reason_codes,
             )
+            if stored and self._after_answer is not None:
+                request = claimed.request
+                try:
+                    self._after_answer(request.project_id, request.ticket_id)
+                except Exception as error:  # a report never fails or delays the run it follows
+                    log.warning("report_hook_failed", error_type=type(error).__name__)
 
 
 async def run_analysis_worker(worker: AnalysisWorker, interval_seconds: float) -> None:

@@ -41,11 +41,17 @@ class _Model(BaseModel):
 
 
 class RunnerPolicy(_Model):
-    """Where commands run. ``local`` has no network isolation: development and tests only."""
+    """Where commands run. ``local`` has no network isolation: development and tests only.
+    ``cloud_run_job`` hands each execution to a short-lived Cloud Run job (the project's test
+    room); the job, its image and its network are deployed with the project, not by VisionIQ."""
 
-    kind: Literal["local", "docker"] = "docker"
+    kind: Literal["local", "docker", "cloud_run_job"] = "docker"
     # docker: an image pinned by digest, e.g. "python@sha256:...". A tag is refused.
+    # cloud_run_job: optional; the image the job runs is read from the job and recorded.
     image: str | None = None
+    # cloud_run_job: the job's name and region in the service's project.
+    job: str | None = None
+    region: str | None = None
     # Names copied from the service environment (local runner) and fixed non-secret values.
     env_allow: tuple[str, ...] = ()
     env: dict[str, str] = Field(default_factory=dict)
@@ -55,6 +61,10 @@ class RunnerPolicy(_Model):
     test_timeout_seconds: float = Field(default=300.0, gt=0, le=7200)
     suite_timeout_seconds: float = Field(default=1800.0, gt=0, le=14400)
     benchmark_timeout_seconds: float = Field(default=600.0, gt=0, le=7200)
+    # cloud_run_job: upload the workspace once per fix run and then only the files each run
+    # changes. Needs a test-room image whose entry script reads VISIONIQ_SANDBOX_BASE; off until
+    # that image is deployed.
+    upload_once: bool = False
 
     @model_validator(mode="after")
     def _checked(self) -> RunnerPolicy:
@@ -62,6 +72,13 @@ class RunnerPolicy(_Model):
             not self.image or not re.search(r"@sha256:[0-9a-f]{64}$", self.image)
         ):
             raise ValueError("a docker runner needs an image pinned by digest (name@sha256:...)")
+        if self.kind == "cloud_run_job":
+            if not self.job or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", self.job):
+                raise ValueError("a cloud_run_job runner needs the job's name")
+            if not self.region or not re.fullmatch(r"[a-z]+-[a-z]+[0-9]+", self.region):
+                raise ValueError("a cloud_run_job runner needs the job's region")
+            if self.image and not re.search(r"@sha256:[0-9a-f]{64}$", self.image):
+                raise ValueError("a cloud_run_job image must be pinned by digest")
         for name in (*self.env_allow, *self.env):
             if _SECRET_NAME.search(name):
                 raise ValueError(f"runner environment name looks like a credential: {name}")

@@ -14,6 +14,7 @@ import psycopg
 
 from app.brief import risk as risk_rules
 from app.brief.history import _FIX_JOIN, BriefSources, TicketText
+from app.defect import outcomes
 from app.knowledge.retrieval import extract_signals
 
 MAX_HISTORICAL_FIXES = 50
@@ -50,9 +51,29 @@ class FixSources(Protocol):
         """Past fixes that changed one of ``paths`` (full repository paths, not file names)."""
         ...
 
+    def past_outcomes(
+        self, project_id: str, ticket_id: str, paths: Sequence[str]
+    ) -> tuple[str, ...]:
+        """Lessons from what people did with VisionIQ's earlier fixes of this ticket or of
+        ``paths``, and with the advice of its brief (app/defect/outcomes.py)."""
+        ...
+
+    def brief_document(self, project_id: str, ticket_id: str) -> dict | None:
+        """The ticket's latest brief as stored (advice, risk, evidence, limitations); None when
+        there is none. A fix task carries it to the developer's machine."""
+        ...
+
 
 BRIEF_RISK_BAND_SQL = """
 SELECT risk_band
+FROM knowledge.briefs
+WHERE project_id = %(project)s AND ticket_id = %(ticket)s AND state <> 'BLOCKED'
+ORDER BY created_at DESC
+LIMIT 1
+"""
+
+BRIEF_DOCUMENT_SQL = """
+SELECT document
 FROM knowledge.briefs
 WHERE project_id = %(project)s AND ticket_id = %(ticket)s AND state <> 'BLOCKED'
 ORDER BY created_at DESC
@@ -128,6 +149,13 @@ class PostgresFixSources:
             ).fetchone()
         return str(row[0]) if row is not None and row[0] else None
 
+    def brief_document(self, project_id: str, ticket_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                BRIEF_DOCUMENT_SQL, {"project": project_id, "ticket": ticket_id}
+            ).fetchone()
+        return row[0] if row is not None and isinstance(row[0], dict) else None
+
     def historical_scope(self, ticket: TicketText) -> tuple[str, ...]:
         """Find historical candidates using the same independent retrieval anchors as BRIEF.
 
@@ -175,11 +203,34 @@ class PostgresFixSources:
             ).fetchone()
         return row[0] if row is not None and isinstance(row[0], dict) else None
 
+    def past_outcomes(
+        self, project_id: str, ticket_id: str, paths: Sequence[str]
+    ) -> tuple[str, ...]:
+        names = sorted({path.replace("\\", "/").lstrip("/").lower() for path in paths} - {""})
+        arguments = {"project": project_id, "ticket": ticket_id, "files": names}
+        with self._connect() as connection:
+            fixes = connection.execute(outcomes.PAST_FIXES_SQL, arguments).fetchall()
+            rated = connection.execute(outcomes.RATED_ADVICE_SQL, arguments).fetchall()
+        return outcomes.lessons(
+            ticket_id,
+            [
+                outcomes.PastFix(
+                    str(ticket), outcome, bool(changed), tuple(paths or ()), cause or ""
+                )
+                for ticket, outcome, changed, paths, cause in fixes
+            ],
+            [
+                outcomes.RatedAdvice(advice_id, disposition, statement or "", note or "")
+                for advice_id, disposition, note, statement in rated
+            ],
+        )
+
     def historical_fixes(self, ticket: TicketText, paths: Sequence[str]) -> list[HistoricalFix]:
         names = sorted({path.replace("\\", "/").lstrip("/").lower() for path in paths} - {""})
         if not names or not self._scopes:
             return []
         with self._connect() as connection:
+            # nosemgrep: sqlalchemy-execute-raw-query
             rows = connection.execute(
                 HISTORICAL_FIXES_SQL,
                 {"scopes": self._scopes, "files": names, "self": ticket.item_key},

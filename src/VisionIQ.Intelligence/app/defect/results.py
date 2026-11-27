@@ -24,6 +24,10 @@ from app.defect.schema import ExpectedFailure, Outcome
 MAX_REPORT_BYTES = 5 * 1024 * 1024
 MAX_SIGNATURE_CHARS = 300
 MIN_FRAGMENT_CHARS = 4
+# How a test runner marks a value it cut short, and how much of a predicted fragment must be
+# visible before such a cut for the fragment to count (see _in_headline).
+_CUT_MARKS = ("\u2026", "...")
+MIN_CUT_OVERLAP = 8
 
 CaseStatus = Literal["passed", "failed", "error", "skipped"]
 Expectation = Literal["red", "green"]
@@ -64,6 +68,8 @@ class Case:
     kind: str = ""
     message: str = ""
     text: str = ""
+    # The test file the report puts the case in (JUnit file attribute or suite), when it says.
+    source: str = ""
 
     @property
     def failure(self) -> str:
@@ -94,18 +100,44 @@ _TRX_STATUS: dict[str, CaseStatus] = {
 }
 
 
+class _NoDocumentType(ElementTree.TreeBuilder):
+    """Builds the tree, and refuses a report that declares a document type.
+
+    The report is written by the tests of the target repository, which is code we do not trust.
+    Entities can only be declared inside a document type, and a test report never needs one, so
+    a report that has it is treated as unreadable. That closes entity expansion and external
+    entity references.
+    """
+
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
+        raise ElementTree.ParseError("the report declares a document type")
+
+
+def _report_parser() -> ElementTree.XMLParser:
+    return ElementTree.XMLParser(target=_NoDocumentType())
+
+
 def parse_report(path: Path) -> list[Case] | None:
     """The test cases of a JUnit XML or TRX report, or None when there is no readable report."""
     try:
         if not path.is_file() or path.stat().st_size > MAX_REPORT_BYTES:
             return None
-        root = ElementTree.parse(path).getroot()
+        # Bounded in size above, and _report_parser refuses a document type (so no entities).
+        # nosemgrep: use-defused-xml-parse
+        root = ElementTree.parse(path, parser=_report_parser()).getroot()
     except (OSError, ElementTree.ParseError):
         return None
     if root.tag.rsplit("}", 1)[-1] == "TestRun":
         return _trx_cases(root)
     cases: list[Case] = []
+    parents = {child: parent for parent in root.iter() for child in parent}
     for element in root.iter("testcase"):
+        suite = parents.get(element)
+        # Which test file the case comes from, as the runner says it (a file attribute, else the
+        # suite's file or name); empty when the report does not say.
+        source = element.get("file") or (
+            (suite.get("file") or suite.get("name") or "") if suite is not None else ""
+        )
         status: CaseStatus = "passed"
         kind = message = text = ""
         for child in element:
@@ -116,7 +148,15 @@ def parse_report(path: Path) -> list[Case] | None:
                 text = child.text or ""
                 break
         cases.append(
-            Case(element.get("name", ""), element.get("classname", ""), status, kind, message, text)
+            Case(
+                element.get("name", ""),
+                element.get("classname", ""),
+                status,
+                kind,
+                message,
+                text,
+                source,
+            )
         )
     return cases
 
@@ -192,12 +232,38 @@ def is_specific(expected: ExpectedFailure) -> bool:
     )
 
 
+def _in_headline(fragment: str, failure: str) -> bool:
+    """Whether ``failure`` contains ``fragment``, also where the test runner cut a value short.
+
+    Seen live: a test reproduced the defect, and vitest printed the value it found as
+    'This product requires your ITSO card …'. The predicted fragment "ITSO card to be registered"
+    began inside the part shown and ended inside the part cut off, so the red was called a
+    different failure. A fragment also matches when it begins in the shown text and runs up to
+    a cut: at least MIN_CUT_OVERLAP of its characters must be shown, and every shown character
+    must agree. What lies beyond the cut is not guessed at from anywhere else in the report.
+    """
+    if fragment in failure:
+        return True
+    for mark in _CUT_MARKS:
+        cut = failure.find(mark)
+        while cut != -1:
+            shown = failure[:cut].rstrip()
+            for size in range(len(fragment) - 1, MIN_CUT_OVERLAP - 1, -1):
+                start = fragment[:size].rstrip()
+                if len(start) >= MIN_CUT_OVERLAP and shown.endswith(start):
+                    return True
+            cut = failure.find(mark, cut + len(mark))
+    return False
+
+
 def matches_expected(case: Case, expected: ExpectedFailure) -> bool:
     """Whether the failure is the predicted one, judged on its headline only."""
     failure = case.headline.lower()
     if expected.exception and expected.exception.lower().rsplit(".", 1)[-1] not in failure:
         return False
-    return all(" ".join(f.lower().split()) in failure for f in expected.message_contains)
+    return all(
+        _in_headline(" ".join(f.lower().split()), failure) for f in expected.message_contains
+    )
 
 
 def _failing(cases: Sequence[Case]) -> Case | None:

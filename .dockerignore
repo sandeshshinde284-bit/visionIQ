@@ -24,6 +24,8 @@
 # Not part of any image
 tests
 scripts
+!scripts/defect-sandbox
+!scripts/defect-runner/run-tests.ps1
 docs
 *.md
 VisionIQ.sln

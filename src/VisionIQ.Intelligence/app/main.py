@@ -32,6 +32,37 @@ def stored_access_only(item_key: str) -> bool:
     return True
 
 
+_report_publishers: dict[tuple[str, str, int], object] = {}
+
+
+def build_report_publisher(settings: Settings):
+    """RPT-02: writes a ticket's report to REPORT_BUCKET after each answered run, or None when
+    no bucket is configured. The brief and fix workers share one publisher, so a ticket is
+    followed up once. A wrong bucket setting turns reports off; it never stops the workers."""
+    if not settings.report_bucket:
+        return None
+    key = (settings.report_bucket, settings.report_prefix, settings.report_follow_up_seconds)
+    if key in _report_publishers:
+        return _report_publishers[key]
+    from app.db import connect
+    from app.report.publish import ReportPublisher, gcs_upload
+
+    try:
+        upload = gcs_upload(settings.report_bucket)
+    except ValueError as error:
+        structlog.get_logger().warning("report_bucket_invalid", error_type=type(error).__name__)
+        return None
+    publisher = ReportPublisher(
+        lambda: connect(settings),
+        upload,
+        settings.report_bucket,
+        settings.report_prefix,
+        follow_up_seconds=settings.report_follow_up_seconds,
+    )
+    shared = _report_publishers[key] = publisher.publish_and_follow
+    return shared
+
+
 def build_analysis_worker(settings: Settings, context: EventContext):
     """The BRF-03 worker with its real dependencies (database, embedder, model gateway)."""
     from app.brief.history import PostgresBriefSources
@@ -60,6 +91,7 @@ def build_analysis_worker(settings: Settings, context: EventContext):
             max_seconds=settings.llm_max_seconds_per_run,
         ),
         context,
+        after_answer=build_report_publisher(settings),
     )
 
 
@@ -116,6 +148,7 @@ def build_fix_worker(settings: Settings, context: EventContext):
         context,
         fixes_enabled=settings.defect_pipeline_enabled,
         starters_enabled=settings.starter_pipeline_enabled,
+        after_answer=build_report_publisher(settings),
     )
 
 

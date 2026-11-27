@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "run-report.v1.schema.json",
+  "title": "VisionIQ run report (RPT-01)",
+  "description": "What VisionIQ found, changed and verified, from stored run data. Every count carries the run ids it was counted from.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "scorecard",
+    "tickets",
+    "comparisons",
+    "provenance"
+  ],
+  "$defs": {
+    "counted": {
+      "type": "object",
+      "required": [
+        "value",
+        "run_ids"
+      ],
+      "properties": {
+        "value": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "run_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "scorecard": {
+      "type": "object",
+      "required": [
+        "tickets",
+        "brief_runs",
+        "briefs_by_state",
+        "briefs_posted",
+        "briefs_with_search_down",
+        "time_to_brief_ms",
+        "fix_runs",
+        "fixes_by_verdict",
+        "fix_stop_reasons",
+        "funnel",
+        "models",
+        "advice_ratings"
+      ],
+      "properties": {
+        "tickets": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "brief_runs": {
+          "$ref": "#/$defs/counted"
+        },
+        "briefs_posted": {
+          "$ref": "#/$defs/counted"
+        },
+        "briefs_with_search_down": {
+          "$ref": "#/$defs/counted"
+        },
+        "fix_runs": {
+          "$ref": "#/$defs/counted"
+        },
+        "fixes_proven_red_to_green": {
+          "$ref": "#/$defs/counted"
+        },
+        "pull_requests_opened": {
+          "$ref": "#/$defs/counted"
+        },
+        "briefs_by_state": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/counted"
+          }
+        },
+        "fixes_by_verdict": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/counted"
+          }
+        },
+        "fix_stop_reasons": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/counted"
+          }
+        },
+        "funnel": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "step",
+              "value",
+              "run_ids"
+            ]
+          }
+        }
+      }
+    },
+    "tickets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "project_id",
+          "brief_runs",
+          "fix_runs",
+          "summary",
+          "scope_check"
+        ],
+        "properties": {
+          "scope_check": {
+            "type": "object",
+            "required": [
+              "predicted_files",
+              "changed_files",
+              "predicted_and_changed"
+            ],
+            "properties": {
+              "predicted_files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "changed_files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "predicted_and_changed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "brief_runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "run_id",
+                "result",
+                "state",
+                "publication",
+                "model"
+              ],
+              "properties": {
+                "result": {
+                  "enum": [
+                    "STORED",
+                    "NO_RESULT_STORED"
+                  ]
+                }
+              }
+            }
+          },
+          "fix_runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "run_id",
+                "result",
+                "verdict",
+                "reason_codes",
+                "gates",
+                "executions",
+                "proof",
+                "pull_request",
+                "model"
+              ],
+              "properties": {
+                "result": {
+                  "enum": [
+                    "STORED",
+                    "NO_RESULT_STORED"
+                  ]
+                },
+                "proof": {
+                  "type": "object",
+                  "required": [
+                    "red",
+                    "green",
+                    "existing_passed",
+                    "existing_not_passed",
+                    "proven"
+                  ],
+                  "properties": {
+                    "red": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "green": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "existing_passed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "existing_not_passed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "proven": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "gates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name",
+                      "status",
+                      "required",
+                      "execution_ids"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "comparisons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "benchmark_ticket",
+          "original_ticket",
+          "original",
+          "visioniq",
+          "measures",
+          "scope",
+          "notes"
+        ],
+        "properties": {
+          "scope": {
+            "type": "object",
+            "required": [
+              "engineer_changed_files",
+              "brief_predicted_files",
+              "visioniq_changed_files",
+              "changed_by_both",
+              "missed_by_visioniq"
+            ]
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "generated_at",
+        "source",
+        "rows_read",
+        "declared_pairs",
+        "content_sha256",
+        "written_by"
+      ],
+      "properties": {
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

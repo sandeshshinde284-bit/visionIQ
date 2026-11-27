@@ -12,7 +12,7 @@ from typing import Protocol
 
 from app.brief.guidance import TITLES
 from app.defect import gates as gate_rules
-from app.defect.report import MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, plain
+from app.defect.report import MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, plain, ticket_name
 from app.defect.schema import FixResult, Gate, PullRequestDraft
 
 _GATE_LABEL = {
@@ -53,7 +53,8 @@ def _gate_row(gate: Gate) -> str:
 
 
 def title(result: FixResult) -> str:
-    text = f"[VisionIQ draft] Starter for #{result.ticket.id}: {result.ticket.title}".strip()
+    name = ticket_name(result.ticket.title or "", result.ticket.id)
+    text = f"[VisionIQ draft] Starter for #{result.ticket.id} {name}".strip()
     return text[:MAX_TITLE_CHARS].rstrip(": ")
 
 

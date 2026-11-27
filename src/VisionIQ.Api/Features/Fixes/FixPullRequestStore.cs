@@ -43,6 +43,17 @@ public interface IFixPullRequestStore
 
     /// <summary>Records the pull request's new head and the checks that now apply to it (S11-17).</summary>
     Task MarkHeadAsync(Guid runId, string headSha, IReadOnlyList<FixCheck> checks, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records how a person ended the pull request (completed or abandoned) and its head at that moment; with a null
+    /// outcome, clears an abandoned one that was reactivated. A completed outcome is final. False when nothing changed.
+    /// </summary>
+    Task<bool> MarkOutcomeAsync(
+        Guid runId, string? outcome, DateTimeOffset? closedAt, string? headSha, CancellationToken cancellationToken);
+
+    /// <summary>Pull requests VisionIQ opened whose end is not recorded yet, the oldest first.</summary>
+    Task<IReadOnlyList<OpenedFixPullRequest>> ListOpenAsync(int limit, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<OpenedFixPullRequest>>([]);
 }
 
 public sealed class PostgresFixPullRequestStore(NpgsqlDataSource dataSource) : IFixPullRequestStore
@@ -173,6 +184,50 @@ public sealed class PostgresFixPullRequestStore(NpgsqlDataSource dataSource) : I
         command.Parameters.Add(new NpgsqlParameter { Value = headSha });
         command.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(checks, Json), NpgsqlDbType = NpgsqlDbType.Jsonb });
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<bool> MarkOutcomeAsync(
+        Guid runId, string? outcome, DateTimeOffset? closedAt, string? headSha, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(outcome is null
+            ? "UPDATE workflow.fix_pull_requests SET outcome = NULL, closed_at = NULL, closed_head_sha = NULL " +
+              "WHERE run_id = $1 AND status = 'published' AND outcome = 'abandoned'"
+            : "UPDATE workflow.fix_pull_requests SET outcome = $2, closed_at = $3, closed_head_sha = $4 " +
+              "WHERE run_id = $1 AND status = 'published' AND outcome IS DISTINCT FROM 'completed' " +
+              "AND outcome IS DISTINCT FROM $2");
+        command.Parameters.Add(new NpgsqlParameter { Value = runId });
+        if (outcome is not null)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = outcome, NpgsqlDbType = NpgsqlDbType.Text });
+            command.Parameters.Add(new NpgsqlParameter { Value = (closedAt ?? DateTimeOffset.UtcNow).ToUniversalTime(), NpgsqlDbType = NpgsqlDbType.TimestampTz });
+            command.Parameters.Add(new NpgsqlParameter { Value = (object?)headSha ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    public async Task<IReadOnlyList<OpenedFixPullRequest>> ListOpenAsync(int limit, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(
+            "SELECT p.run_id, r.project_id, p.repository_id, p.pull_request_id, p.verified_head_sha, " +
+            "       p.current_head_sha " +
+            "FROM workflow.fix_pull_requests p " +
+            "JOIN workflow.analysis_runs r ON r.run_id = p.run_id " +
+            "WHERE p.status = 'published' AND p.mode = 'ado' AND p.outcome IS NULL " +
+            // A different batch each sweep: in a fixed order, pull requests that stay open would take the
+            // first places for ever and newer ones would never be asked (found in review).
+            "ORDER BY random() LIMIT $1");
+        command.Parameters.Add(new NpgsqlParameter { Value = limit });
+        var open = new List<OpenedFixPullRequest>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            open.Add(new OpenedFixPullRequest(
+                reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
+                reader.GetString(5), null));
+        }
+
+        return open;
     }
 
     private async Task EndAsync(Guid runId, string status, string reason, CancellationToken cancellationToken)

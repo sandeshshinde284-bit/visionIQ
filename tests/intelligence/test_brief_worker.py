@@ -179,6 +179,31 @@ def test_the_brief_its_advice_the_call_log_and_the_reply_are_stored_in_one_trans
     assert (completed["run_id"], completed["trace_id"]) == (FIXTURE["run_id"], FIXTURE["trace_id"])
 
 
+def test_an_answered_brief_calls_the_report_hook_and_a_failing_hook_stays_contained() -> None:
+    # Seen in review: the hook read a field the brief request does not have, so every answered
+    # brief raised out of the worker. It gets the project and ticket, and nothing escapes it.
+    seen: list[tuple[str, str]] = []
+
+    def broken_hook(project: str, ticket: str) -> None:
+        seen.append((project, ticket))
+        raise RuntimeError("bucket unreachable")
+
+    connection = FakeConnection()
+    job = AnalysisWorker(
+        lambda: connection,
+        lambda scope: FakeSources(),
+        gateway_for(ScriptedProvider("gemini", [GOOD_DRAFT])),
+        BriefSettings(),
+        context(True),
+        after_answer=broken_hook,
+    )
+
+    job._process(claimed())
+
+    assert seen == [("VisionIQ-Demo", "4711")]
+    assert connection.transactions == 1  # the brief was stored all the same
+
+
 def test_a_run_that_was_already_answered_stores_nothing_twice() -> None:
     connection = FakeConnection(
         returning=None

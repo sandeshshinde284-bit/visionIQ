@@ -15,6 +15,8 @@
       "runner": {
         // "docker": no network, no privileges, only the workspace mounted (use this one).
         // "local": a child process with no network isolation; development only, refused in production.
+        // "cloud_run_job": each execution in the project's test-room job on Cloud Run ("job", "region";
+        // see "The cloud_run_job runner" in docs/features/DEFECT-ARCHITECTURE.md).
         "kind": "docker",
         // The approved test runner image, pinned by digest. A tag such as ":8.0" is refused.
         "image": "mcr.microsoft.com/dotnet/sdk@sha256:0000000000000000000000000000000000000000000000000000000000000000",

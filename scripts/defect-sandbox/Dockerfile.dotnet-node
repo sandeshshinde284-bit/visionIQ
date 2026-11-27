@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+# DEFECT test room for repositories with .NET and/or Node tests (S11-02).
+#
+# Build context (prepared by CI): this repository's root, plus the target repository's checkout in
+# ./sandbox-target. Only its package.json / lock / project files matter: their dependencies are
+# baked in so the room needs no internet. Tests run through scripts/defect-runner/run-tests.ps1.
+# Other stacks (Java, Python, ...) get their own Dockerfile with the same entry point.
+ARG NODE_IMAGE=node:22-bookworm-slim
+ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0
+FROM ${NODE_IMAGE} AS node
+
+# The NuGet packages are restored in a stage of their own: the private feed's token is a build
+# argument of this stage only, and the room copies nothing from it but the packages.
+FROM ${DOTNET_SDK_IMAGE} AS nuget
+ARG NUGET_FEED_PAT=""
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    NUGET_PACKAGES=/opt/visioniq/nuget \
+    NUGET_ENHANCED_MAX_NETWORK_TRY_COUNT=10 \
+    NUGET_ENHANCED_NETWORK_RETRY_DELAY_MILLISECONDS=5000 \
+    MSBUILDDISABLENODEREUSE=1
+COPY scripts/defect-sandbox/bake-dependencies.sh /opt/visioniq/bake-dependencies.sh
+COPY sandbox-target /tmp/sandbox-target
+RUN NUGET_FEED_PAT="$NUGET_FEED_PAT" sh /opt/visioniq/bake-dependencies.sh /tmp/sandbox-target dotnet \
+    && mkdir -p "$NUGET_PACKAGES"
+
+FROM ${DOTNET_SDK_IMAGE}
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl tar util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    NUGET_PACKAGES=/opt/visioniq/nuget \
+    NUGET_ENHANCED_MAX_NETWORK_TRY_COUNT=10 \
+    NUGET_ENHANCED_NETWORK_RETRY_DELAY_MILLISECONDS=5000 \
+    MSBUILDDISABLENODEREUSE=1 \
+    VISIONIQ_NODE_CACHE=/opt/visioniq/node-cache \
+    CI=true
+
+# One layer per dependency kind, before the scripts, so the build cache keeps each one until the
+# target's manifests change.
+COPY scripts/defect-sandbox/bake-dependencies.sh /opt/visioniq/bake-dependencies.sh
+COPY sandbox-target /tmp/sandbox-target
+RUN sh /opt/visioniq/bake-dependencies.sh /tmp/sandbox-target node \
+    && mkdir -p "$VISIONIQ_NODE_CACHE" \
+    && chmod -R a+rwX "$VISIONIQ_NODE_CACHE"
+COPY --from=nuget /opt/visioniq/nuget /opt/visioniq/nuget
+RUN chmod -R a+rwX "$NUGET_PACKAGES"
+
+COPY scripts/defect-runner/run-tests.ps1 /opt/visioniq/run-tests.ps1
+COPY scripts/defect-sandbox/visioniq-sandbox.sh /usr/local/bin/visioniq-sandbox
+RUN rm -rf /tmp/sandbox-target \
+    && chmod 0755 /usr/local/bin/visioniq-sandbox \
+    && chmod a+rwx /opt/visioniq \
+    && chmod a+r /opt/visioniq/run-tests.ps1 /opt/visioniq/bake-dependencies.sh
+
+ENTRYPOINT ["/usr/local/bin/visioniq-sandbox"]

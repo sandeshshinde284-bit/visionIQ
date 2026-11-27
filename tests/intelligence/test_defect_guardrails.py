@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.defect import regression
-from app.defect.guardrails import ProposedChange, check
+from app.defect.guardrails import ProposedChange, check, check_test_updates
 from app.defect.policy import DefectPolicy, RepositoryPolicy, load_policy, matches, render
 from app.defect.schema import RegressionTest
 from app.defect.sources import HistoricalFix
@@ -351,3 +351,60 @@ def test_a_changed_data_file_keeps_tests_of_every_kind() -> None:
         "Api/Orders.Tests/OrderTests.cs",
         "web/src/OptionList.test.ts",
     ]
+
+
+# ---- An existing test the fix may update: only the assertions that expect the defect ------------
+
+OLD_SPEC = (
+    'it("should not navigate when NONE is chosen", () => {\n'
+    "  expect(push).not.toHaveBeenCalled();\n"
+    "});\n"
+    'it("keeps the title", () => {\n'
+    "  expect(title).toBe('Railcards');\n"
+    "});\n"
+)
+SPEC = "tests/Select.test.ts"
+
+
+def updates(content: str, allowed=(SPEC,), path: str = SPEC):
+    return check_test_updates(
+        [ProposedChange(path, content)],
+        repository(),
+        {SPEC: OLD_SPEC}.get,
+        allowed,
+        {SPEC},
+    )
+
+
+def test_a_challenged_test_may_change_the_assertion_that_expects_the_defect() -> None:
+    fixed = OLD_SPEC.replace("should not navigate", "should navigate").replace(".not.", ".")
+
+    result = updates(fixed)
+
+    assert result.status == "PASS"
+    assert [(f.path, f.added_lines, f.removed_lines) for f in result.files] == [(SPEC, 2, 2)]
+
+
+@pytest.mark.parametrize(
+    ("content", "code"),
+    [
+        (OLD_SPEC.split('it("keeps')[0], "test_removed"),
+        (OLD_SPEC.replace('it("keeps', 'it.skip("keeps'), "test_hidden"),
+        (OLD_SPEC.replace('it("keeps', 'it.only("keeps'), "test_hidden"),
+        (OLD_SPEC + "// filler\n" * 30, "test_update_too_broad"),
+        (OLD_SPEC.replace("  expect(title).toBe('Railcards');\n", ""), "assertion_removed"),
+        (OLD_SPEC, "unchanged_file"),
+    ],
+)
+def test_an_updated_test_may_not_lose_hide_or_rewrite_tests(content: str, code: str) -> None:
+    result = updates(content)
+
+    assert result.status == "BLOCKED" and [f.code for f in result.findings] == [code]
+
+
+def test_only_a_challenged_test_that_was_shown_may_change() -> None:
+    fixed = OLD_SPEC.replace(".not.", ".")
+
+    assert updates(fixed, allowed=()).findings[0].code == "test_update_not_allowed"
+    other = updates(fixed, allowed=("src/Select.ts",), path="src/Select.ts")
+    assert other.findings[0].code == "test_update_not_allowed"  # not a test file

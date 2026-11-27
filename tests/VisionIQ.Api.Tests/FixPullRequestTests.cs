@@ -82,6 +82,77 @@ public sealed class FixPullRequestTests
         Assert.Empty(store.Failed);
     }
 
+    [Fact]
+    public async Task A_run_without_a_pull_request_tells_the_ticket_why()
+    {
+        // Seen live (tickets 117278, 117279): no pull request, and nothing on the ticket said why.
+        var node = JsonNode.Parse(BlockedJson)!;
+        node["reason_codes"] = new JsonArray("reproduction_test_invalid", "<b>new_code</b>");
+        var store = new FakeFixStore(Pending(node.ToJsonString()));
+        var comments = new FakeComments();
+
+        await new FixPullRequestPublisher(
+            store, new FakePullRequests(FixPullRequestMode.Ado), null, NullLogger<FixPullRequestPublisher>.Instance, comments)
+            .ProcessPendingAsync();
+
+        Assert.Equal((RunId, "no_draft_pull_request"), Assert.Single(store.Skipped));
+        var post = Assert.Single(comments.Posts);
+        Assert.Equal((4711, FixNoPullRequestComment.Marker(RunId)), (post.WorkItemId, post.Marker));
+        Assert.Contains("No pull request", post.Html, StringComparison.Ordinal);
+        Assert.Contains("no test that reproduces the defect could be written", post.Html, StringComparison.Ordinal);
+        Assert.Contains("&lt;b&gt;new code&lt;/b&gt;", post.Html, StringComparison.Ordinal); // never markup
+        Assert.Contains(post.Marker, post.Html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_laptop_only_run_with_no_usable_fix_says_so_on_the_ticket()
+    {
+        var node = JsonNode.Parse(BlockedJson)!;
+        node["reason_codes"] = new JsonArray("local_fix_unavailable");
+        var html = FixNoPullRequestComment.Render(FixDocument.Parse(node.ToJsonString())!, RunId);
+
+        Assert.Contains("No developer&#39;s machine produced a fix VisionIQ could use", html, StringComparison.Ordinal);
+        Assert.Contains("the cloud fixer is off", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("could not prove the defect", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_ticket_comment_that_fails_does_not_change_the_runs_outcome()
+    {
+        var store = new FakeFixStore(Pending(BlockedJson));
+        var comments = new FakeComments { Failure = new HttpRequestException("down") };
+
+        await new FixPullRequestPublisher(
+            store, new FakePullRequests(FixPullRequestMode.Ado), null, NullLogger<FixPullRequestPublisher>.Instance, comments)
+            .ProcessPendingAsync();
+
+        Assert.Equal((RunId, "no_draft_pull_request"), Assert.Single(store.Skipped));
+        Assert.Empty(store.Failed);
+    }
+
+    private sealed record CommentPost(int WorkItemId, string Html, string Marker);
+
+    private sealed class FakeComments : VisionIQ.Api.Features.Briefs.IBriefCommentPublisher
+    {
+        public List<CommentPost> Posts { get; } = [];
+
+        public Exception? Failure { get; init; }
+
+        public VisionIQ.Api.Features.Briefs.BriefPublishMode Mode => VisionIQ.Api.Features.Briefs.BriefPublishMode.Ado;
+
+        public Task<string> PublishAsync(
+            string project, int workItemId, string html, string marker, bool mayAlreadyExist, CancellationToken cancellationToken)
+        {
+            if (Failure is not null)
+            {
+                throw Failure;
+            }
+
+            Posts.Add(new CommentPost(workItemId, html, marker));
+            return Task.FromResult("comment-" + Posts.Count);
+        }
+    }
+
     [Theory]
     [InlineData(null, "fix_result_unreadable")]
     [InlineData("{ not json", "fix_result_unreadable")]
@@ -179,6 +250,56 @@ public sealed class FixPullRequestTests
     }
 
     // ---- S04-05: the Azure DevOps adapter ----------------------------------------------------------
+
+    [Fact]
+    public async Task A_test_added_to_an_existing_file_is_pushed_as_an_edit()
+    {
+        // Azure DevOps refuses a push that adds a path which already exists (HTTP 400).
+        var node = JsonNode.Parse(VerifiedJson)!;
+        node["reproduction"]!["test"]!["change"] = "modified";
+        var fix = FixDocument.Parse(node.ToJsonString())!;
+        var handler = new FakeHandler(
+            Reply($$"""{"commits": [{"commitId": "{{PushedSha}}"}]}"""),
+            Reply($$"""{"commitId": "{{PushedSha}}", "treeId": "{{Verified.Patch!.TreeSha}}"}"""),
+            Reply("""{"pullRequestId": 812, "isDraft": true}"""),
+            Reply($$"""{"lastMergeSourceCommit": {"commitId": "{{PushedSha}}"} }"""),
+            Reply($$"""{"treeId": "{{Verified.Patch!.TreeSha}}"}"""));
+
+        await Ado(handler).PublishAsync("Payments Core", fix, mayAlreadyExist: false, default);
+
+        var changes = JsonNode.Parse(handler.Requests[0].Body!)!["commits"]![0]!["changes"]!.AsArray();
+        Assert.Equal(
+            [("edit", "/tests/test_captured_payment.py"), ("edit", "/src/kiosk/retry_policy.py")],
+            changes.Select(change => (change!["changeType"]!.GetValue<string>(), change["item"]!["path"]!.GetValue<string>())));
+    }
+
+    [Fact]
+    public void A_test_file_the_fix_also_updated_is_pushed_once_with_its_final_content()
+    {
+        // Seen live (ticket 117024): an existing test in the new test's own file was updated with the fix, and Azure
+        // DevOps refused the push that named the file twice.
+        var node = JsonNode.Parse(VerifiedJson)!;
+        var testPath = node["reproduction"]!["test"]!["path"]!.GetValue<string>();
+        var updated = node["patch"]!["files"]![0]!.DeepClone();
+        updated["path"] = testPath;
+        updated["change"] = "modified";
+        updated["content"] = "updated assertions and the new test";
+        node["patch"]!["files"]!.AsArray().Add(updated);
+
+        var files = FixDocument.Parse(node.ToJsonString())!.CommitFiles()!;
+
+        Assert.Single(files, file => file.Path == testPath);
+        Assert.Equal("updated assertions and the new test", files.Single(file => file.Path == testPath).Content);
+    }
+
+    [Fact]
+    public void A_test_with_an_unknown_change_is_not_pushed()
+    {
+        var node = JsonNode.Parse(VerifiedJson)!;
+        node["reproduction"]!["test"]!["change"] = "deleted";
+
+        Assert.Null(FixDocument.Parse(node.ToJsonString())!.CommitFiles());
+    }
 
     [Fact]
     public async Task The_adapter_pushes_one_commit_on_a_new_branch_and_opens_a_draft_linked_to_the_work_item()
@@ -369,6 +490,25 @@ public sealed class FixPullRequestTests
 
         Assert.Equal(NewHeadSha, await ado.CurrentHeadAsync("Payments Core", "kiosk-demo", "812", default));
         Assert.Null(await ado.CurrentHeadAsync("Payments Core", "kiosk-demo", "812", default));
+    }
+
+    [Fact]
+    public async Task The_state_of_a_pull_request_is_read_from_azure_devops_like_a_delivery()
+    {
+        var handler = new FakeHandler(
+            Reply($$"""
+                {"pullRequestId": 812, "status": "completed", "closedDate": "2026-11-26T09:30:00Z",
+                 "repository": {"id": "repo-guid", "name": "kiosk-demo"},
+                 "lastMergeSourceCommit": {"commitId": "{{NewHeadSha}}"} }
+                """));
+        var ado = Ado(handler);
+
+        var state = await ado.StateAsync("Payments Core", "kiosk-demo", "812", default);
+
+        Assert.Equal(
+            new PullRequestUpdate("repo-guid", "kiosk-demo", "812", NewHeadSha, "completed", new DateTimeOffset(2026, 11, 26, 9, 30, 0, TimeSpan.Zero)),
+            state);
+        Assert.Equal(HttpMethod.Get, Assert.Single(handler.Requests).Method);
         Assert.All(handler.Requests, sent =>
             Assert.Equal((HttpMethod.Get, Repository + "/pullrequests/812?api-version=7.1"), (sent.Method, sent.Uri)));
     }
@@ -594,6 +734,148 @@ public sealed class FixPullRequestTests
         Assert.Empty(store.Heads);
     }
 
+    // ---- Learning from outcomes: how a person ended the pull request ------------------------------------
+
+    [Fact]
+    public async Task A_completed_pull_request_records_the_outcome_and_posts_no_checks()
+    {
+        var store = new FakeFixStore { Opened = OpenedPullRequest() };
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado);
+        var watcher = new FixPullRequestHeadWatcher(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestHeadWatcher>.Instance);
+        var closed = new DateTimeOffset(2026, 11, 26, 9, 30, 0, TimeSpan.Zero);
+
+        var outcome = await watcher.OnUpdatedAsync(
+            new PullRequestUpdate("repo-guid", "kiosk-demo", "812", PushedSha, "completed", closed), default);
+
+        Assert.Equal(FixPullRequestHeadWatcher.Completed, outcome);
+        Assert.Equal(("completed", closed, PushedSha), store.Outcome);
+        Assert.Empty(pullRequests.Checks);
+        Assert.Empty(store.Heads);
+
+        // The same delivery again, or a late "abandoned", cannot change a merged pull request.
+        Assert.Equal(FixPullRequestHeadWatcher.OutcomeUnchanged, await watcher.OnUpdatedAsync(
+            new PullRequestUpdate("repo-guid", "kiosk-demo", "812", PushedSha, "completed", closed), default));
+        Assert.Equal(FixPullRequestHeadWatcher.OutcomeUnchanged, await watcher.OnUpdatedAsync(
+            new PullRequestUpdate("repo-guid", "kiosk-demo", "812", PushedSha, "abandoned", closed), default));
+        Assert.Equal("completed", store.Outcome?.Outcome);
+    }
+
+    [Fact]
+    public async Task An_abandoned_pull_request_keeps_the_head_people_left_and_a_reactivation_clears_it()
+    {
+        var store = new FakeFixStore { Opened = OpenedPullRequest() };
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado) { CurrentHead = PushedSha };
+        var watcher = new FixPullRequestHeadWatcher(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestHeadWatcher>.Instance);
+
+        // People pushed on top of the bot's commit, then abandoned it: the closing head is not the verified one.
+        Assert.Equal(FixPullRequestHeadWatcher.Abandoned, await watcher.OnUpdatedAsync(
+            new PullRequestUpdate("repo-guid", "kiosk-demo", "812", NewHeadSha, "abandoned"), default));
+        Assert.Equal(("abandoned", NewHeadSha), (store.Outcome?.Outcome, store.Outcome?.HeadSha));
+
+        Assert.Equal(FixPullRequestHeadWatcher.Reopened, await watcher.OnUpdatedAsync(
+            new PullRequestUpdate("repo-guid", "kiosk-demo", "812", PushedSha, "active"), default));
+        Assert.Null(store.Outcome);
+        Assert.Empty(pullRequests.Checks);
+    }
+
+    [Fact]
+    public async Task An_active_update_without_a_closed_outcome_is_only_a_head_change()
+    {
+        var store = new FakeFixStore { Opened = OpenedPullRequest() };
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado);
+        var watcher = new FixPullRequestHeadWatcher(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestHeadWatcher>.Instance);
+
+        Assert.Equal(FixPullRequestHeadWatcher.Invalidated, await watcher.OnUpdatedAsync(
+            new PullRequestUpdate("repo-guid", "kiosk-demo", "812", NewHeadSha, "active"), default));
+        Assert.Null(store.Outcome);
+    }
+
+    [Fact]
+    public async Task The_sweep_learns_an_outcome_without_any_service_hook()
+    {
+        var store = new FakeFixStore { Opened = OpenedPullRequest() };
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado)
+        {
+            State = new PullRequestUpdate("repo-guid", "kiosk-demo", "812", PushedSha, "active"),
+        };
+        var watcher = new FixPullRequestHeadWatcher(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestHeadWatcher>.Instance);
+
+        // Still open: nothing is recorded and no check is posted.
+        Assert.Equal(0, await watcher.SweepOutcomesAsync(50, default));
+        Assert.Null(store.Outcome);
+        Assert.Empty(pullRequests.Checks);
+
+        pullRequests.State = new PullRequestUpdate("repo-guid", "kiosk-demo", "812", NewHeadSha, "abandoned");
+        Assert.Equal(1, await watcher.SweepOutcomesAsync(50, default));
+        Assert.Equal(("abandoned", NewHeadSha), (store.Outcome?.Outcome, store.Outcome?.HeadSha));
+
+        // An ended pull request is not asked about again.
+        Assert.Equal(0, await watcher.SweepOutcomesAsync(50, default));
+    }
+
+    [Fact]
+    public async Task A_late_delivery_cannot_undo_the_outcome_azure_devops_reports_now()
+    {
+        // Found in review: a late "active" delivery after an abandon cleared the recorded outcome.
+        var store = new FakeFixStore { Opened = OpenedPullRequest() };
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado)
+        {
+            State = new PullRequestUpdate("repo-guid", "kiosk-demo", "812", NewHeadSha, "abandoned"),
+        };
+        var watcher = new FixPullRequestHeadWatcher(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestHeadWatcher>.Instance);
+
+        await watcher.OnUpdatedAsync(new PullRequestUpdate("repo-guid", "kiosk-demo", "812", NewHeadSha, "abandoned"), default);
+        await watcher.OnUpdatedAsync(new PullRequestUpdate("repo-guid", "kiosk-demo", "812", NewHeadSha, "active"), default);
+
+        Assert.Equal("abandoned", store.Outcome?.Outcome);
+    }
+
+    [Fact]
+    public async Task A_deleted_pull_request_is_recorded_once_and_not_asked_about_again()
+    {
+        var store = new FakeFixStore { Opened = OpenedPullRequest() };
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado)
+        {
+            StateFailure = new FixPublishException("ado_repository_not_found", permanent: true),
+        };
+        var watcher = new FixPullRequestHeadWatcher(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestHeadWatcher>.Instance);
+
+        Assert.Equal(1, await watcher.SweepOutcomesAsync(50, default));
+        Assert.Equal("abandoned", store.Outcome?.Outcome);
+        Assert.Equal(0, await watcher.SweepOutcomesAsync(50, default));
+    }
+
+    [Fact]
+    public async Task A_pull_request_that_cannot_be_read_does_not_stop_the_sweep()
+    {
+        // Found in review: one deleted pull request (a 404) ended every sweep at the same place.
+        var store = new FakeFixStore { Opened = OpenedPullRequest() };
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado)
+        {
+            StateFailure = new HttpRequestException("404"),
+        };
+        var watcher = new FixPullRequestHeadWatcher(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestHeadWatcher>.Instance);
+
+        Assert.Equal(0, await watcher.SweepOutcomesAsync(50, default));
+        Assert.Null(store.Outcome);
+    }
+
+    [Fact]
+    public void A_pull_request_updated_delivery_carries_its_status_and_closing_time()
+    {
+        var body = $$"""
+            {"id": "e2", "eventType": "git.pullrequest.updated",
+             "resource": {"pullRequestId": 812, "status": "completed", "closedDate": "2026-11-26T09:30:00Z",
+                          "repository": {"id": "repo-guid", "name": "kiosk-demo"},
+                          "lastMergeSourceCommit": {"commitId": "{{NewHeadSha}}"} } }
+            """;
+
+        var update = AdoPullRequestHook.Parse(Encoding.UTF8.GetBytes(body));
+
+        Assert.Equal(("completed", new DateTimeOffset(2026, 11, 26, 9, 30, 0, TimeSpan.Zero)), (update!.Status, update.ClosedAt));
+        Assert.Null(AdoPullRequestHook.Parse(Encoding.UTF8.GetBytes(body.Replace("\"completed\"", "\"notSet\"", StringComparison.Ordinal)))!.Status);
+    }
+
     [Fact]
     public void A_pull_request_updated_delivery_is_read_and_other_events_are_not()
     {
@@ -718,6 +1000,47 @@ public sealed class FixPullRequestTests
 
         Assert.Equal((LogLevel.Warning, "Azure DevOps POST pushes failed: ado_pull_request_not_permitted"), (log.Lines[0].Level, log.Lines[0].Message));
         Assert.DoesNotContain("secret", log.All, StringComparison.Ordinal); // ADO's own message is never copied
+    }
+
+    [Fact]
+    public async Task A_refused_request_is_logged_with_its_status_and_error_type_and_never_the_message()
+    {
+        // Seen live: a verified fix could not be pushed, and "ado_request_rejected" alone did not say why.
+        var log = new CapturingLogger<AdoPullRequestPublisher>();
+        var ado = new AdoPullRequestPublisher(
+            new HttpClient(new FakeHandler(Reply(
+                """{"typeKey": "GitReferenceStaleException", "message": "TF401028: token=secret refs/heads/x"}""",
+                HttpStatusCode.BadRequest))),
+            new Uri("https://dev.azure.com/contoso/"), "bot-pr-token", log);
+
+        var error = await Assert.ThrowsAsync<FixPublishException>(() => ado.PublishAsync("Payments Core", Verified, false, default));
+
+        Assert.Equal(("ado_request_rejected", true), (error.Reason, error.Permanent));
+        Assert.Equal(
+            [
+                (LogLevel.Warning, "Azure DevOps refused POST pushes with HTTP 400, error type GitReferenceStaleException"),
+                (LogLevel.Warning, "Azure DevOps POST pushes failed: ado_request_rejected"),
+            ],
+            log.Lines.Select(line => (line.Level, line.Message)));
+        Assert.DoesNotContain("secret", log.All, StringComparison.Ordinal); // ADO's own message is never copied
+        Assert.DoesNotContain("TF401028", log.All, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"message": "no type"}""")]
+    [InlineData("""{"typeKey": "has spaces and token=secret"}""")]
+    public async Task A_refusal_without_a_usable_error_type_is_logged_as_unknown(string body)
+    {
+        var log = new CapturingLogger<AdoPullRequestPublisher>();
+        var ado = new AdoPullRequestPublisher(
+            new HttpClient(new FakeHandler(Reply(body, HttpStatusCode.BadRequest))),
+            new Uri("https://dev.azure.com/contoso/"), "bot-pr-token", log);
+
+        await Assert.ThrowsAsync<FixPublishException>(() => ado.PublishAsync("Payments Core", Verified, false, default));
+
+        Assert.Equal("Azure DevOps refused POST pushes with HTTP 400, error type unknown", log.Lines[0].Message);
+        Assert.DoesNotContain("secret", log.All, StringComparison.Ordinal);
     }
 
     [Fact]

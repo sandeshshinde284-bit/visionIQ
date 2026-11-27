@@ -95,6 +95,7 @@ class FakeFixSources:
     scope: tuple[str, ...] = (SOURCE,)
     candidates: tuple[str, ...] = ()
     fixes: tuple[HistoricalFix, ...] = (HistoricalFix("101", "PR 201", (SOURCE, OLD_TEST)),)
+    brief: dict | None = None
 
     def load_ticket(self, project_id: str, ticket_id: str) -> TicketText | None:
         return self.ticket
@@ -107,6 +108,19 @@ class FakeFixSources:
 
     def historical_fixes(self, ticket: TicketText, file_names: Sequence[str]) -> list:
         return list(self.fixes)
+
+    def brief_risk_band(self, project_id: str, ticket_id: str) -> str | None:
+        return None
+
+    lessons: tuple[str, ...] = ()
+
+    def past_outcomes(
+        self, project_id: str, ticket_id: str, paths: Sequence[str]
+    ) -> tuple[str, ...]:
+        return self.lessons
+
+    def brief_document(self, project_id: str, ticket_id: str) -> dict | None:
+        return self.brief
 
 
 def claude(*answers: Any) -> ScriptedProvider:

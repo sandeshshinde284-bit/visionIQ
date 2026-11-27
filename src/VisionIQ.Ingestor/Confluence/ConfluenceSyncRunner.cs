@@ -70,7 +70,7 @@ public sealed class ConfluenceSyncRunner
             {
                 // B-4: one space's unexpected failure must not stop the other spaces.
                 result.Status = result.Records > 0 ? StreamStatus.Partial : StreamStatus.NotSynced;
-                var reason = $"Unexpected {error.GetType().Name}: {error.Message} Checkpoint not advanced.";
+                var reason = $"Unexpected {error.GetType().Name}{Diagnostics.ExceptionOrigin.Suffix(error)}: {error.Message} Checkpoint not advanced.";
                 result.Reason = result.Reason is null ? reason : result.Reason + " " + reason;
             }
         }

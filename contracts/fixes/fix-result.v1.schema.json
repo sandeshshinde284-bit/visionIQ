@@ -579,6 +579,15 @@
     "GeneratedTest": {
       "additionalProperties": false,
       "properties": {
+        "change": {
+          "default": "added",
+          "enum": [
+            "added",
+            "modified"
+          ],
+          "title": "Change",
+          "type": "string"
+        },
         "content": {
           "title": "Content",
           "type": "string"
@@ -1357,7 +1366,8 @@
         "kind": {
           "enum": [
             "local",
-            "docker"
+            "docker",
+            "cloud_run_job"
           ],
           "title": "Kind",
           "type": "string"
@@ -1365,6 +1375,7 @@
         "network": {
           "enum": [
             "none",
+            "google_apis_only",
             "unrestricted"
           ],
           "title": "Network",

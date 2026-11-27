@@ -382,7 +382,11 @@ public sealed class PostgresTicketFixLinkStore : ITicketFixLinkStore, IAsyncDisp
         // statements each); it is now recomputed once per distinct commit, after all claims are written, still
         // inside this transaction and under the same per-commit advisory locks the upserts took.
         var commitsToRecompute = new HashSet<(string Source, string Project, string Repository, string Commit)>();
-        foreach (var claim in claims)
+        // Every transaction takes its per-commit advisory locks and ticket_fix_links row locks in one global order
+        // (commit scope, then association key). In source order, two work items sharing two commits listed in
+        // opposite order lock them crosswise and PostgreSQL aborts one with a deadlock (40P01) -- which failed the
+        // cloud ingestion's work-item stream on every run. The order of the upserts never changes the result.
+        foreach (var claim in InLockOrder(claims))
         {
             keys.Add(await UpsertCoreAsync(connection, transaction, claim, clearRetraction: accepted, cancellationToken,
                 recomputeRevertState: false).ConfigureAwait(false));
@@ -392,7 +396,8 @@ public sealed class PostgresTicketFixLinkStore : ITicketFixLinkStore, IAsyncDisp
             }
         }
 
-        foreach (var (sourceInstance, projectId, repositoryId, commit) in commitsToRecompute)
+        foreach (var (sourceInstance, projectId, repositoryId, commit) in commitsToRecompute
+            .OrderBy(scope => RevertScope(scope.Source, scope.Project, scope.Repository, scope.Commit), StringComparer.Ordinal))
         {
             await RecomputeRevertStateAsync(connection, transaction, sourceInstance, projectId, repositoryId, commit, cancellationToken)
                 .ConfigureAwait(false);
@@ -463,7 +468,8 @@ public sealed class PostgresTicketFixLinkStore : ITicketFixLinkStore, IAsyncDisp
         NpgsqlConnection connection, NpgsqlTransaction transaction,
         string sourceItemKey, IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
-        var current = keys.Distinct(StringComparer.Ordinal).ToArray();
+        // Sorted, like every other multi-row lock here, so concurrent reconciliations lock rows in the same order.
+        var current = keys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
         var candidates = new List<string>();
         await using (var find = new NpgsqlCommand("""
@@ -486,7 +492,8 @@ public sealed class PostgresTicketFixLinkStore : ITicketFixLinkStore, IAsyncDisp
             // Serializes with any other transaction deciding the same association's retraction at
             // the same time (a different source's ReconcileSourceAsync call racing this one).
             await using (var lockRows = new NpgsqlCommand("""
-                SELECT 1 FROM evidence.ticket_fix_links WHERE association_key = ANY(@keys) FOR UPDATE
+                SELECT 1 FROM evidence.ticket_fix_links WHERE association_key = ANY(@keys)
+                ORDER BY association_key FOR UPDATE
                 """, connection, transaction))
             {
                 lockRows.Parameters.Add(new NpgsqlParameter("keys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = candidateArray });
@@ -900,15 +907,35 @@ public sealed class PostgresTicketFixLinkStore : ITicketFixLinkStore, IAsyncDisp
         string sourceInstance, string projectId, string repositoryId,
         string originalCommitSha, CancellationToken cancellationToken)
     {
-        // Length prefixes prevent ambiguity even if scope identifiers contain separators.
-        var parts = new[] { sourceInstance, projectId, repositoryId, originalCommitSha.ToLowerInvariant() };
-        var scope = string.Concat(parts.Select(part => part.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            + ":" + part));
         await using var command = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended(@scope, 0))", connection, transaction);
-        command.Parameters.AddWithValue("scope", scope);
+        command.Parameters.AddWithValue("scope", RevertScope(sourceInstance, projectId, repositoryId, originalCommitSha));
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    /// <summary>The advisory-lock scope of one source/project/repository/commit.</summary>
+    private static string RevertScope(string sourceInstance, string projectId, string repositoryId, string commitSha)
+    {
+        // Length prefixes prevent ambiguity even if scope identifiers contain separators.
+        var parts = new[] { sourceInstance, projectId, repositoryId, commitSha.ToLowerInvariant() };
+        return string.Concat(parts.Select(part => part.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            + ":" + part));
+    }
+
+    /// <summary>
+    /// <paramref name="claims"/> in the one order every transaction locks in: claims without a commit scope first
+    /// (they take no advisory lock), then by commit scope, then by association key.
+    /// </summary>
+    public static IReadOnlyList<TicketFixClaim> InLockOrder(IEnumerable<TicketFixClaim> claims) =>
+        claims
+            .Select(claim => (Claim: claim, Key: claim.AssociationKey(),
+                Scope: claim.RepositoryId is not null && IsFullSha(claim.CommitSha)
+                    ? RevertScope(claim.SourceInstance, claim.ProjectId, claim.RepositoryId, claim.CommitSha!)
+                    : string.Empty))
+            .OrderBy(entry => entry.Scope, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Key, StringComparer.Ordinal)
+            .Select(entry => entry.Claim)
+            .ToList();
 
     /// <summary>Accepts only canonical full-length hexadecimal Git object IDs.</summary>
     private static bool IsFullSha(string? sha) =>

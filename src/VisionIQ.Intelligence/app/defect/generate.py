@@ -26,6 +26,12 @@ REPRODUCTION_UNAVAILABLE = "reproduction_unavailable"
 TEST_INVALID = "reproduction_test_invalid"
 MAX_TEXT_CHARS = 600
 MAX_CHANGES = 40
+MAX_EDITS = 60
+# A fix whose edits do not apply to the file as it stands (a find text missing or repeated).
+PATCH_EDIT_INVALID = "patch_edit_invalid"
+# What a model may ask to see when it cannot write the test from the code shown.
+MAX_NEEDED_FILES = 4
+MAX_NEEDED_CHARS = 200
 # A test is named as its runner reports it: a method, "Class.Method" or "test_name[param]" (xUnit,
 # NUnit, pytest), or the title given to it() / test() (vitest, Jest), describe titles joined by
 # " > ". A title is any printable text without leading or trailing space.
@@ -40,6 +46,12 @@ class Declined:
     code: str
     detail: str
     llm: bool = False
+    # Source files the model said it needs to write the test (paths or names, as it gave them).
+    # They are only ever looked up in the pinned tree; they are not shown or logged.
+    needed: tuple[str, ...] = ()
+    # The existing test file a refused proposal tried to change (a repository path), so the
+    # caller can show it in full before the next attempt.
+    existing_test: str = ""
 
 
 @dataclass(frozen=True)
@@ -56,6 +68,11 @@ class TestProposal:
     # Whether the model states that the test asserts the result the ticket reports. False when
     # it asserts an internal step, or does not say: such a test cannot prove the defect is fixed.
     direct: bool = False
+    # True when the test was added to a test file the baseline already has: ``content`` is then
+    # that whole file with the new test in it.
+    existing: bool = False
+    # Ways to reach the reported fault that the model states the test does not go through.
+    uncovered: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -68,6 +85,9 @@ class PatchProposal:
     # Existing tests the model states expect the behaviour the ticket reports as a defect:
     # (path, why). Stated with the fix, before anything is run.
     conflicts: tuple[tuple[str, str], ...] = ()
+    # Existing test files with only the assertions that expect the defect changed: the change,
+    # and why. Applied only to a test whose conflict was already challenged once.
+    test_updates: tuple[tuple[ProposedChange, str], ...] = ()
 
 
 def clean(text: object, limit: int = MAX_TEXT_CHARS) -> str:
@@ -189,7 +209,16 @@ def propose_test(
     output = outcome.result.output
     if not output.get("reproducible", False):
         reason = clean(output.get("unavailable_reason")) or "The model gave no reason."
-        return Declined(REPRODUCTION_UNAVAILABLE, reason)
+        needed = output.get("needed_files")
+        return Declined(
+            REPRODUCTION_UNAVAILABLE,
+            reason,
+            needed=tuple(
+                str(item).strip()[:MAX_NEEDED_CHARS]
+                for item in (needed if isinstance(needed, list) else [])[:MAX_NEEDED_FILES]
+                if isinstance(item, str) and item.strip()
+            ),
+        )
 
     path = str(output.get("test_path", ""))
     test_id = str(output.get("test_id", ""))
@@ -216,7 +245,11 @@ def propose_test(
             )
         merged, problem = add_to_existing(previous, content)
         if merged is None:
-            return invalid(problem or "The existing test file could not be added to.")
+            return Declined(
+                TEST_INVALID,
+                problem or "The existing test file could not be added to.",
+                existing_test=existing_file,
+            )
         before, content = previous, merged
     if any(existing.lower().startswith(f"{lowered}/") for existing in baseline_files):
         return invalid("The test path is an existing directory.")
@@ -248,6 +281,20 @@ def propose_test(
         _limitations(output),
         outcome.result,
         direct=output.get("checks") == "reported_behaviour",
+        existing=existing_file is not None,
+        uncovered=_uncovered(output.get("scenarios")),
+    )
+
+
+def _uncovered(scenarios: object) -> tuple[str, ...]:
+    """The stated scenarios the test does not cover; one the model could not describe safely is
+    still counted, so it cannot be hidden by its wording."""
+    if not isinstance(scenarios, list):
+        return ()
+    return tuple(
+        clean(item.get("description"), 240) or "A scenario the model did not describe safely"
+        for item in scenarios[:6]
+        if isinstance(item, dict) and item.get("covered") is False
     )
 
 
@@ -258,6 +305,7 @@ def select(
     context: EvidenceContext,
     allowed: Collection[str],
     limit: int,
+    tier: str | None = None,
 ) -> list[tuple[str, str]] | None:
     """A model's pick among listed paths, as (path, reason); None when no model answered.
 
@@ -265,7 +313,7 @@ def select(
     """
     if limit <= 0 or not allowed:
         return []
-    outcome = gateway.generate(kind, context, ledger)
+    outcome = gateway.generate(kind, context, ledger, tier)
     if outcome.result is None:
         return None
     key = "files" if kind is TaskKind.FILE_SELECTION else "tests"
@@ -279,17 +327,92 @@ def select(
     return picked
 
 
+class EditError(ValueError):
+    """An edit that cannot be applied: VisionIQ's own words, safe to show and to log."""
+
+
+def apply_edits(path: str, edits: object, read: Callable[[str], str | None]) -> str:
+    """The new content of ``path``: each ``find`` must occur exactly once in the file as it
+    stands after the edits before it, and is replaced by its ``replace``. Only the lines an edit
+    names change, so a fix can never re-type (and drift) the rest of a file."""
+    original = read(path)
+    if original is None:
+        raise EditError(f"{path} does not exist: a new file is given whole, in content")
+    if not isinstance(edits, list) or not edits:
+        raise EditError(f"{path}: no edits were given")
+    # A file with Windows line endings throughout (common in .NET repositories) is matched on
+    # its lines and written back with its own endings: a model writes plain line breaks, and
+    # an edit must neither miss for that nor change the endings of the lines it names.
+    crlf = _uses_crlf(original)
+    current = original.replace("\r\n", "\n") if crlf else original
+    for number, edit in enumerate(edits[:MAX_EDITS], start=1):
+        find = edit.get("find") if isinstance(edit, dict) else None
+        replace = edit.get("replace") if isinstance(edit, dict) else None
+        if not isinstance(find, str) or not find or not isinstance(replace, str):
+            raise EditError(f"{path}, edit {number}: find and replace are both required")
+        if crlf:
+            find, replace = find.replace("\r\n", "\n"), replace.replace("\r\n", "\n")
+        count = current.count(find)
+        if count != 1:
+            where = "does not occur" if count == 0 else f"occurs {count} times"
+            raise EditError(
+                f"{path}, edit {number}: its find text {where} in the file; copy it exactly, "
+                "with enough lines to be unique"
+            )
+        current = current.replace(find, replace, 1)
+    return current.replace("\n", "\r\n") if crlf else current
+
+
+def _uses_crlf(text: str) -> bool:
+    """Every line break is a Windows one (a file that mixes the two is matched as it is)."""
+    breaks = text.count("\n")
+    return breaks > 0 and text.count("\r\n") == breaks
+
+
+def _with_endings_of(existing: str | None, content: str) -> str:
+    """A whole new content in the line endings of the file it replaces, so a file given whole
+    does not change every line only because a model writes plain line breaks."""
+    if existing is not None and _uses_crlf(existing) and "\r\n" not in content:
+        return content.replace("\n", "\r\n")
+    return content
+
+
+def _changed_file(item: object, read: Callable[[str], str | None] | None) -> ProposedChange:
+    if not isinstance(item, dict) or not item.get("path"):
+        raise EditError("a change without a path was given")
+    path = str(item["path"])
+    if item.get("edits") is not None:
+        if read is None:
+            raise EditError(f"{path}: edits cannot be applied here")
+        return ProposedChange(path, apply_edits(path, item["edits"], read))
+    if isinstance(item.get("content"), str):
+        existing = read(path) if read is not None else None
+        return ProposedChange(path, _with_endings_of(existing, item["content"]))
+    raise EditError(f"{path}: give edits for an existing file, or content for a new file")
+
+
 def propose_patch(
-    gateway: ModelGateway, ledger: RunLedger, context: EvidenceContext, tier: str | None = None
+    gateway: ModelGateway,
+    ledger: RunLedger,
+    context: EvidenceContext,
+    tier: str | None = None,
+    read: Callable[[str], str | None] | None = None,
 ) -> PatchProposal | Declined:
+    """``read``: a file as the fix starts from it (the baseline, with the new test in it), so
+    edits can be applied. Without it only whole-file changes are accepted."""
     outcome = gateway.generate(TaskKind.CODE_FIX, context, ledger, tier)
     if outcome.result is None:
         return Declined(outcome.reason or "llm_unavailable", "No model produced a patch.", llm=True)
     output = outcome.result.output
-    changes = tuple(
-        ProposedChange(str(change["path"]), str(change["content"]))
-        for change in output["changes"][:MAX_CHANGES]
-    )
+    try:
+        changes = tuple(_changed_file(change, read) for change in output["changes"][:MAX_CHANGES])
+        test_updates = tuple(
+            (_changed_file(item, read), clean(item.get("reason")))
+            for item in (output.get("test_updates") or [])[:MAX_CHANGES]
+            if isinstance(item, dict)
+        )
+    except EditError as error:
+        return Declined(PATCH_EDIT_INVALID, str(error))
     conflicts = tuple(
         (str(item["path"]), clean(item.get("reason")))
         for item in (output.get("conflicting_tests") or [])[:MAX_CHANGES]
@@ -302,4 +425,5 @@ def propose_patch(
         _limitations(output),
         outcome.result,
         conflicts,
+        test_updates,
     )

@@ -42,17 +42,21 @@ def routing(tiers, access=None, **providers) -> RoutingPolicy:
 # ---- Routing ----------------------------------------------------------------------------------
 
 
-def test_a_tier_sends_only_the_code_tasks_to_its_model() -> None:
+def test_a_tier_sends_only_the_code_tasks_and_file_choice_to_its_model() -> None:
     usual, cheap = model("claude", "opus"), model("claude", "haiku")
     gemini = model("gemini", "flash")
     policy = routing({"simple": "cheap"}, claude=usual, cheap=cheap, gemini=gemini)
 
-    for task in (TaskKind.REPRODUCTION_TEST, TaskKind.CODE_FIX):
+    for task in (TaskKind.REPRODUCTION_TEST, TaskKind.CODE_FIX, TaskKind.FILE_SELECTION):
         decision = policy.primary(task, INTERNAL, "simple")
         assert (decision.provider, decision.reason) == (cheap, "complexity_simple")
     # Every other task follows the table, whatever tier is named.
-    brief = policy.primary(TaskKind.BRIEF_DRAFT, INTERNAL, "simple")
-    assert (brief.provider, brief.reason) == (gemini, "routing_table")
+    for task in (TaskKind.BRIEF_DRAFT, TaskKind.TEST_SELECTION):
+        other = policy.primary(task, INTERNAL, "simple")
+        assert (other.provider, other.reason) == (gemini, "routing_table")
+    # Without a tier, files are still chosen by the routing table's model.
+    files = policy.primary(TaskKind.FILE_SELECTION, INTERNAL)
+    assert (files.provider, files.reason) == (gemini, "routing_table")
 
 
 def test_without_a_usable_tier_the_routing_table_decides_as_before() -> None:
@@ -163,7 +167,8 @@ def tiered(usual, **tiers) -> ModelGateway:
 
 
 def kinds(provider: ScriptedProvider) -> list[str]:
-    return [task.kind.value for task in provider.tasks]
+    """The code tasks a model was given; the choice of files (also tiered) is routed apart."""
+    return [task.kind.value for task in provider.tasks if task.kind is not TaskKind.FILE_SELECTION]
 
 
 def test_a_simple_fix_runs_on_the_simple_model_and_never_calls_the_usual_one(

@@ -43,17 +43,20 @@ public static class WebhookHost
         await using var testLinkStore = new PostgresTestLinkStore(database);
         await using var inbox = new PostgresSourceChangeInbox(database);
         await using var changeSetStore = new VisionIQ.Api.Features.Lessons.PostgresFixChangeSetStore(database);
-        var evidence = new FixChangeSetProjectionSink(new TestLinkProjectionSink(
-            new TicketFixProjectionSink(
-                new CanonicalEvidenceSink(new EvidenceIngestionService(new CloudStorageEvidenceArchive(archiveBucket), evidenceStore),
-                    settings.Ado.OrganizationUrl, settings.Ado.Tenant, settings.Confluence?.BaseUrl)
-                {
-                    Tombstones = evidenceStore, // N-2
-                    Lookup = evidenceStore,
-                },
-                linkStore, settings.Ado.OrganizationUrl),
-            testLinkStore, settings.Ado.OrganizationUrl),
-            changeSetStore, settings.Ado.OrganizationUrl); // LRN-10: what each fix changed
+        // A write PostgreSQL aborts as a deadlock (a webhook can overlap the hourly sync) is repeated, not failed.
+        var evidence = new DeadlockRetryingSink(
+            new FixChangeSetProjectionSink(new TestLinkProjectionSink(
+                new TicketFixProjectionSink(
+                    new CanonicalEvidenceSink(new EvidenceIngestionService(new CloudStorageEvidenceArchive(archiveBucket), evidenceStore),
+                        settings.Ado.OrganizationUrl, settings.Ado.Tenant, settings.Confluence?.BaseUrl)
+                    {
+                        Tombstones = evidenceStore, // N-2
+                        Lookup = evidenceStore,
+                    },
+                    linkStore, settings.Ado.OrganizationUrl),
+                testLinkStore, settings.Ado.OrganizationUrl),
+                changeSetStore, settings.Ado.OrganizationUrl), // LRN-10: what each fix changed
+            loggerFactory.CreateLogger<DeadlockRetryingSink>());
         var handler = new AdoChangeHandler(
             new AdoWorkItemChangeHandler(settings.Ado,
                 new AdoChangedWorkItemReader(new AdoWorkItemSource(client, settings.Environments)), evidence),

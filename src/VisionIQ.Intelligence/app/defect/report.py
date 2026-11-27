@@ -112,10 +112,18 @@ def _distinct(lines: list[str]) -> list[str]:
 
 # Why a result is not verified, in words a reviewer reads.
 _REASON = {
+    "local_proof_unchecked": "the tests ran on a developer's machine and VisionIQ did not run "
+    "them again",
+    "local_fix_unavailable": "no developer's machine produced a usable fix, and the cloud fixer "
+    "is off",
     "reproduction_indirect": "the new test checks an internal step, not the result the ticket "
     "describes",
+    "reproduction_partial": "the new test does not go through every way the ticket's fault can "
+    "be reached",
     "existing_test_contradicts_ticket": "an existing test fails with this change and is stated "
     "to expect the behaviour the ticket reports as a defect",
+    "existing_test_updated": "an existing test was updated to the behaviour the ticket asks for "
+    "(it fails before the fix and passes with it); confirm the updated assertions",
     "regression_failed": "the change breaks existing tests that passed before",
     "regression_inconclusive": "some related tests gave no clear result",
     "suite_failed": "the project's test suite fails with the change",
@@ -127,6 +135,20 @@ _REASON = {
 }
 # Environment notes, kept with the technical details rather than in what the reviewer must check.
 _ENVIRONMENT = ("Commands ran on the local runner",)
+# Wording the pipeline writes into the limitations and the PR checklist recognises. A line with
+# one of these is always shown: not proven, a test changed or contradicted, a model that stood in.
+UNCOVERED = "Not covered by the new test, so not proven fixed"
+INDIRECT = "The new test checks an internal step of the code"
+TEST_UPDATED = "was updated to the behaviour the ticket asks for"
+TEST_CONTRADICTS = "fails with this fix. The model states that it expects"
+FALLBACK = "was written by the fallback model"
+_MUST_SEE = (UNCOVERED, INDIRECT, TEST_UPDATED, TEST_CONTRADICTS, FALLBACK)
+# Other lines the reviewer is asked to check, after every must-see line.
+_MORE_CHECKS = 5
+
+
+def _must_see(line: str) -> bool:
+    return any(phrase in line for phrase in _MUST_SEE)
 
 
 def _gate(result: FixResult, name: str) -> Gate | None:
@@ -150,8 +172,22 @@ def _execution_row(execution: Execution) -> str:
     )
 
 
+_TAGS = re.compile(r"^(?:\[[^\]\n]{1,60}\]\s*)+")
+
+
+def ticket_name(title: str, ticket_id: str) -> str:
+    """The ticket's title without what the PR title already says. Seen live (117024): the stored
+    title starts "Bug 117024: [VisionIQ E2E] ...", so the PR title named the ticket twice and
+    carried the ticket's tags."""
+    text = " ".join(title.split())
+    own_id = rf"^[A-Za-z][A-Za-z ]{{0,30}}?\s+#?{re.escape(ticket_id)}\s*[:\-–]\s*"
+    text = re.sub(own_id, "", text)
+    return _TAGS.sub("", text).strip()
+
+
 def title(result: FixResult) -> str:
-    text = f"[VisionIQ draft] Fix for #{result.ticket.id}: {result.ticket.title}".strip()
+    name = ticket_name(result.ticket.title or "", result.ticket.id)
+    text = f"[VisionIQ draft] #{result.ticket.id} {name}".strip()
     return text[:MAX_TITLE_CHARS].rstrip(": ")
 
 
@@ -160,124 +196,146 @@ def _status(result: FixResult) -> str:
     because = "; ".join(reasons)
     if result.verdict == "VERIFIED":
         return (
-            "VisionIQ reproduced the defect with a test, and this change passed every check it "
-            "ran in a sandbox. Before it is merged, this repository's own pipeline has to pass "
-            "and an engineer has to review it."
+            "**Verified in the sandbox.** The defect was reproduced with a test and this change "
+            "passed every check VisionIQ ran."
         )
     if result.verdict == "FAIL":
         return (
-            f"**Not verified: the change did not pass VisionIQ's checks** ({because}). It is "
-            "shared as a draft so an engineer can see what was tried."
+            f"**Not verified: the change did not pass VisionIQ's checks** ({because}). Shared "
+            "so an engineer can see what was tried."
         )
     return (
-        f"**Not verified.** VisionIQ proposes this change, but its checks did not confirm it "
-        f"({because or 'see the checks below'}). Treat it as a starting point and review it "
-        "with care."
+        f"**Not verified.** Why: {because or 'see the checks below'}. Treat it as a starting point."
     )
 
 
-def _checked(result: FixResult) -> list[str]:
-    """How it was checked, as sentences; one line per sandbox check that ran."""
-    lines: list[str] = []
+_ICON = {"PASS": "✅", "FAIL": "❌"}
+_SKIPPED = ("NOT_RUN", "NOT_APPLICABLE")
+
+
+def _icon(status: str) -> str:
+    return _ICON.get(status, "⚠️")
+
+
+def _glance(result: FixResult) -> list[tuple[str, str]]:
+    """One table row per sandbox check that ran: what was checked, and its result."""
+    rows: list[tuple[str, str]] = []
     reproduced = _gate(result, "reproduction")
+    if reproduced is not None:
+        said = (
+            f"Yes, fails for the predicted reason (runs {_runs(reproduced.execution_ids)})"
+            if reproduced.status == "PASS"
+            else f"{_MARK[reproduced.status]}: {_cell(reproduced.detail)}"
+        )
+        rows.append(("Defect reproduced before the change", f"{_icon(reproduced.status)} {said}"))
     candidate = _gate(result, "candidate_test")
-    if reproduced is not None and reproduced.status == "PASS":
-        lines.append(
-            "The new test fails on the code before this change, for the predicted reason "
-            f"(runs {_runs(reproduced.execution_ids)})."
+    if candidate is not None and candidate.status != "NOT_RUN":
+        said = (
+            f"Yes (run {_runs(candidate.execution_ids)})"
+            if candidate.status == "PASS"
+            else _MARK[candidate.status]
         )
-    elif reproduced is not None:
-        lines.append(f"Reproduction: {_MARK[reproduced.status]}. {_cell(reproduced.detail)}")
-    if candidate is not None and candidate.status == "PASS":
-        lines.append(f"It passes with this change (run {_runs(candidate.execution_ids)}).")
-    elif candidate is not None and candidate.status != "NOT_RUN":
-        lines.append(f"With this change the new test is {_MARK[candidate.status]}.")
+        rows.append(("New test passes with the change", f"{_icon(candidate.status)} {said}"))
     regression = _gate(result, "historical_regression")
-    if regression is not None and regression.status not in ("NOT_RUN", "NOT_APPLICABLE"):
+    if regression is not None and regression.status not in _SKIPPED:
         tests = result.regression.tests
-        passed = sum(1 for test in tests if test.outcome == "PASS")
-        runs = f" (runs {_runs(regression.execution_ids)})" if regression.execution_ids else ""
-        if regression.status == "PASS":
-            still = "test still passes" if passed == 1 else "tests still pass"
-            lines.append(f"{passed} existing related {still} with this change{runs}.")
-        elif regression.status == "UNAVAILABLE":
-            lines.append("No existing test of this area was found to run again.")
-        else:
-            lines.append(f"Existing related tests: {_cell(regression.detail)}{runs}")
-    suite = _gate(result, "touched_suite")
-    if suite is not None and suite.status not in ("NOT_RUN", "NOT_APPLICABLE"):
-        said = {
-            "PASS": "passes",
-            "FAIL": "fails",
-            "INCONCLUSIVE": "gave no clear result",
-        }.get(suite.status, _MARK[suite.status].lower())
-        runs = _runs(suite.execution_ids)
-        lines.append(f"The project's test suite {said} in the sandbox (runs {runs}).")
-    performance = _gate(result, "performance")
-    if performance is not None and performance.status == "PASS":
-        lines.append("No slowdown was measured on the changed code path.")
-    elif performance is not None and performance.status not in ("NOT_RUN", "NOT_APPLICABLE"):
-        lines.append(f"Performance: {_cell(performance.detail)}")
-    policy = _gate(result, "patch_policy")
-    if policy is not None and policy.status == "PASS":
-        lines.append("The change stays within the files and size this repository allows.")
-    elif policy is not None and policy.status not in ("NOT_RUN", "NOT_APPLICABLE"):
-        lines.append(f"Repository rules: {_cell(policy.detail)}")
-    if suite is None or suite.status in ("NOT_RUN", "NOT_APPLICABLE"):
-        lines.append(
-            "The project's full test suite was not run here; this repository's pipeline runs it "
-            "on this pull request."
+        failing = sorted(
+            {f"`{test.test_path.rsplit('/', 1)[-1]}`" for test in tests if test.outcome != "PASS"}
         )
-    return lines
+        if regression.status == "PASS":
+            passed = sum(1 for test in tests if test.outcome == "PASS")
+            said = f"{passed} still pass"
+        elif regression.status == "UNAVAILABLE":
+            said = "UNAVAILABLE: no existing test of this area was found"
+        elif failing:
+            said = f"{len(failing)} not passing: {', '.join(failing[:4])}"
+        else:
+            said = f"{_MARK[regression.status]}: {_cell(regression.detail)}"
+        rows.append(("Existing related tests", f"{_icon(regression.status)} {said}"))
+    suite = _gate(result, "touched_suite")
+    if suite is not None and suite.status not in _SKIPPED:
+        said = f"{_icon(suite.status)} {_MARK[suite.status]}"
+        rows.append(("Project test suite (sandbox)", said))
+    else:
+        rows.append(("Project test suite", "Not run here; this repository's pipeline runs it"))
+    performance = _gate(result, "performance")
+    if performance is not None and performance.status not in _SKIPPED:
+        said = "No slowdown" if performance.status == "PASS" else _cell(performance.detail)
+        rows.append(("Performance", f"{_icon(performance.status)} {said}"))
+    policy = _gate(result, "patch_policy")
+    if policy is not None and policy.status not in _SKIPPED:
+        said = "Within allowed files and size" if policy.status == "PASS" else _cell(policy.detail)
+        rows.append(("Repository rules", f"{_icon(policy.status)} {said}"))
+    return rows
 
 
-def description(result: FixResult) -> str:
+def description(result: FixResult, report_url: str | None = None) -> str:
     """Markdown for the PR description, at most 4000 characters: what a reviewer needs first,
-    the technical trail after it."""
+    the technical trail after it. ``report_url``: the ticket's VisionIQ report, linked on top."""
     reproduction = result.reproduction
     patch = result.patch
     ticket = _plain(result.ticket.title or "Work item " + result.ticket.id)
     head = [
-        f"VisionIQ prepared this draft for work item #{result.ticket.id}: {ticket}. It is a "
-        "proposal for an engineer to review; VisionIQ cannot approve or merge it.",
+        f"**VisionIQ draft for #{result.ticket.id}:** {ticket}. A proposal for an engineer to "
+        "review; VisionIQ cannot approve or merge it.",
         "",
         _status(result),
     ]
-    if patch is not None:
+    if report_url:
         head += [
             "",
-            "### What was wrong",
-            (_plain(_sentences(patch.cause, 600)) if patch.cause else "Not stated.")
-            + " _(The model's analysis, checked by the tests below but not yet by a person.)_",
-            "",
-            "### What changed",
-            _plain(_sentences((patch.summary or "See the diff").rstrip(".") + ".", 600)),
-            "",
-            "Files: "
-            + ", ".join(
-                f"`{file.path}` (+{file.added_lines} -{file.removed_lines})"
-                for file in patch.files[:8]
-            )
-            + ".",
+            f"**[Open the VisionIQ report for this ticket]({report_url})** "
+            "(Google sign-in with access to the reports bucket)",
+        ]
+    head += [
+        "",
+        "### At a glance",
+        "| Check | Result |",
+        "| --- | --- |",
+        *(f"| {check} | {said} |" for check, said in _glance(result)),
+    ]
+    summary: list[str] = []
+    if patch is not None:
+        cause = _plain(_sentences(patch.cause, 300)) if patch.cause else "Not stated."
+        change = _plain(_sentences((patch.summary or "See the diff").rstrip(".") + ".", 300))
+        summary += [
+            f"- **Cause** (model's analysis, not yet checked by a person): {cause}",
+            f"- **Change:** {change}",
         ]
     if reproduction.test is not None and reproduction.evidence is not None:
-        shown = [
-            "",
-            "### How the defect was shown",
-            f"Test `{reproduction.test.test_id}` in `{reproduction.test.path}`.",
-        ]
+        # The test name is the model's text: a backtick in it would end the code span and let
+        # the rest become markup (a link, a mention).
+        test_id = _cell(reproduction.test.test_id).replace("`", "'")
+        summary.append(f"- **Reproduction test:** `{test_id}` in `{reproduction.test.path}`")
         if reproduction.evidence.failure_signature:
             # Inside a code span nothing is markup; a backtick in the text would end the span.
             failure = _cell(reproduction.evidence.failure_signature).replace("`", "'")[:200]
-            shown.append(f"Before this change it fails with: `{failure}`")
-        head += shown
-    head += ["", "### How it was checked", *(f"- {line}" for line in _checked(result))]
-    review = _distinct(
-        [_sentences(line) for line in result.limitations if not line.startswith(_ENVIRONMENT)]
-    )
-    if review:
-        # Limitations can quote a model's own words, so they are plain text too.
-        head += ["", "### Please check", *(f"- {_plain(line)}" for line in review[:5])]
+            summary.append(f"- **Before the change it failed with:** `{failure}`")
+    if summary:
+        head += ["", "### Summary", *summary]
+    if patch is not None and patch.files:
+        head += [
+            "",
+            "### Files changed",
+            *(
+                f"- `{file.path}` (+{file.added_lines} -{file.removed_lines})"
+                for file in patch.files[:8]
+            ),
+        ]
+    lines = [_sentences(line) for line in result.limitations if not line.startswith(_ENVIRONMENT)]
+    # Seen live (PR 38851): the one scenario the test did not cover was cut by the limit, while
+    # less important lines stayed. Must-see lines are all shown, first, and only repeated word for
+    # word are dropped: two scenarios can share a long start. The limit applies to the rest.
+    must = list(dict.fromkeys(line for line in lines if _must_see(line)))
+    rest = [line for line in _distinct(must + lines) if not _must_see(line)]
+    review = must + rest[:_MORE_CHECKS]
+    # Limitations can quote a model's own words, so they are plain text too.
+    head += [
+        "",
+        "### Please check",
+        *(f"- [ ] {_plain(line)}" for line in review),
+        "- [ ] Review the change; this repository's pipeline must pass before merging.",
+    ]
     manifest = result.manifests[-1] if result.manifests else None
     trail = [
         "",
@@ -332,7 +390,9 @@ def description(result: FixResult) -> str:
     return text[:MAX_DESCRIPTION_CHARS]
 
 
-def pull_request(result: FixResult, target_branch: str) -> PullRequestDraft | None:
+def pull_request(
+    result: FixResult, target_branch: str, report_url: str | None = None
+) -> PullRequestDraft | None:
     """The draft PR for a result that has a committed candidate; None otherwise."""
     patch = result.patch
     if patch is None or patch.candidate_sha is None or patch.branch is None:
@@ -344,6 +404,6 @@ def pull_request(result: FixResult, target_branch: str) -> PullRequestDraft | No
         head_sha=patch.candidate_sha,
         work_item_id=result.ticket.id,
         title=title(result),
-        description=description(result),
+        description=description(result, report_url),
         checks=gate_rules.pull_request_checks(result.gates, patch.candidate_sha),
     )

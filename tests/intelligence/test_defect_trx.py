@@ -145,3 +145,29 @@ def test_junit_reports_are_read_as_before(tmp_path: Path) -> None:
 
     assert cases is not None and (cases[0].name, cases[0].status) == ("test_ok", "passed")
     assert parse_report is parse_junit
+
+
+def test_a_report_with_a_document_type_is_not_read(tmp_path: Path) -> None:
+    """The report comes from untrusted test code: a DTD or an entity makes it unreadable."""
+    bomb = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE testsuite [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;">]>'
+        '<testsuite><testcase name="t" classname="c">&b;</testcase></testsuite>'
+    )
+    external = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE testsuite [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
+        '<testsuite><testcase name="t" classname="c">&x;</testcase></testsuite>'
+    )
+    plain_doctype = '<!DOCTYPE testsuite><testsuite><testcase name="t" classname="c"/></testsuite>'
+
+    for text in (bomb, external, plain_doctype):
+        assert parse_report(report(tmp_path, text)) is None
+
+
+def test_a_report_without_declarations_is_still_read(tmp_path: Path) -> None:
+    cases = parse_report(
+        report(tmp_path, '<testsuite><testcase name="t" classname="c"/></testsuite>')
+    )
+
+    assert cases is not None and [case.name for case in cases] == ["t"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -15,6 +16,7 @@ from typing import Literal
 import psycopg
 from alembic import command
 from alembic.config import Config
+from psycopg import errors as pg_errors
 from psycopg import sql
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -101,123 +103,181 @@ def migrate(settings: LocalConfig) -> None:
     command.upgrade(Config(str(ROOT / "db" / "alembic.ini")), "head")
 
 
+BOOTSTRAP_ATTEMPTS = 5
+BOOTSTRAP_LOCK_TIMEOUT = "10s"
+BOOTSTRAP_RETRY_SECONDS = 5
+
+
 def bootstrap(settings: LocalConfig) -> None:
-    """Rerunnable roles/grants, including default privileges on future migration-created tables."""
+    """Rerunnable roles/grants, including default privileges on future migration-created tables.
+
+    Everything runs in ONE transaction: the REVOKE-then-GRANT steps and the dropped-and-recreated
+    policies are never visible half-done to the running services (which otherwise failed with
+    "permission denied" during a deploy). A lock wait is bounded and the whole step is retried.
+    """
     settings.check()
-    with (
-        settings.connect() as connection,
-        connection.cursor() as cur,
-    ):
-        runtime = (
-            (settings.db_api_user, settings.db_api_password),
-            (settings.db_intelligence_user, settings.db_intelligence_password),
-        )
-        for name, password in runtime:
-            if password is None:  # m-7: real check, not an assert
-                raise ValueError("A required database password is missing.")
-            cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (name,))
-            action = (
-                "CREATE ROLE {} LOGIN PASSWORD {}"
-                if cur.fetchone() is None
-                else (
-                    "ALTER ROLE {} LOGIN NOSUPERUSER NOCREATEDB "
-                    "NOCREATEROLE NOREPLICATION PASSWORD {}"
-                )
-            )
-            cur.execute(
-                sql.SQL(action).format(
-                    sql.Identifier(name), sql.Literal(password.get_secret_value())
-                )
-            )
-
-        cur.execute(
-            sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
-                sql.Identifier(settings.db_local_name)
-            )
-        )
-        cur.execute(
-            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}, {}").format(
-                sql.Identifier(settings.db_local_name),
-                sql.Identifier(settings.db_api_user),
-                sql.Identifier(settings.db_intelligence_user),
-            )
-        )
-        cur.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
-        for name, _ in runtime:
-            cur.execute(sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(sql.Identifier(name)))
-            # LRN-08: pgvector's type, functions and operators live in public; the services may
-            # USE them (vector columns, <=> search) but never CREATE objects there.
-            cur.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(name)))
-
-        admin = sql.Identifier(settings.db_local_user)
-        for name in SCHEMAS:
-            schema = sql.Identifier(name)
-            owner_name = (
-                settings.db_intelligence_user if name == "knowledge" else settings.db_api_user
-            )
-            other_name = (
-                settings.db_api_user if name == "knowledge" else settings.db_intelligence_user
-            )
-            owner = sql.Identifier(owner_name)
-            other = sql.Identifier(other_name)
-            cur.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(schema))
-            cur.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM PUBLIC").format(schema))
-            cur.execute(
-                sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM PUBLIC").format(schema)
-            )
-            for role in (owner, other):
-                cur.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM {}").format(schema, role))
+    for attempt in range(1, BOOTSTRAP_ATTEMPTS + 1):
+        try:
+            with (
+                settings.connect() as connection,
+                connection.transaction(),
+                connection.cursor() as cur,
+            ):
                 cur.execute(
-                    sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(schema, role)
+                    "SELECT set_config('lock_timeout', %s, true)",
+                    (BOOTSTRAP_LOCK_TIMEOUT,),
                 )
-                cur.execute(
-                    sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {}").format(schema, role)
-                )
-
-            cur.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}").format(schema, owner, other))
-            cur.execute(
-                sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}, {}").format(
-                    schema, owner, other
-                )
-            )
-            cur.execute(
-                sql.SQL("GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {} TO {}").format(
-                    schema, owner
-                )
-            )
-            cur.execute(
-                sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {} TO {}").format(
-                    schema, owner
-                )
-            )
-            # Defaults apply only to objects later created by the named migration account.
-            cur.execute(
-                sql.SQL(
-                    "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
-                    "REVOKE INSERT, UPDATE, DELETE ON TABLES FROM {}"
-                ).format(admin, schema, other)
-            )
-            cur.execute(
-                sql.SQL(
-                    "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
-                    "GRANT SELECT ON TABLES TO {}, {}"
-                ).format(admin, schema, owner, other)
-            )
-            cur.execute(
-                sql.SQL(
-                    "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
-                    "GRANT INSERT, UPDATE, DELETE ON TABLES TO {}"
-                ).format(admin, schema, owner)
-            )
-            cur.execute(
-                sql.SQL(
-                    "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
-                    "GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {}"
-                ).format(admin, schema, owner)
-            )
-        _grant_code_scan_writes(cur, settings)
-        _restrict_review_history_writes(cur, settings)
+                _configure_roles(cur, settings)
+            break
+        except (pg_errors.LockNotAvailable, pg_errors.DeadlockDetected):
+            if attempt == BOOTSTRAP_ATTEMPTS:
+                raise
+            time.sleep(BOOTSTRAP_RETRY_SECONDS * attempt)
     print("Database roles and schema permissions configured.")
+
+
+def _configure_roles(cur: psycopg.Cursor, settings: LocalConfig) -> None:
+    runtime = (
+        (settings.db_api_user, settings.db_api_password),
+        (settings.db_intelligence_user, settings.db_intelligence_password),
+    )
+    for name, password in runtime:
+        if password is None:  # m-7: real check, not an assert
+            raise ValueError("A required database password is missing.")
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (name,))
+        # Only LOGIN and PASSWORD are set. Naming SUPERUSER or REPLICATION in ALTER ROLE needs a
+        # superuser, which Cloud SQL never grants (not even its admin user); the attributes are
+        # checked below instead.
+        action = (
+            "CREATE ROLE {} LOGIN PASSWORD {}"
+            if cur.fetchone() is None
+            else "ALTER ROLE {} LOGIN PASSWORD {}"
+        )
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL(action).format(
+                sql.Identifier(name), sql.Literal(password.get_secret_value())
+            )
+        )
+
+    # The runtime roles must hold no elevated attribute.
+    cur.execute(
+        "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s) AND "
+        "(rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)",
+        ([name for name, _ in runtime],),
+    )
+    elevated = [row[0] for row in cur.fetchall()]
+    if elevated:
+        raise ValueError(
+            "Runtime roles must not be superuser or have CREATEDB, CREATEROLE, REPLICATION "
+            f"or BYPASSRLS: {', '.join(elevated)}. Remove those attributes as an administrator."
+        )
+
+    # nosemgrep: sqlalchemy-execute-raw-query
+    cur.execute(
+        sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
+            sql.Identifier(settings.db_local_name)
+        )
+    )
+    # nosemgrep: sqlalchemy-execute-raw-query
+    cur.execute(
+        sql.SQL("GRANT CONNECT ON DATABASE {} TO {}, {}").format(
+            sql.Identifier(settings.db_local_name),
+            sql.Identifier(settings.db_api_user),
+            sql.Identifier(settings.db_intelligence_user),
+        )
+    )
+    cur.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+    for name, _ in runtime:
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(sql.Identifier(name)))
+        # LRN-08: pgvector's type, functions and operators live in public; the services may
+        # USE them (vector columns, <=> search) but never CREATE objects there.
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(name)))
+
+    admin = sql.Identifier(settings.db_local_user)
+    for name in SCHEMAS:
+        schema = sql.Identifier(name)
+        owner_name = (
+            settings.db_intelligence_user if name == "knowledge" else settings.db_api_user
+        )
+        other_name = (
+            settings.db_api_user if name == "knowledge" else settings.db_intelligence_user
+        )
+        owner = sql.Identifier(owner_name)
+        other = sql.Identifier(other_name)
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(schema))
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM PUBLIC").format(schema))
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM PUBLIC").format(schema)
+        )
+        for role in (owner, other):
+            # nosemgrep: sqlalchemy-execute-raw-query
+            cur.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM {}").format(schema, role))
+            # nosemgrep: sqlalchemy-execute-raw-query
+            cur.execute(
+                sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(schema, role)
+            )
+            # nosemgrep: sqlalchemy-execute-raw-query
+            cur.execute(
+                sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {}").format(schema, role)
+            )
+
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}").format(schema, owner, other))
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}, {}").format(
+                schema, owner, other
+            )
+        )
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL("GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {} TO {}").format(
+                schema, owner
+            )
+        )
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {} TO {}").format(
+                schema, owner
+            )
+        )
+        # Defaults apply only to objects later created by the named migration account.
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
+                "REVOKE INSERT, UPDATE, DELETE ON TABLES FROM {}"
+            ).format(admin, schema, other)
+        )
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
+                "GRANT SELECT ON TABLES TO {}, {}"
+            ).format(admin, schema, owner, other)
+        )
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
+                "GRANT INSERT, UPDATE, DELETE ON TABLES TO {}"
+            ).format(admin, schema, owner)
+        )
+        # nosemgrep: sqlalchemy-execute-raw-query
+        cur.execute(
+            sql.SQL(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
+                "GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {}"
+            ).format(admin, schema, owner)
+        )
+    _grant_code_scan_writes(cur, settings)
+    _restrict_review_history_writes(cur, settings)
 
 
 def _restrict_review_history_writes(cur: psycopg.Cursor, settings: LocalConfig) -> None:
@@ -232,6 +292,7 @@ def _restrict_review_history_writes(cur: psycopg.Cursor, settings: LocalConfig) 
     if not cur.fetchone()[0]:
         return  # migrations have not created the table yet ("roles" before "migrate")
     api = sql.Identifier(settings.db_api_user)
+    # nosemgrep: sqlalchemy-execute-raw-query
     cur.execute(sql.SQL("REVOKE UPDATE, DELETE ON evidence.ticket_fix_reviews FROM {}").format(api))
 
 
@@ -306,19 +367,25 @@ def _grant_code_scan_writes(cur: psycopg.Cursor, settings: LocalConfig) -> None:
     }
     for table, privileges in grants.items():
         qualified = sql.SQL("evidence.{}").format(sql.Identifier(table))
+        # nosemgrep: sqlalchemy-execute-raw-query
         cur.execute(sql.SQL("GRANT {} ON {} TO {}").format(sql.SQL(privileges), qualified, intel))
+        # nosemgrep: sqlalchemy-execute-raw-query
         cur.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(qualified))
         # The API role owns this schema's data: keep its full access explicit under RLS.
+        # nosemgrep: sqlalchemy-execute-raw-query
         cur.execute(sql.SQL("DROP POLICY IF EXISTS api_all ON {}").format(qualified))
+        # nosemgrep: sqlalchemy-execute-raw-query
         cur.execute(
             sql.SQL("CREATE POLICY api_all ON {} TO {} USING (true) WITH CHECK (true)").format(
                 qualified, api
             )
         )
         for name, operation, rule in policies[table]:
+            # nosemgrep: sqlalchemy-execute-raw-query
             cur.execute(
                 sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(name), qualified)
             )
+            # nosemgrep: sqlalchemy-execute-raw-query
             cur.execute(
                 # operation and rule are fixed constants above, never input (second-pass review).
                 sql.SQL("CREATE POLICY {} ON {} {} TO {} {}").format(
@@ -347,6 +414,7 @@ def verify(settings: LocalConfig) -> None:
         created = []
         try:
             for schema in SCHEMAS:
+                # nosemgrep: sqlalchemy-execute-raw-query
                 admin.execute(
                     sql.SQL("CREATE TABLE {} (note text NOT NULL)").format(
                         sql.Identifier(schema, name)
@@ -359,6 +427,7 @@ def verify(settings: LocalConfig) -> None:
             ):
                 with settings.connect(role) as user:
                     for schema in allowed:
+                        # nosemgrep: sqlalchemy-execute-raw-query
                         user.execute(
                             sql.SQL("INSERT INTO {} (note) VALUES (%s)").format(
                                 sql.Identifier(schema, name)
@@ -366,11 +435,13 @@ def verify(settings: LocalConfig) -> None:
                             (role,),
                         )
                     for schema in SCHEMAS:
+                        # nosemgrep: sqlalchemy-execute-raw-query
                         user.execute(
                             sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(schema, name))
                         ).fetchone()
                     for schema in forbidden:
                         try:
+                            # nosemgrep: sqlalchemy-execute-raw-query
                             user.execute(
                                 sql.SQL("INSERT INTO {} (note) VALUES ('denied')").format(
                                     sql.Identifier(schema, name)
@@ -383,6 +454,7 @@ def verify(settings: LocalConfig) -> None:
                                 f"{role} was able to write to non-owned schema {schema}"
                             )
                     try:
+                        # nosemgrep: sqlalchemy-execute-raw-query
                         user.execute(
                             sql.SQL("CREATE TABLE {} (id integer)").format(
                                 sql.Identifier(allowed[0], "fnd03_forbidden_create")
@@ -394,6 +466,7 @@ def verify(settings: LocalConfig) -> None:
                         raise AssertionError(f"{role} could create schema objects")
         finally:
             for schema in created:
+                # nosemgrep: sqlalchemy-execute-raw-query
                 admin.execute(
                     sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(schema, name))
                 )

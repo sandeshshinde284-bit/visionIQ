@@ -10,6 +10,7 @@ budget. There is no universal "five files is safe" number; the budget is the rep
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -202,4 +203,153 @@ def check(
         status = "REVIEW_REQUIRED"
     else:
         status = "PASS"
+    return PolicyResult(status, tuple(findings), tuple(files))
+
+
+# Where a test is declared, in the frameworks the runners support: a count that drops means a
+# test was removed. Skips and focus markers would hide a test without removing it.
+_TEST_DECLARATION = re.compile(
+    r"(?m)(?:^|[^\w.])x?(?:it|test)(?:\.\w+)?\s*\(|@Test\b|"
+    r"\[(?:Fact|Theory|Test|TestMethod|TestCase)\b|\bdef\s+test_\w*\s*\(|\bfunc\s+Test\w*\s*\("
+)
+_TEST_HIDING = re.compile(
+    r"(?:\b(?:it|test|describe)\.(?:skip|only|todo)\b|\bx(?:it|describe|test)\s*\(|@Ignore\b|"
+    r"@Disabled\b|\[Ignore\b|Skip\s*=|pytest\.mark\.skip|\bt\.Skip\(|unittest\.skip)"
+)
+# An assertion in the frameworks the runners support: a count that drops means a check was
+# deleted instead of changed (seen live: `expect(...).toContain("inactive")` removed, not flipped).
+_ASSERTION = re.compile(
+    r"\bexpect\s*\(|\bassert\s+|\bassert\w*\s*\(|\bAssert\.\w+\s*\(|\bverify\s*\(|\.should\b|"
+    r"\bt\.(?:Error|Fatal|Fail)\w*\s*\("
+)
+MAX_TEST_UPDATE_LINES = 24
+# A line that only closes blocks: what follows the last test in a JavaScript or C# test file.
+_CLOSING = re.compile(r"[\s)\]};,]*")
+# An assertion that can never fail: the same value on both sides, or a constant checked to be true.
+# Found in review: `expect(w.price()).toBe(12)` changed to `expect(true).toBe(true)` was accepted.
+_ALWAYS_TRUE = re.compile(
+    r"\bexpect\(\s*([^\n]+?)\s*\)\s*\.(?:toBe|toEqual|toStrictEqual)\(\s*\1\s*\)"
+    r"|\bexpect\(\s*(?:true|!0|!false)\s*\)\s*\.toBe(?:Truthy\(\s*|\(\s*true\s*)\)"
+    r"|\bexpect\(\s*(?:false|0|null|undefined)\s*\)\s*\.toBe(?:Falsy\(\s*|\(\s*(?:false|null|undefined)\s*)\)"
+    r"|\bassert\s+(?:True|1|not\s+False|not\s+None)\s*(?:#.*)?$"
+    r"|\bassert\s+(\w+(?:\.\w+)*)\s*==\s*\2\s*(?:#.*)?$"
+    r"|\bAssert\.(?:True|IsTrue)\(\s*true\s*\)|\bAssert\.(?:False|IsFalse)\(\s*false\s*\)"
+    r"|\bAssert\.(?:Equal|AreEqual|Same|AreSame)\(\s*([^,()]+?)\s*,\s*\3\s*\)",
+    re.MULTILINE,
+)
+
+
+def hides_tests(old: str, new: str) -> bool:
+    """Whether ``new`` skips or focuses more tests than ``old``: an added ``.only`` or skip
+    marker hides tests that are still in the file."""
+    return len(_TEST_HIDING.findall(new)) > len(_TEST_HIDING.findall(old))
+
+
+def updated_tests_problem(old: str, new: str) -> tuple[str | None, list[str], list[str]]:
+    """An existing test file that gained new tests and also changed some of its existing lines
+    (an existing test that asserted the defect, changed to the behaviour the ticket asks for):
+    (why it is refused, or None; the existing lines that were changed or removed; the new lines
+    inserted between existing lines rather than added at the end).
+
+    The same limits as an updated test in a cloud fix: no fewer tests or assertions than before,
+    nothing skipped or focused, no credential, and at most MAX_TEST_UPDATE_LINES existing lines
+    touched. New lines anywhere are not counted against the limit, but those inserted between
+    existing lines are listed: inside an existing test, a line such as `return` changes it too
+    (found in review)."""
+    old_lines, new_lines = old.splitlines(), new.splitlines()
+    touched: list[str] = []
+    inserted: list[str] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines).get_opcodes():
+        if tag in ("replace", "delete"):
+            touched.extend(line.strip() for line in old_lines[i1:i2] if line.strip())
+        # Before the file's closing brackets (`});`) is still the end, where new tests belong.
+        if tag == "insert" and any(not _CLOSING.fullmatch(line) for line in old_lines[i1:]):
+            inserted.extend(line.strip() for line in new_lines[j1:j2] if line.strip())
+    if len(_TEST_DECLARATION.findall(new)) < len(_TEST_DECLARATION.findall(old)):
+        return "an existing test was removed", touched, inserted
+    if hides_tests(old, new):
+        return "a test was skipped or focused", touched, inserted
+    if len(_ASSERTION.findall(new)) < len(_ASSERTION.findall(old)):
+        return (
+            "there are fewer assertions than before: change an assertion, never drop it",
+            touched,
+            inserted,
+        )
+    if len(_ALWAYS_TRUE.findall(new)) > len(_ALWAYS_TRUE.findall(old)):
+        return "an assertion was made one that can never fail", touched, inserted
+    if adds_secret(old, new):
+        return "it adds text that looks like a credential", touched, inserted
+    if len(touched) > MAX_TEST_UPDATE_LINES:
+        return (
+            f"{len(touched)} existing lines changed, more than the {MAX_TEST_UPDATE_LINES} allowed",
+            touched,
+            inserted,
+        )
+    return None, touched, inserted
+
+
+def check_test_updates(
+    updates: Sequence[ProposedChange],
+    policy: RepositoryPolicy,
+    read_baseline: Callable[[str], str | None],
+    allowed: Collection[str],
+    shown: Collection[str],
+) -> PolicyResult:
+    """Existing test files a fix may change: only tests named as expecting the defect and
+    challenged once (``allowed``), shown in full, with no test removed, skipped or focused, and
+    a small change. Whether the change asserts the ticket's behaviour is then run, not trusted."""
+    findings: list[PolicyFinding] = []
+    files: list[FileChange] = []
+
+    def block(code: str, path: str | None, detail: str) -> None:
+        findings.append(PolicyFinding(code=code, severity="block", path=path, detail=detail))
+
+    seen: set[str] = set()
+    for update in updates:
+        path = update.path
+        if not is_safe_path(path) or path in seen:
+            block("unsafe_path", None, "A test path is malformed or repeated.")
+            continue
+        seen.add(path)
+        if path not in allowed or not matches(path, policy.test_file_patterns):
+            block("test_update_not_allowed", path, "Only a challenged conflicting test may change.")
+            continue
+        old = read_baseline(path)
+        if old is None or path not in shown:
+            block("file_not_shown", path, "Only test files that were provided in full may change.")
+            continue
+        if old == update.content:
+            block("unchanged_file", path, "The proposed content equals the baseline.")
+            continue
+        if len(_TEST_DECLARATION.findall(update.content)) < len(_TEST_DECLARATION.findall(old)):
+            block("test_removed", path, "An updated test file may not lose a test.")
+            continue
+        if len(_TEST_HIDING.findall(update.content)) > len(_TEST_HIDING.findall(old)):
+            block("test_hidden", path, "An updated test file may not skip or focus tests.")
+            continue
+        if len(_ASSERTION.findall(update.content)) < len(_ASSERTION.findall(old)):
+            block(
+                "assertion_removed",
+                path,
+                "Change an assertion that expects the defect; never drop it.",
+            )
+            continue
+        if adds_secret(old, update.content):
+            block("secret_content", path, "The change adds text that looks like a credential.")
+            continue
+        added, removed = _line_changes(old, update.content)
+        if added + removed > MAX_TEST_UPDATE_LINES:
+            block("test_update_too_broad", path, "Only the assertions expecting the defect change.")
+            continue
+        files.append(
+            FileChange(
+                path=path,
+                change="modified",
+                sha256=sha256_text(update.content),
+                added_lines=added,
+                removed_lines=removed,
+                content=update.content,
+            )
+        )
+    status: PolicyStatus = "BLOCKED" if findings else "PASS"
     return PolicyResult(status, tuple(findings), tuple(files))

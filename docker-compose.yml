@@ -120,6 +120,10 @@ services:
       ADO_PR_PAT: ${ADO_PR_PAT:-}
       # After a defect ticket's brief, ask Intelligence for a fix run (needs DEFECT_PIPELINE_ENABLED there).
       FIX_AUTO_START: ${FIX_AUTO_START:-false}
+      # ENH-02 optional starter pull request for an enhancement: off | on_request (an engineer asks
+      # with a ticket comment "visioniq starter-pr") | auto (also by policy, after PUBLISHED guidance).
+      # Needs STARTER_PIPELINE_ENABLED in Intelligence; the pull request is opened by FIX_PR_MODE.
+      STARTER_PR_MODE: ${STARTER_PR_MODE:-off}
     volumes:
       - ./config:/app/config:ro
     ports:
@@ -175,6 +179,10 @@ services:
       # (docs/features/DEFECT-ARCHITECTURE.md).
       DEFECT_PIPELINE_ENABLED: ${DEFECT_PIPELINE_ENABLED:-false}
       DEFECT_POLICY_FILE: ${DEFECT_POLICY_FILE:-}
+      # ENH-02: answer starter requests for enhancements. Uses DEFECT_POLICY_FILE too (a repository
+      # must set starter_pr.enabled) and the clone settings below. It runs no code, so unlike a fix
+      # run it works inside this container.
+      STARTER_PIPELINE_ENABLED: ${STARTER_PIPELINE_ENABLED:-false}
       # The existing ADO settings, as for the API: a fix run uses the read token only to clone
       # the repository under test and sends it only to repositories of this organization. Keep
       # the token in .env (git-ignored), never in this file.

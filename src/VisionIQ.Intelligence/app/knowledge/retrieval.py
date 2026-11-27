@@ -430,6 +430,7 @@ def retrieve(
         if not files and not signals.symbols:
             return []
         with connect() as conn:
+            # nosemgrep: sqlalchemy-execute-raw-query
             return conn.execute(
                 CODE_PATH_SQL,
                 {

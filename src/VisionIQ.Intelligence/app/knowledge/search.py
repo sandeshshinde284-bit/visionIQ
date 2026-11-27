@@ -7,6 +7,7 @@ redacted before it is embedded, because people paste logs and the query goes to 
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,6 +19,18 @@ from app.knowledge.indexer import _vector
 from app.knowledge.redaction import redact
 
 MAX_ANY_WORDS = 64
+DEFAULT_QUERY_MAX_CHARS = 4000
+
+
+def query_max_chars() -> int:
+    """Characters of a query sent to the embedding model: EMBEDDING_QUERY_MAX_CHARS when it is a
+    positive number, else 4000. The model refuses inputs over 2048 tokens, so a long ticket used
+    as the query would otherwise fail the whole vector lane; its start (title first) is kept."""
+    try:
+        size = int(os.environ.get("EMBEDDING_QUERY_MAX_CHARS", ""))
+    except ValueError:
+        return DEFAULT_QUERY_MAX_CHARS
+    return size if size > 0 else DEFAULT_QUERY_MAX_CHARS
 
 
 @dataclass(frozen=True)
@@ -107,11 +120,14 @@ def vector(
     snapshot = _served(conn, snapshot)
     if snapshot is None or not scopes or not query.strip():
         return []
-    embedding = _vector(embedder.embed_query(redact(query).text))
+    embedding = _vector(embedder.embed_query(redact(query).text[: query_max_chars()]))
     with conn.transaction():
         # Filtering by access scopes happens after the approximate index scan, so widen the scan;
         # on pgvector >= 0.8 also keep scanning until enough rows pass the filter.
-        conn.execute(f"SET LOCAL hnsw.ef_search = {max(40, min(1000, limit * 10))}")
+        conn.execute(
+            "SELECT set_config('hnsw.ef_search', %s, true)",
+            (str(max(40, min(1000, limit * 10))),),
+        )
         try:
             with conn.transaction():
                 conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")

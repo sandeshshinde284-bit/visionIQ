@@ -55,9 +55,10 @@ ROUTING_TABLE: Mapping[TaskKind, Route] = {
 }
 
 
-# Model selection by complexity (configuration, not this table): only the two code tasks of a fix
-# run can be sent to a tier's provider. Every other task always follows the table above.
-TIERED_TASKS = frozenset({TaskKind.REPRODUCTION_TEST, TaskKind.CODE_FIX})
+# Model selection by complexity (configuration, not this table): the code tasks of a fix run, and
+# the choice of files they read, can be sent to a tier's provider. Seen live: the files a cheap
+# model chose by name left out code the defect was in. Every other task follows the table above.
+TIERED_TASKS = frozenset({TaskKind.REPRODUCTION_TEST, TaskKind.CODE_FIX, TaskKind.FILE_SELECTION})
 TIERS = ("simple", "standard", "complex")
 REASON_TIER_PREFIX = "complexity_"
 REASON_TIER_FALLBACK = "tier_provider_error"

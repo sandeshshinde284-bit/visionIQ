@@ -19,7 +19,9 @@ def _gemini(settings: Settings, model: str | None = None) -> ModelProvider:
 
     assert settings.gcp_project_id is not None
     return GeminiProvider(
-        settings.gcp_project_id, settings.vertex_location, model or settings.gemini_model
+        settings.gcp_project_id,
+        settings.gemini_location or settings.vertex_location,
+        model or settings.gemini_model,
     )
 
 

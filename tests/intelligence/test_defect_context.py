@@ -8,10 +8,17 @@ from dataclasses import replace
 from pathlib import Path
 
 import structlog
-from defect_support import SAFE_FIX, TEST_ANSWER, make_demo
+from defect_support import SAFE_FIX, SOURCE, TEST_ANSWER, FakeFixSources, make_demo
 from test_defect_pipeline import logged
 
-from app.defect.pipeline import imported_names, local_imports, order_imports, order_tests
+from app.brief.history import TicketText
+from app.defect.pipeline import (
+    imported_names,
+    local_imports,
+    order_imports,
+    order_tests,
+    search_ticket,
+)
 
 SCREEN = "ui/src/components/CheckoutScreen/CheckoutScreen.vue"
 SCREEN_SOURCE = """<template><button :disabled="!ready">Continue</button></template>
@@ -356,3 +363,123 @@ def run_fix_with(tmp_path, demo, sha, model, sources=None, runner=None):
     from test_defect_pipeline import run
 
     return run(tmp_path, model, runner or FakeRunner(honest), sources, replace(demo, base_sha=sha))
+
+
+# ---- Plain search: the ticket's own words, found in the repository without a model ------------
+
+BANNER = "src/kiosk/banner.py"
+SEEN_ON_SCREEN = "Payment captured, retrying the charge anyway"
+SCREEN_TICKET = (
+    f'The kiosk shows "{SEEN_ON_SCREEN}." after the customer has paid.\n'
+    "Expected: no retry message once the payment is captured."
+)
+
+
+def _index(files: dict[str, str]):
+    """A search over ``files`` the way the workspace searches: any letter case, anywhere."""
+    return lambda text: [path for path, body in files.items() if text.lower() in body.lower()]
+
+
+def test_a_sentence_the_ticket_quotes_finds_the_file_that_holds_it() -> None:
+    files = {
+        "ui/Banner.vue": f"<p>{SEEN_ON_SCREEN}</p>",
+        "ui/Other.vue": "payment captured kiosk customer message",  # the words, not the sentence
+        "docs/notes.md": SEEN_ON_SCREEN,  # holds it too, but is not source code
+    }
+
+    found = search_ticket(SCREEN_TICKET, _index(files), {"ui/Banner.vue", "ui/Other.vue"})
+
+    assert next(path for path, *_ in found) == "ui/Banner.vue"
+    assert found[0][2] == 1  # one quoted sentence matched
+    assert "docs/notes.md" not in [path for path, *_ in found]
+
+
+def test_a_label_named_in_capitals_counts_and_a_common_word_does_not() -> None:
+    files = {f"ui/Screen{n}.vue": "the customer pays at the kiosk" for n in range(70)}
+    files["ui/Zones.vue"] = "label: 'View Travel Zone'"
+    ticket = "Click the View Travel Zone button. The customer at the kiosk sees the wrong text."
+
+    found = search_ticket(ticket, _index(files), set(files))
+
+    # "customer" and "kiosk" are in 70 files: they say nothing about where the defect is.
+    assert [path for path, *_ in found] == ["ui/Zones.vue"]
+
+
+def test_words_alone_never_choose_a_file_they_only_rank_the_files_found() -> None:
+    files = {
+        "a/Refund.cs": "refund voucher barcode printer",  # four of the ticket's words, no more
+        "b/Plain.cs": SEEN_ON_SCREEN,
+        "c/Label.cs": f"{SEEN_ON_SCREEN} refund voucher barcode printer",
+    }
+    words = "The refund voucher has no barcode from the printer."
+
+    by_words = search_ticket(words, _index(files), set(files))
+    with_quote = search_ticket(f'{words} It says "{SEEN_ON_SCREEN}".', _index(files), set(files))
+
+    # Seen live: unrelated services shared a few of a ticket's words. Sharing words is a guess.
+    assert by_words == []
+    # Both hold the quoted sentence; the one that also holds the ticket's words comes first.
+    assert [path for path, *_ in with_quote] == ["c/Label.cs", "b/Plain.cs"]
+
+
+def test_a_ticket_that_names_no_file_and_has_no_prediction_still_gets_a_scope(
+    tmp_path: Path,
+) -> None:
+    # Seen live: with the brief's search down nothing was predicted, and the run ended
+    # scope_not_resolved although the sentence quoted in the ticket was in the repository.
+    demo = make_demo(tmp_path)
+    sha = _commit(demo.repo, {BANNER: f'MESSAGE = "{SEEN_ON_SCREEN}"\n'})
+    sources = FakeFixSources(
+        ticket=TicketText("0" * 64, "file", "Bug 4711: wrong message", SCREEN_TICKET), scope=()
+    )
+
+    result, events = logged(
+        tmp_path, [TEST_ANSWER, SAFE_FIX], demo=replace(demo, base_sha=sha), sources=sources
+    )
+    by_event = {e["event"]: e for e in events}
+
+    assert "scope_not_resolved" not in result.reason_codes
+    assert by_event["fix_ticket_search"]["paths"] == [BANNER]
+    assert by_event["fix_ticket_search"]["quoted_text_matches"] == [1]
+    assert by_event["fix_workspace_ready"]["context_files"][0] == BANNER
+    # The ticket's words are never logged: paths and counts only.
+    assert SEEN_ON_SCREEN not in str(events)
+
+
+def test_the_search_and_the_prediction_are_combined_search_first(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path)
+    sha = _commit(demo.repo, {BANNER: f'MESSAGE = "{SEEN_ON_SCREEN}"\n'})
+    sources = FakeFixSources(
+        ticket=TicketText("0" * 64, "file", "Bug 4711: wrong message", SCREEN_TICKET),
+        scope=(SOURCE,),  # the brief predicts the retry policy; the search finds the banner
+    )
+
+    _, events = logged(
+        tmp_path, [TEST_ANSWER, SAFE_FIX], demo=replace(demo, base_sha=sha), sources=sources
+    )
+    combined = next(e for e in events if e["event"] == "fix_scope_combined")
+
+    assert combined["scope"] == [BANNER, SOURCE]
+    assert (combined["agreed"], combined["searched"], combined["predicted"]) == (0, 1, 1)
+
+
+def test_a_file_both_sources_point_at_comes_first(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path)
+    sha = _commit(
+        demo.repo,
+        {
+            BANNER: f'MESSAGE = "{SEEN_ON_SCREEN}"\n',
+            "src/copies/copy.py": f'COPY = "{SEEN_ON_SCREEN}"\n',
+        },
+    )
+    sources = FakeFixSources(
+        ticket=TicketText("0" * 64, "file", "Bug 4711: wrong message", SCREEN_TICKET),
+        scope=(SOURCE, "src/copies/copy.py"),
+    )
+
+    _, events = logged(
+        tmp_path, [TEST_ANSWER, SAFE_FIX], demo=replace(demo, base_sha=sha), sources=sources
+    )
+    combined = next(e for e in events if e["event"] == "fix_scope_combined")
+
+    assert combined["scope"][0] == "src/copies/copy.py" and combined["agreed"] == 1

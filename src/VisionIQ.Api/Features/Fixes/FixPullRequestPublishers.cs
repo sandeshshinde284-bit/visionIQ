@@ -37,6 +37,14 @@ public interface IFixPullRequestPublisher
     Task<string?> CurrentHeadAsync(
         string project, string repositoryId, string pullRequestId, CancellationToken cancellationToken) =>
         Task.FromResult<string?>(null);
+
+    /// <summary>
+    /// The pull request as the platform reports it now (status, closing time, head); null when this publisher has
+    /// no platform to ask (record mode). Read-only: the sweep of outcomes uses it when no service hook delivers.
+    /// </summary>
+    Task<PullRequestUpdate?> StateAsync(
+        string project, string repositoryId, string pullRequestId, CancellationToken cancellationToken) =>
+        Task.FromResult<PullRequestUpdate?>(null);
 }
 
 /// <summary>The pull request could not be opened. <see cref="Permanent"/> failures are not retried.</summary>
@@ -279,6 +287,24 @@ public sealed class AdoPullRequestPublisher : IFixPullRequestPublisher
                 : null;
     }
 
+    public async Task<PullRequestUpdate?> StateAsync(
+        string project, string repositoryId, string pullRequestId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(project);
+        using var pullRequest = await SendAsync(
+            HttpMethod.Get,
+            new Uri($"{Repository(project, repositoryId)}/pullrequests/{Uri.EscapeDataString(pullRequestId)}?api-version={ApiVersion}"),
+            null,
+            cancellationToken);
+        // The same reading as a "pull request updated" delivery, wrapped the way the service hook sends it.
+        var body = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            eventType = AdoPullRequestHook.PullRequestUpdated,
+            resource = pullRequest.RootElement,
+        });
+        return AdoPullRequestHook.Parse(body);
+    }
+
     /// <summary>The description with the commit that was really pushed: the sandbox commit it cites is not in the repository.</summary>
     internal static string DescriptionFor(string description, string pushedSha, string treeSha)
     {
@@ -425,6 +451,30 @@ public sealed class AdoPullRequestPublisher : IFixPullRequestPublisher
         }
     }
 
+    /// <summary>
+    /// The error type Azure DevOps gives for a refused request (its typeKey, for example
+    /// GitReferenceStaleException), or "unknown". Only that identifier: Azure DevOps's message is free text
+    /// about the request and is never copied into the log. An answer that cannot be read gives "unknown":
+    /// logging must not hide the rejection.
+    /// </summary>
+    private static async Task<string> ReadRejectionTypeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        const int MaxBody = 16 * 1024;
+        try
+        {
+            var text = await response.Content.ReadAsStringAsync(cancellationToken);
+            using var document = JsonDocument.Parse(text.Length <= MaxBody ? text : text[..MaxBody]);
+            var type = Text(document.RootElement, "typeKey");
+            return type is { Length: > 0 and <= 100 } && type.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_')
+                ? type
+                : "unknown";
+        }
+        catch (Exception error) when (error is JsonException or IOException or HttpRequestException or InvalidOperationException)
+        {
+            return "unknown";
+        }
+    }
+
     private async Task<JsonDocument> SendCoreAsync(HttpMethod method, Uri uri, object? body, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(method, uri);
@@ -461,7 +511,12 @@ public sealed class AdoPullRequestPublisher : IFixPullRequestPublisher
 
             if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge or HttpStatusCode.UnprocessableEntity)
             {
-                // The request itself is refused; sending it again gives the same answer.
+                // The request itself is refused; sending it again gives the same answer. Say why in the log:
+                // seen live, a verified fix could not be pushed and "ado_request_rejected" alone did not tell
+                // whether the branch, a path or the content was refused.
+                var errorType = await ReadRejectionTypeAsync(response, cancellationToken);
+                FixLog.AdoRequestRejected(
+                    logger, method.Method, uri.Segments[^1].TrimEnd('/'), (int)response.StatusCode, errorType);
                 throw new FixPublishException("ado_request_rejected", permanent: true);
             }
 

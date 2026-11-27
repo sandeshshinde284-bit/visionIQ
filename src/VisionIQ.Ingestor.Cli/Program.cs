@@ -227,13 +227,16 @@ using (var localSink = new JsonLinesSink(runDirectory))
             Tombstones = evidenceStore, // N-2
             Lookup = evidenceStore, // late-merged commits: skip what is already stored
         };
-        sink = new FixChangeSetProjectionSink( // LRN-10: what each fix changed
-            new BuildLinkProjectionSink(
-                new TestLinkProjectionSink(
-                    new TicketFixProjectionSink(canonicalSink, linkStore!, settings.Ado.OrganizationUrl),
-                    testLinkStore!, settings.Ado.OrganizationUrl),
-                buildLinkStore!, settings.Ado.OrganizationUrl),
-            changeSetStore!, settings.Ado.OrganizationUrl);
+        // A write PostgreSQL aborts as a deadlock (concurrent evidence writes) is repeated instead of failing the stream.
+        sink = new DeadlockRetryingSink(
+            new FixChangeSetProjectionSink(
+                new BuildLinkProjectionSink(
+                    new TestLinkProjectionSink(
+                        new TicketFixProjectionSink(canonicalSink, linkStore!, settings.Ado.OrganizationUrl),
+                        testLinkStore!, settings.Ado.OrganizationUrl),
+                    buildLinkStore!, settings.Ado.OrganizationUrl),
+                changeSetStore!, settings.Ado.OrganizationUrl),
+            loggerFactory.CreateLogger<DeadlockRetryingSink>());
     }
     Console.WriteLine(canonicalMode
         ? "Evidence destination: canonical PostgreSQL + immutable Cloud Storage (ADO: project-level access, re-checked live; Confluence: hidden)"
@@ -261,7 +264,11 @@ if (canonicalMode && dbOptions is not null)
     try
     {
         await using var graphStore = new PostgresRelationshipGraphStore(dbOptions);
-        await using var graphMaterializer = new TicketFixGraphMaterializer(dbOptions, graphStore);
+        // GRAPH_BATCH_SIZE: rows per bulk lookup in the ticket-fix projection (default 5000).
+        var graphBatchSize = int.TryParse(configuration.GetValueOrDefault("GRAPH_BATCH_SIZE"), out var configuredBatch) && configuredBatch > 0
+            ? configuredBatch
+            : TicketFixGraphMaterializer.DefaultBatchSize;
+        await using var graphMaterializer = new TicketFixGraphMaterializer(dbOptions, graphStore, graphBatchSize);
         var edges = await graphMaterializer.ReconcileAsync(
             settings.Ado.OrganizationUrl.AbsoluteUri.TrimEnd('/'));
         Console.WriteLine($"Relationship graph assertions processed: {edges}");

@@ -150,6 +150,17 @@ def service_configuration(**overrides) -> SimpleNamespace:
         "defect_bot_name": "Some Bot",
         "defect_bot_email": "bot@example.invalid",
         "defect_model_selection": "by_complexity",
+        "defect_fix_mode": "local",
+        "defect_local_backup": False,
+        "defect_fix_task_bucket": "some-fix-task-bucket",
+        "defect_local_wait_seconds": 1234.0,
+        "defect_local_poll_seconds": 7.0,
+        "defect_local_model_simple": "haiku",
+        "defect_local_model_standard": "sonnet-x",
+        "defect_local_model_complex": "opus-x",
+        "defect_local_max_turns": 55,
+        "report_bucket": "some-reports-bucket",
+        "report_prefix": "visioniq-reports",
         "llm_data_classification": "RESTRICTED",
         "app_env": "development",
         "defect_allow_local_runner": True,
@@ -164,6 +175,7 @@ def test_every_fix_setting_comes_from_the_service_configuration(tmp_path: Path) 
     assert built.repo_organization_url == "https://dev.azure.com/acme"
     assert built.repo_cache_dir == Path("/var/cache/visioniq")
     assert built.model_selection == "by_complexity"
+    assert built.local_models == {"simple": "haiku", "standard": "sonnet-x", "complex": "opus-x"}
     # A field added to FixSettings later must be wired here too: with distinctive values, none
     # may still hold its default (work_dir and artifact_dir have none).
     defaults = {f.name: f.default for f in dataclasses.fields(FixSettings)}

@@ -8,6 +8,13 @@ from app.knowledge.chunking import Section, html_to_text
 
 INDEXED_KINDS = ("work_item_current", "pull_request", "commit", "design_page", "design_decision")
 
+# Every comment VisionIQ posts ends with this marker (BriefCommentRenderer.MarkerPrefix in the API).
+# Its own briefs are not evidence about the ticket, and they would make the ticket text long.
+VISIONIQ_COMMENT_MARKER = "visioniq-brief"
+# Fix and starter pull requests VisionIQ pushes (visioniq/fix/..., visioniq/starter/...). Until one
+# is merged it is VisionIQ's own unreviewed proposal, not history, so it is not made searchable.
+VISIONIQ_BRANCH_PREFIX = "refs/heads/visioniq/"
+
 
 @dataclass(frozen=True)
 class Document:
@@ -45,11 +52,16 @@ def extract(kind: str, record: dict) -> Document:
                 *(
                     Section("Discussion", html_to_text(c.get("text", "")))
                     for c in record.get("comments") or []
+                    if VISIONIQ_COMMENT_MARKER not in str(c.get("text", "")).lower()
                 ),
                 Section("Context", context),
             ],
         )
     if kind == "pull_request":
+        label = f"Pull request {record.get('id', '')}".strip()
+        own = str(record.get("sourceBranch") or "").startswith(VISIONIQ_BRANCH_PREFIX)
+        if own and record.get("status") != "completed":
+            return Document(label, str(record.get("title", "")), [])
         sections = [Section("Description", _text(record, "description"))]
         # One section per review thread (not one big "reviews" blob) so a chunk that matches a
         # specific thread cites that file/comment, not the whole PR.
@@ -59,9 +71,7 @@ def extract(kind: str, record: dict) -> Document:
                 html_to_text(c.get("content", "")) for c in thread.get("comments") or []
             )
             sections.append(Section(f"Review comment{where}", body))
-        return Document(
-            f"Pull request {record.get('id', '')}".strip(), str(record.get("title", "")), sections
-        )
+        return Document(label, str(record.get("title", "")), sections)
     if kind == "commit":
         message = str(record.get("comment", ""))
         title = message.splitlines()[0] if message else ""

@@ -1,15 +1,20 @@
+using System.Globalization;
 using System.Text.Json;
 using Npgsql;
 using VisionIQ.Api.Features.Pickup;
 
 namespace VisionIQ.Api.Features.Fixes;
 
-/// <summary>A pull request whose source branch moved: where it is and the commit now at its head.</summary>
-public sealed record PullRequestUpdate(string RepositoryId, string RepositoryName, string PullRequestId, string HeadSha);
+/// <summary>A pull request that changed: where it is, the commit now at its head and, when known, its status.</summary>
+/// <param name="Status">active, completed or abandoned, as Azure DevOps reports it; null when the body has none.</param>
+/// <param name="ClosedAt">When the pull request was completed or abandoned.</param>
+public sealed record PullRequestUpdate(
+    string RepositoryId, string RepositoryName, string PullRequestId, string HeadSha,
+    string? Status = null, DateTimeOffset? ClosedAt = null);
 
 /// <summary>
 /// Reads the ADO "Pull request updated" service-hook body (<c>git.pullrequest.updated</c>). Only the repository,
-/// the pull request id and the head commit are read; titles, descriptions and people are not kept.
+/// the pull request id, the head commit and the status are read; titles, descriptions and people are not kept.
 /// </summary>
 public static class AdoPullRequestHook
 {
@@ -44,7 +49,14 @@ public static class AdoPullRequestHook
                 return null;
             }
 
-            return new PullRequestUpdate(repositoryId, Text(repository, "name") ?? repositoryId, id.GetRawText(), head);
+            var status = Text(resource, "status")?.ToLowerInvariant();
+            var closedAt = Text(resource, "closedDate") is { } closed &&
+                DateTimeOffset.TryParse(closed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+                    ? at
+                    : (DateTimeOffset?)null;
+            return new PullRequestUpdate(
+                repositoryId, Text(repository, "name") ?? repositoryId, id.GetRawText(), head,
+                status is "active" or "completed" or "abandoned" ? status : null, closedAt);
         }
     }
 
@@ -61,7 +73,9 @@ public static class AdoPullRequestHook
         try
         {
             var outcome = await watcher.OnUpdatedAsync(update, cancellationToken);
-            var recorded = outcome is FixPullRequestHeadWatcher.Invalidated or FixPullRequestHeadWatcher.Restored;
+            var recorded = outcome is FixPullRequestHeadWatcher.Invalidated or FixPullRequestHeadWatcher.Restored
+                or FixPullRequestHeadWatcher.Completed or FixPullRequestHeadWatcher.Abandoned
+                or FixPullRequestHeadWatcher.Reopened;
             return Results.Accepted(value: new PickupResponse(recorded ? "recorded" : "ignored", outcome));
         }
         catch (FixPublishException error) when (error.Permanent)

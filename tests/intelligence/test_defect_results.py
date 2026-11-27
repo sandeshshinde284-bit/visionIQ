@@ -98,6 +98,40 @@ def test_one_execution_is_classified_by_what_it_proved(run, cases, outcome) -> N
     assert classify(run, cases, "test_red", EXPECTED)[0] == outcome
 
 
+CUT = (
+    "expected 'This product requires your ITSO card \u2026' not to contain "
+    "'This product requires your ITSO card \u2026'"
+)
+
+
+def test_a_predicted_fragment_that_the_runner_cut_short_still_counts() -> None:
+    # Seen live: the test reproduced the defect, vitest shortened the value it printed, and the
+    # predicted words lay partly beyond the cut. The red was called a different failure.
+    expected = ExpectedFailure(
+        exception="AssertionError",
+        message_contains=["expected", "not to contain", "ITSO card to be registered"],
+    )
+
+    assert classify(ran(), failed(CUT, "AssertionError"), "test_red", expected)[0] == RED
+    # Three dots mark a cut as well.
+    dotted = failed(CUT.replace("\u2026", "..."), "AssertionError")
+    assert classify(ran(), dotted, "test_red", expected)[0] == RED
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "Oyster card to be registered",  # the shown text disagrees with the prediction
+        "card to be registered",  # too little of it is shown before the cut ("card")
+        "to be registered",  # none of it is shown: what is beyond the cut is not guessed
+    ],
+)
+def test_a_cut_value_does_not_make_any_prediction_match(fragment: str) -> None:
+    expected = ExpectedFailure(exception="AssertionError", message_contains=[fragment])
+
+    assert classify(ran(), failed(CUT, "AssertionError"), "test_red", expected)[0] == OTHER
+
+
 def test_an_exception_reported_as_an_error_can_still_be_the_defect() -> None:
     # JUnit-style frameworks report an unexpected exception as <error>, not <failure>.
     expected = ExpectedFailure(exception="NullReferenceException", message_contains=["Printer"])

@@ -67,6 +67,12 @@ class FileSources:
         band = str(self._ticket.get("risk_band", "")).upper()
         return band if band in {"LOW", "MODERATE", "HIGH", "INSUFFICIENT_DATA"} else None
 
+    def past_outcomes(
+        self, project_id: str, ticket_id: str, paths: Sequence[str]
+    ) -> tuple[str, ...]:
+        """Optional "lessons" of the ticket file: what people did with earlier fixes."""
+        return tuple(str(line) for line in self._ticket.get("lessons", []))
+
     def historical_fixes(
         self, ticket: TicketText, file_names: Sequence[str]
     ) -> list[HistoricalFix]:
@@ -79,6 +85,11 @@ class FileSources:
             )
             for fix in self._ticket.get("historical_fixes", [])
         ]
+
+    def brief_document(self, project_id: str, ticket_id: str) -> dict | None:
+        """Optional "brief" of the ticket file: a stored brief document."""
+        brief = self._ticket.get("brief")
+        return brief if isinstance(brief, dict) else None
 
 
 def _fix_settings(root: Path, out: Path, keep_workspace: bool, live: bool) -> FixSettings:

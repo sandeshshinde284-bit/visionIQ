@@ -715,6 +715,31 @@ def test_every_run_is_listed_with_consecutive_runs_as_ranges() -> None:
     assert _runs([]) == "-"
 
 
+def test_a_commit_subject_is_one_line_cut_at_a_word() -> None:
+    from app.defect.pipeline import _subject
+
+    assert _subject("Fix #1: short") == "Fix #1: short"
+    long = "Fix #117024: ITSO Continue button remains disabled when railcard option None is chosen"
+    cut = _subject(long)
+    assert len(cut) <= 72 and cut.endswith("...") and long.startswith(cut[:-3])
+    assert _subject("Fix #1:\n two\tlines") == "Fix #1: two lines"
+
+
+def test_the_pull_request_leads_with_a_checks_table_and_short_sections(tmp_path: Path) -> None:
+    from test_defect_pipeline import run
+
+    text = run(tmp_path, [TEST_ANSWER, SAFE_FIX]).pull_request.description
+
+    order = ["### At a glance", "### Summary", "### Files changed", "### Please check"]
+    assert [text.index(heading) for heading in order] == sorted(
+        text.index(heading) for heading in order
+    )
+    assert "| Defect reproduced before the change | ✅ Yes" in text
+    assert "| New test passes with the change | ✅ Yes" in text
+    assert "- **Cause**" in text and "- **Change:**" in text
+    assert "- [ ] Review the change" in text
+
+
 def test_limits_are_whole_sentences_and_not_repeated() -> None:
     from app.defect.report import _distinct, _sentences
 

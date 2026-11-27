@@ -154,7 +154,7 @@ def test_a_well_understood_enhancement_gets_a_draft_starter_linked_to_the_work_i
     assert draft.work_item_id == "4711" and draft.target_branch == "main"
     assert draft.source_branch == f"visioniq/starter/4711-{result.run_id.hex[:8]}"
     assert (draft.base_sha, draft.head_sha) == (demo.base_sha, result.candidate_sha)
-    assert draft.title == "[VisionIQ draft] Starter for #4711: Bug 4711: customer charged twice"
+    assert draft.title == "[VisionIQ draft] Starter for #4711 customer charged twice"
     patch = result.patch
     assert patch is not None and patch.policy_status == "PASS" and patch.tree_sha
     assert [(f.path, f.change) for f in patch.files] == [(NEW_SOURCE, "added"), (NEW_TEST, "added")]

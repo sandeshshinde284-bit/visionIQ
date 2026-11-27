@@ -157,12 +157,33 @@ public sealed class PickupPolicyTests
         Assert.Empty(mobile.ExcludedTags);
     }
 
+    [Theory]
+    [InlineData(117024, "Task", true)]
+    [InlineData(117278, "Bug", true)]
+    [InlineData(117279, "Bug", true)]
+    [InlineData(117280, "Bug", true)]
+    [InlineData(117999, "Bug", false)] // any other Bug, a real production one, stays out
+    public void The_production_policy_picks_only_the_allowlisted_demo_tickets(int workItemId, string type, bool eligible)
+    {
+        var root = Path.Combine(EventContractTests.ContractsDirectory, "..", "..");
+        var policy = PickupPolicy.Parse(File.ReadAllText(Path.Combine(root, "config", "pickup-policy.production.json"))) with
+        {
+            AllowedWorkItemIds = PickupOptions.AllowedWorkItemIds("117024,117278,117279,117280"),
+        };
+        var change = Change(type, "New", "Active", project: "Genoa Kiosk", organization: "https://dev.azure.com/WLMTS/") with
+        {
+            WorkItemId = workItemId,
+        };
+
+        Assert.Equal(eligible, policy.Evaluate(change).Eligible);
+    }
+
     [Fact]
     public void The_documented_sample_webhook_is_picked_up_by_the_example_policy()
     {
         var root = Path.Combine(EventContractTests.ContractsDirectory, "..", "..");
         var policy = PickupPolicy.Parse(File.ReadAllText(Path.Combine(root, "config", "pickup-policy.example.json")));
-        var sample = File.ReadAllBytes(Path.Combine(root, "docs", "features", "BRF-01-ticket-pickup", "sample-workitem-updated.json"));
+        var sample = File.ReadAllBytes(Path.Combine(root, "tests", "VisionIQ.Api.Tests", "TestData", "sample-workitem-updated.json"));
 
         var delivery = AdoServiceHook.Parse(sample, out var problem);
 

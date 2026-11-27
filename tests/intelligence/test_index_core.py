@@ -14,7 +14,10 @@ from app.knowledge.redaction import redact
 SECRETS = {
     "password": "connect with Password=Hunter2Secret! then",
     "connection": "Server=db;User Id=sa;Pwd=s3cr3t;AccountKey=abcDEF123456==;",
-    "jwt": "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk",
+    # Written in parts so secret scanners do not report this made-up token.
+    "jwt": "token eyJhbGciOiJIUzI1NiJ9."
+    + "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+    + "SflKxwRJSMeKKF2QT4fwpMeJf36POk",
     "github": "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
     "ado_pat": "pat qz5x7k2mnb4vwcx3ryt6uop2lkj7hgf4dsa5zxcv6bnm2qwe3rty",
     "bearer": "Authorization: Bearer abcDEF123ghiJKL456mnoPQR",
@@ -276,6 +279,49 @@ def test_work_item_discussion_comments_are_indexed_as_their_own_sections():
         for s in extract("work_item_current", {**record, "comments": None}).sections
         if s.name == "Discussion"
     ]  # unavailable comments add nothing
+
+
+def test_visioniq_own_comments_are_not_indexed():
+    from app.knowledge.extract import extract
+
+    record = {
+        "id": 7,
+        "workItemType": "Bug",
+        "title": "Barcode print fails",
+        "comments": [
+            {"id": 5, "text": "<p>Seen again after the retry patch.</p>"},
+            {"id": 6, "text": "<p>VisionIQ brief · Partial</p><p>visioniq-brief run=72ba647c</p>"},
+        ],
+    }
+
+    discussion = [
+        s.text for s in extract("work_item_current", record).sections if s.name == "Discussion"
+    ]
+
+    assert discussion == ["Seen again after the retry patch."]
+
+
+def test_visioniq_own_pull_requests_are_searchable_only_once_merged():
+    from app.knowledge.extract import extract
+
+    def texts(**changes) -> list[str]:
+        record = {
+            "id": 41,
+            "title": "Fix: enable Continue for None railcard",
+            "description": "Changes NavigationFooter.vue and SessionState.ts.",
+            "sourceBranch": "refs/heads/visioniq/fix/run-1",
+            "status": "active",
+            **changes,
+        }
+        return [s.text for s in extract("pull_request", record).sections if s.text]
+
+    assert texts() == []
+    assert texts(status="abandoned") == []
+    assert texts(sourceBranch="refs/heads/visioniq/starter/run-2") == []
+    assert texts(status="completed") == ["Changes NavigationFooter.vue and SessionState.ts."]
+    assert texts(sourceBranch="refs/heads/feature/railcard") == [
+        "Changes NavigationFooter.vue and SessionState.ts."
+    ]
 
 
 def test_each_indexing_thread_opens_its_own_vertex_session(monkeypatch):

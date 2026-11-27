@@ -98,32 +98,78 @@ Rules:
 - Identify the defect from the outside in: perform the action the ticket describes and assert
   the result the ticket says should follow, as a user or caller observes it. The test must fail
   because of that behaviour, not because of a missing import, a typo or the environment.
+- Follow the ticket's steps, not only the starting state. If the ticket says the user does
+  something (chooses an option, changes a choice, presses a button, submits a form), the test
+  does it the same way, in the same order, through the component or API the user goes through,
+  and asserts what follows. A test that only checks how a screen looks when it opens misses a
+  fault in the step that changes it. When the ticket names a choice that differs from the default
+  in a detail (an empty code, a zero, a "none" entry), go through choosing it after another one.
+- Cover every scenario the ticket reports. A scenario is one way to reach the fault: a different
+  starting state or a different path of steps. When the reported result can also be reached
+  without the step (the choice is already made when the screen opens, from a default, an earlier
+  visit or stored state), that is a second scenario, even if the ticket only describes the step.
+  Put each scenario in this one test, each from a fresh start (mount or create again), and
+  assert the reported result in each, so the fix must make every one of them pass. List them
+  all in scenarios with covered true; list one with covered false only if the files shown give
+  no way to reach it, and say why in limitations.
+- Keep the opposite case honest: before the action, assert one nearby state the ticket does not
+  report as wrong and that the files shown say must hold (for example that nothing is submitted
+  before the user acts). It must pass on the current code. It stops a fix that simply allows
+  everything. Leave it out if the files shown do not make that state clear.
+- The test sets the bar for the fix: what it does not assert, the fix need not get right. If
+  the ticket reports more than one visible result of the same fault (for example a wrong
+  message is shown AND an empty box is drawn around it), assert each of them in the one test,
+  the most direct first. Assert only what the ticket reports, not what you would improve.
 - Do not assert an internal step (an event being emitted, a flag being set, a function being
   called) in place of the reported result: a fix can satisfy the step and leave the result as it
   was. In checks answer reported_behaviour only if the test asserts the result the ticket
   reports. If the files shown only let you assert an internal step, answer internal_step and
   say in limitations what could not be observed; the fix will then not be called verified.
+- In test_path give the path from the repository root, written with forward slashes and only
+  letters, digits and . _ - / (for example src/components/Cart/Cart.test.ts). The files below
+  are labelled "file:" followed by their path: the label is not part of the path. No drive
+  letter, no leading slash or "./", no "..", no spaces.
 - In test_id give the test's name as the test runner reports it: for C#, Java or Python the
   test method, optionally with its class (Class.Method); for vitest or Jest the exact title
   passed to it() or test(), after any describe() titles joined with " > ".
 - State the failure you expect on the current code BEFORE it is run: in
   expected_failure.message_contains give one to three short fragments that will appear in the
   failure message (for example the wrong value, or the assertion's own message), and the
-  exception type if you know it.
+  exception type if you know it. With several assertions, predict the FIRST one that fails. Keep
+  each fragment short and take it from the start of a value: test runners cut long values off.
 - The test must be deterministic: no network, no clock, no randomness, no sleeping.
 - If the defect cannot be reproduced by an automated test in a sandbox (special hardware, a
   private service, missing information), set reproducible to false and say why in
   unavailable_reason. Never write a test that fails for another reason just to produce a
-  failure."""
+  failure.
+- If the only thing missing is source code that was not provided (for example the component
+  that renders what the ticket describes), set reproducible to false and also list what you
+  need in needed_files: up to 4 files. When a list of other source files is given, copy the
+  paths from that list exactly; do not invent file names. Without a list, give repository
+  paths, file names, or names of components, classes or modules used in the code shown. The
+  files that exist are added and you are asked again."""
 
-_FIX_SYSTEM = f"""You propose the smallest change that makes a failing test pass.
-The failing test reproduces a reported defect; it was run on the current code and failed.
+_FIX_SYSTEM = f"""You propose a fix for a reported defect: complete, and no larger than it needs
+to be. A failing test reproduces the defect; it was run on the current code and failed. Passing
+that test is required, but it is not the goal: the goal is that the reported fault is gone.
 
 {_UNTRUSTED_RULE}
 
 Rules:
-- Change production code only. Never edit, delete or weaken the failing test or any other test.
+- Change production code in changes. Never edit, delete or weaken the failing test. Another
+  test may be changed only through test_updates, as described below.
 - Fix the cause in the layer where it belongs; do not special-case the test's inputs.
+- Keep conditions exact: do not widen a check so it is always true (testing that an object
+  exists instead of the field that decides, removing a condition, catching every error). The
+  cases the ticket does not report must behave exactly as before.
+- Follow the value through every file shown: where the user's action is handled, where the
+  state is stored, which event or call passes it on, and where the reported result is decided.
+  A fault often sits where the action is handled (a comparison that treats an empty value as
+  "nothing changed"), not where the result is shown.
+- Fix it completely. Look in the files shown for every place the same fault shows: another
+  caller of the same code, the component that displays the wrong result, a value that is shared
+  where it should be copied. Fix those that are part of the reported defect, even where the
+  failing test does not reach them.
 - Existing tests of this code may be shown, read only. They describe how the code behaves
   today. That is usually right, but a test is not proof: it can expect the very behaviour the
   ticket reports as a defect, or rest on mock data that hides it. Before writing the fix, work
@@ -134,8 +180,26 @@ Rules:
   conflicting_tests with what it expects and why that contradicts the ticket. It will fail with
   your fix, and an engineer decides whether it needs updating. Do not list a test only because
   your fix breaks it.
-- Keep the change small: touch only the files that must change, and return the COMPLETE new
-  content of each changed file.
+- test_updates: only when you were told that an existing test you listed was checked once and
+  you still find that it asserts exactly the reported defect. Give edits to that test file that
+  change ONLY the assertions that expect the defect to what the ticket asks for, and the title
+  of a test whose title states the old behaviour: no test removed, skipped or loosened, no
+  assertion dropped. Each updated file is run on the current code, where it must fail, and on
+  your fix, where it must pass; an engineer confirms it.
+- Give each change as edits, never as a whole file: for each edit, find is a piece of the file
+  copied EXACTLY as shown (same spaces, quotes and line breaks), long enough to occur only once,
+  and replace is what takes its place. Everything outside your edits stays as it is. Use content
+  only for a file that does not exist yet. An edit whose find text does not match exactly once
+  is refused and you are asked again.
+- Keep the change to what the fix needs: touch only the files that must change. Give each path
+  from the repository root, as the files below are labelled but without the "file:" label. Do
+  not rename, reorder, reformat or tidy code that works, and do not change behaviour the ticket
+  does not report: an engineer reviews every line, and a line that is not part of the fix hides
+  the lines that are.
+- In limitations, list what you noticed and deliberately left alone: a related weakness
+  outside the reported defect, a place the same fault may exist in a file that was not shown,
+  a part of your fix the failing test does not exercise. One short sentence each, at most
+  three. The engineer decides about them; do not fix them here.
 - Do not add or upgrade dependencies, do not touch secrets or configuration, and do not add
   generated files.
 - In cause, say in one or two sentences what the code did wrong, as shown by the code and the
@@ -198,6 +262,7 @@ REPRODUCTION_SCHEMA: dict[str, Any] = {
     "properties": {
         "reproducible": {"type": "boolean"},
         "unavailable_reason": {"type": "string"},
+        "needed_files": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
         "test_path": {"type": "string"},
         "test_id": {"type": "string"},
         "test_content": {"type": "string"},
@@ -218,21 +283,51 @@ REPRODUCTION_SCHEMA: dict[str, Any] = {
         "rationale": {"type": "string"},
         # What the test asserts: the result the ticket reports, or only an internal step.
         "checks": {"type": "string", "enum": ["reported_behaviour", "internal_step"]},
+        # Each way to reach the fault the ticket reports, and whether the test goes through it.
+        "scenarios": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "covered": {"type": "boolean"},
+                },
+                "required": ["description", "covered"],
+                "additionalProperties": False,
+            },
+            "maxItems": 6,
+        },
         "limitations": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["reproducible", "limitations"],
     "additionalProperties": False,
 }
 
+# One edit of an existing file: ``find`` occurs exactly once in it and becomes ``replace``.
+_EDITS: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {"find": {"type": "string"}, "replace": {"type": "string"}},
+        "required": ["find", "replace"],
+        "additionalProperties": False,
+    },
+}
+
 FIX_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
+        # An existing file as edits; content only for a file that does not exist yet.
         "changes": {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
-                "required": ["path", "content"],
+                "properties": {
+                    "path": {"type": "string"},
+                    "edits": _EDITS,
+                    "content": {"type": "string"},
+                },
+                "required": ["path"],
                 "additionalProperties": False,
             },
         },
@@ -244,6 +339,21 @@ FIX_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}, "reason": {"type": "string"}},
+                "required": ["path", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        # Existing test files with only the assertions that expect the defect changed.
+        "test_updates": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "edits": _EDITS,
+                    "content": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
                 "required": ["path", "reason"],
                 "additionalProperties": False,
             },
@@ -428,15 +538,34 @@ TEMPLATES: dict[TaskKind, PromptTemplate] = {
         "brief.enhancement", 1, _ENHANCEMENT_SYSTEM, ENHANCEMENT_SCHEMA
     ),
     TaskKind.REPRODUCTION_TEST: PromptTemplate(
-        "defect.reproduction", 4, _REPRODUCTION_SYSTEM, REPRODUCTION_SCHEMA
+        "defect.reproduction", 10, _REPRODUCTION_SYSTEM, REPRODUCTION_SCHEMA
     ),
-    TaskKind.CODE_FIX: PromptTemplate("defect.fix", 3, _FIX_SYSTEM, FIX_SCHEMA),
+    TaskKind.CODE_FIX: PromptTemplate("defect.fix", 7, _FIX_SYSTEM, FIX_SCHEMA),
     TaskKind.STARTER_SCAFFOLD: PromptTemplate(
         "enhancement.starter", 1, _STARTER_SYSTEM, STARTER_SCHEMA
     ),
-    TaskKind.FILE_SELECTION: PromptTemplate("defect.files", 1, _FILES_SYSTEM, FILES_SCHEMA),
-    TaskKind.TEST_SELECTION: PromptTemplate("defect.tests", 1, _TESTS_SYSTEM, TESTS_SCHEMA),
+    TaskKind.FILE_SELECTION: PromptTemplate("defect.files", 2, _FILES_SYSTEM, FILES_SCHEMA),
+    TaskKind.TEST_SELECTION: PromptTemplate("defect.tests", 2, _TESTS_SYSTEM, TESTS_SCHEMA),
 }
+
+
+# The tasks that work from the pinned code and never from retrieved evidence. For them an
+# "Evidence: (no evidence was found)" section is false and reads as a reason to decline, and the
+# facts are about the repository and the run, not about the history.
+_CODE_TASKS = frozenset(
+    {
+        TaskKind.REPRODUCTION_TEST,
+        TaskKind.CODE_FIX,
+        TaskKind.FILE_SELECTION,
+        TaskKind.TEST_SELECTION,
+    }
+)
+
+
+# Tasks asked several times in one run with the same code (each attempt adds only feedback): the
+# part of their prompt that stays the same is worth caching. A one-off call would only pay the
+# cache write.
+CACHED_TASKS = frozenset({TaskKind.REPRODUCTION_TEST, TaskKind.CODE_FIX})
 
 
 def _block(label: str, text: str) -> str:
@@ -446,11 +575,18 @@ def _block(label: str, text: str) -> str:
 
 def render_user_prompt(kind: TaskKind, context: EvidenceContext) -> str:
     """The user turn: the ticket, the evidence and the code-computed facts, all as data."""
-    parts = [
-        "Ticket:",
-        _block("ticket", f"{context.ticket_title}\n\n{context.ticket_text}"),
-        "Evidence:",
-    ]
+    stable, changing = render_user_prompt_parts(kind, context)
+    return f"{stable}\n\n{changing}" if changing else stable
+
+
+def render_user_prompt_parts(kind: TaskKind, context: EvidenceContext) -> tuple[str, str]:
+    """The user turn in two parts: what stays the same between the attempts of a run (ticket,
+    evidence, facts, code) and what each attempt changes (choices, feedback), so the first part
+    can be cached."""
+    parts = ["Ticket:", _block("ticket", f"{context.ticket_title}\n\n{context.ticket_text}")]
+    code_task = kind in _CODE_TASKS
+    if context.evidence or not code_task:
+        parts.append("Evidence:")
     for item in context.evidence:
         notes = "".join(f"\n[note] {note}" for note in item.counterevidence)
         match = "strong match" if item.relevance == "strong" else "loosely related"
@@ -460,10 +596,14 @@ def render_user_prompt(kind: TaskKind, context: EvidenceContext) -> str:
                 f"{item.kind} ({match}): {item.title}\n{item.text}{notes}",
             )
         )
-    if not context.evidence:
+    if not context.evidence and not code_task:
         parts.append("(no evidence was found)")
     if context.facts:
-        parts.append("Facts computed from the history (already verified, do not change them):")
+        parts.append(
+            "Facts about this repository and this run (computed by VisionIQ, do not change them):"
+            if code_task
+            else "Facts computed from the history (already verified, do not change them):"
+        )
         parts.extend(f"- {fact}" for fact in context.facts)
     if context.code:
         parts.append("Files at the pinned baseline commit:")
@@ -474,14 +614,25 @@ def render_user_prompt(kind: TaskKind, context: EvidenceContext) -> str:
             )
             for file in context.code
         )
-    if context.choices:
+    stable = "\n\n".join(parts)
+    parts = []
+    if context.choices and kind is TaskKind.REPRODUCTION_TEST:
+        # Not a selection: the paths of files that are NOT shown, so a request can name a real one.
+        parts.append(
+            "Other source files in the repository, not shown (paths only). If you need one to "
+            "write the test, name it in needed_files, copying the path exactly:"
+        )
+        parts.append(_block("other_files", "\n".join(context.choices)))
+    elif context.choices:
         parts.append("Choices (pick only from these, copying the path exactly):")
         parts.append(_block("choices", "\n".join(context.choices)))
     if context.feedback:
         parts.append(
             "Earlier attempts of this run and why they were rejected:"
             if kind is TaskKind.STARTER_SCAFFOLD
-            else "Earlier attempts of this run and what the test runner reported:"
+            # Not only the runner speaks here: an answer that was not used (a refused path, a
+            # request for more source) is reported in the same list.
+            else "Earlier in this run: what the test runner reported, or why an answer was unused:"
         )
         parts.append(_block("attempts", "\n".join(f"- {line}" for line in context.feedback)))
     if kind is TaskKind.EVIDENCE_CRITIQUE:
@@ -490,4 +641,4 @@ def render_user_prompt(kind: TaskKind, context: EvidenceContext) -> str:
             f"{index}: {neutralize(json.dumps(item, sort_keys=True))}"
             for index, item in enumerate(context.draft)
         )
-    return "\n\n".join(parts)
+    return stable, "\n\n".join(parts)

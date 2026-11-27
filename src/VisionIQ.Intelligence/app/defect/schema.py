@@ -81,12 +81,13 @@ class FixRequest(_Model):
 
 
 class RunnerInfo(_Model):
-    kind: Literal["local", "docker"]
+    kind: Literal["local", "docker", "cloud_run_job"]
     # A container image by digest (never a tag); None for the local runner.
     image: str | None = None
     os: str
     architecture: str
-    network: Literal["none", "unrestricted"]
+    # google_apis_only: the cloud_run_job test room reaches its own storage folder and nothing else.
+    network: Literal["none", "google_apis_only", "unrestricted"]
     filesystem: Literal["ephemeral_workspace"] = "ephemeral_workspace"
 
 
@@ -162,6 +163,9 @@ class GeneratedTest(_Model):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     content: str
     rationale: str = ""
+    # Whether the test file is new, or an existing test file the test was added to. The API
+    # needs it to push the file: Azure DevOps refuses "add" for a path that already exists.
+    change: Literal["added", "modified"] = "added"
 
 
 class Reproduction(_Model):

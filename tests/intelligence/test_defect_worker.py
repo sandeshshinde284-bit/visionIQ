@@ -213,6 +213,42 @@ def test_a_failing_run_is_retried_then_answered_blocked_instead_of_hanging(tmp_p
     assert row[10:15] == ("BLOCKED", "BLOCKED", ["analysis_failed"], "INCONCLUSIVE", "NOT_GREEN")
 
 
+class CrashingRunner(FakeRunner):
+    def run(self, argv, tree, timeout_seconds, log):
+        raise OSError("disk full at /srv/secret-path")
+
+
+def test_a_run_that_crashes_after_a_model_call_keeps_its_spend_and_names_the_cause(
+    tmp_path: Path,
+) -> None:
+    # Seen in review: a failed run stored no cause, no time and no tokens.
+    demo = make_demo(tmp_path)
+    first, last = FakeConnection(), FakeConnection()
+
+    def crashing(connection) -> FixWorker:
+        return FixWorker(
+            lambda: connection,
+            lambda scope: FakeFixSources(),
+            gateway(TEST_ANSWER),
+            demo.policy,
+            settings(tmp_path),
+            context(defect=True),
+            lambda _policy: CrashingRunner(honest),
+        )
+
+    crashing(first)._process(claimed(demo, attempt=1))
+    crashing(last)._process(claimed(demo, worker.MAX_ATTEMPTS))
+
+    deferred = [sql for sql, _ in first.statements]
+    assert deferred[0].startswith("UPDATE knowledge.analysis_requests SET available_at")
+    assert sum("INTO knowledge.llm_calls" in sql for sql in deferred) == 1  # the test's call
+    assert any("INTO knowledge.llm_calls" in sql for sql, _ in last.statements)
+    row = next(p for sql, p in last.statements if "INTO knowledge.fix_runs" in sql)
+    limitations = row[16].obj["limitations"]  # the stored result document
+    assert any("OSError" in line for line in limitations)
+    assert "secret-path" not in json.dumps(row[16].obj)
+
+
 def test_retry_delays_double_up_to_ten_minutes() -> None:
     assert [retry_delay_seconds(n) for n in (1, 2, 3, 4, 9)] == [60, 120, 240, 480, 600]
 
@@ -292,12 +328,53 @@ def test_code_and_runner_feedback_reach_the_model_as_untrusted_data() -> None:
     assert "Never edit, delete or weaken the failing test" in TEMPLATES[TaskKind.CODE_FIX].system
 
 
+@pytest.mark.parametrize(
+    "kind",
+    [
+        TaskKind.REPRODUCTION_TEST,
+        TaskKind.CODE_FIX,
+        TaskKind.FILE_SELECTION,
+        TaskKind.TEST_SELECTION,
+    ],
+)
+def test_a_code_task_is_not_told_that_no_evidence_was_found(kind: TaskKind) -> None:
+    # Seen in review: every test and fix prompt said "(no evidence was found)", beside a rule
+    # that says to decline when information is missing. Code tasks never carry evidence.
+    context = EvidenceContext(
+        snapshot_id=None,
+        ticket_title="Bug 4711",
+        ticket_text="charged twice",
+        evidence=(),
+        facts=("Add the new test file under: tests/**.",),
+        feedback=("Attempt 1 was not run: The test path is not a plain path.",),
+    )
+
+    prompt = render_user_prompt(kind, context)
+
+    assert "Evidence:" not in prompt and "no evidence was found" not in prompt
+    # The facts are about the repository, and feedback is not only what a test runner said.
+    assert "Facts about this repository and this run" in prompt
+    assert "computed from the history" not in prompt
+    assert "or why an answer was unused" in prompt
+
+
+def test_the_code_prompts_say_how_a_path_is_written() -> None:
+    # Seen live: two test proposals were refused with "not a plain path". Files are labelled
+    # "file:<path>" and nothing said the label is not part of the path.
+    for task in (TaskKind.REPRODUCTION_TEST, TaskKind.CODE_FIX):
+        system = " ".join(TEMPLATES[task].system.split())
+        assert '"file:"' in system and "label" in system
+    assert "forward slashes" in TEMPLATES[TaskKind.REPRODUCTION_TEST].system
+
+
 def test_a_brief_prompt_is_unchanged_by_the_code_fields() -> None:
     brief_context = EvidenceContext(snapshot_id="s", ticket_title="t", ticket_text="x", evidence=())
 
     prompt = render_user_prompt(TaskKind.BRIEF_DRAFT, brief_context)
 
     assert "pinned baseline" not in prompt and "Earlier attempts" not in prompt
+    # A brief still says so when nothing was retrieved: there it is true, and it matters.
+    assert "Evidence:" in prompt and "(no evidence was found)" in prompt
 
 
 def offline_task(kind: TaskKind) -> TaskSpec:

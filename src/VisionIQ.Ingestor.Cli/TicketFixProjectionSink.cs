@@ -134,9 +134,20 @@ public sealed class TicketFixProjectionSink(
         PullRequestRecord pr, CancellationToken cancellationToken)
     {
         // Review R4-07: a PR never matches itself (the original/revert pair needs two different IDs).
-        foreach (var (original, revert) in RegisterForTitleReverts(pr))
+        var titleReverts = RegisterForTitleReverts(pr);
+        for (var i = 0; i < titleReverts.Count; i++)
         {
-            await RecordTitleRevertAsync(original, revert, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await RecordTitleRevertAsync(titleReverts[i].Original, titleReverts[i].Revert, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // The pair and every pair after it were marked as recorded but were not written: forget them, so a
+                // repeated write (DeadlockRetryingSink, or a later record of either PR) records them after all.
+                ForgetTitleReverts(titleReverts.Skip(i));
+                throw;
+            }
         }
 
         // Review R4-03: a pull request that never merged changed nothing on the target branch, so its
@@ -239,6 +250,18 @@ public sealed class TicketFixProjectionSink(
             if (recordedReverts.Add((original.Project, original.RepositoryId, original.Id, revert.Id)))
             {
                 pairs.Add((original, revert));
+            }
+        }
+    }
+
+    /// <summary>Un-marks original/revert pairs whose write failed, so they can be recorded again.</summary>
+    private void ForgetTitleReverts(IEnumerable<(PullRequestRecord Original, PullRequestRecord Revert)> pairs)
+    {
+        lock (titleGate)
+        {
+            foreach (var (original, revert) in pairs)
+            {
+                recordedReverts.Remove((original.Project, original.RepositoryId, original.Id, revert.Id));
             }
         }
     }

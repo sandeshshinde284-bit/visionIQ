@@ -111,3 +111,20 @@ def test_find_env_file_finds_the_nearest_env(tmp_path) -> None:
 def test_logging_configuration_accepts_known_and_unknown_levels() -> None:
     configure_logging("INFO")
     configure_logging("not-a-level")  # falls back to INFO instead of failing at startup
+
+
+def test_json_logs_carry_the_severity_cloud_logging_reads(capsys: pytest.CaptureFixture) -> None:
+    # Seen live: 0 of 331 entries were WARNING or above in Cloud Logging, which reads "severity".
+    import json
+
+    import structlog
+
+    configure_logging("INFO")
+    structlog.get_logger().warning("fix_budget_exhausted", iterations=3)
+    structlog.get_logger().info("fix_started")
+
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert [(line["event"], line["severity"]) for line in lines] == [
+        ("fix_budget_exhausted", "WARNING"),
+        ("fix_started", "INFO"),
+    ]

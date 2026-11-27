@@ -25,7 +25,7 @@ import structlog
 from psycopg.types.json import Jsonb
 
 from app.defect import gates as gate_rules
-from app.defect.pipeline import FixOutcome, FixSettings, run_fix
+from app.defect.pipeline import FixOutcome, FixRunFailed, FixSettings, run_fix
 from app.defect.policy import DefectPolicy, RunnerPolicy
 from app.defect.runner import Runner
 from app.defect.schema import (
@@ -197,33 +197,7 @@ def store(
                     execution.started_at,
                 ),
             )
-        for call in outcome.ledger.calls:
-            model = call.result
-            connection.execute(
-                "INSERT INTO knowledge.llm_calls (invocation_id, run_id, task, role, provider, "
-                "model_id, model_version, prompt_template_version, routing_revision, "
-                "data_classification, evidence_snapshot_id, status, error_code, input_tokens, "
-                "output_tokens, elapsed_ms) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (
-                    model.invocation_id,
-                    result.run_id,
-                    call.task.value,
-                    call.role,
-                    model.provider,
-                    model.model_id,
-                    model.model_version,
-                    model.prompt_template_version,
-                    ROUTING_REVISION,
-                    call.classification.value,
-                    model.evidence_snapshot_id,
-                    model.status,
-                    model.error_code,
-                    model.input_tokens,
-                    model.output_tokens,
-                    model.elapsed_ms,
-                ),
-            )
+        insert_calls(connection, result.run_id, outcome.ledger)
         completed = AnalysisCompletedV1(
             result_id=result.fix_id,
             result_state=result.state,
@@ -240,11 +214,52 @@ def store(
     return True
 
 
+def insert_calls(connection: psycopg.Connection, run_id: uuid.UUID, ledger: RunLedger) -> None:
+    """The model calls of a run (or of an attempt that failed), so what it spent is counted."""
+    for call in ledger.calls:
+        model = call.result
+        connection.execute(
+            "INSERT INTO knowledge.llm_calls (invocation_id, run_id, task, role, provider, "
+            "model_id, model_version, prompt_template_version, routing_revision, "
+            "data_classification, evidence_snapshot_id, status, error_code, input_tokens, "
+            "output_tokens, elapsed_ms) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                model.invocation_id,
+                run_id,
+                call.task.value,
+                call.role,
+                model.provider,
+                model.model_id,
+                model.model_version,
+                model.prompt_template_version,
+                ROUTING_REVISION,
+                call.classification.value,
+                model.evidence_snapshot_id,
+                model.status,
+                model.error_code,
+                model.input_tokens,
+                model.output_tokens,
+                model.elapsed_ms,
+            ),
+        )
+
+
+def _spent(ledger: RunLedger | None) -> dict[str, int]:
+    calls = ledger.calls if ledger is not None else []
+    return {
+        "model_calls": len(calls),
+        "input_tokens": sum(call.result.input_tokens for call in calls),
+        "output_tokens": sum(call.result.output_tokens for call in calls),
+    }
+
+
 def failed_fix(
     claimed: ClaimedFix,
     settings: FixSettings,
     reason: str = ANALYSIS_FAILED,
     limitation: str = "The fix run failed repeatedly and was stopped. Nothing was proposed.",
+    ledger: RunLedger | None = None,
 ) -> FixOutcome:
     """The honest answer for a run that could not be completed: BLOCKED, with the reason."""
     request = claimed.request
@@ -273,7 +288,9 @@ def failed_fix(
         generation=Generation(routing_revision=ROUTING_REVISION),
         timings=Timings(),
     )
-    return FixOutcome(result, RunLedger(request.run_id, settings.classification, Budget(0, 0, 0)))
+    if ledger is None:
+        ledger = RunLedger(request.run_id, settings.classification, Budget(0, 0, 0))
+    return FixOutcome(result, ledger)
 
 
 def retry_delay_seconds(attempt: int) -> int:
@@ -294,7 +311,10 @@ class FixWorker:
         runner_for: Callable[[RunnerPolicy], Runner] | None = None,
         fixes_enabled: bool = True,
         starters_enabled: bool = False,
+        after_answer: Callable[[str, str], object] | None = None,
     ) -> None:
+        # RPT-02: called with (project, ticket) once a run is answered. It must not raise.
+        self._after_answer = after_answer
         # One worker takes every deep request; which kinds it works on is configuration
         # (DEFECT_PIPELINE_ENABLED, STARTER_PIPELINE_ENABLED). The other kind is answered
         # BLOCKED, as it would be when it arrives.
@@ -351,6 +371,10 @@ class FixWorker:
                 outcome = self._run(claimed)
             except Exception as error:
                 # Type only: database, git and provider messages can carry connection details.
+                failed = error if isinstance(error, FixRunFailed) else None
+                cause = type(failed.__cause__ if failed and failed.__cause__ else error).__name__
+                spent = failed.ledger if failed else None
+                elapsed = {"elapsed_ms": failed.elapsed_ms} if failed else {}
                 if claimed.attempt < MAX_ATTEMPTS:
                     delay = retry_delay_seconds(claimed.attempt)
                     with self._connect() as connection, connection.transaction():
@@ -359,15 +383,33 @@ class FixWorker:
                             "make_interval(secs => %s) WHERE run_id = %s AND status = 'pending'",
                             (delay, claimed.request.run_id),
                         )
+                        if spent is not None:
+                            insert_calls(connection, claimed.request.run_id, spent)
                     log.warning(
                         "fix_deferred",
-                        error_type=type(error).__name__,
+                        error_type=cause,
                         attempt=claimed.attempt,
                         retry_in_seconds=delay,
+                        **elapsed,
+                        **_spent(spent),
                     )
                     return
-                log.error("fix_gave_up", error_type=type(error).__name__, attempt=claimed.attempt)
-                outcome = failed_fix(claimed, self._settings)
+                log.error(
+                    "fix_gave_up",
+                    error_type=cause,
+                    attempt=claimed.attempt,
+                    **elapsed,
+                    **_spent(spent),
+                )
+                outcome = failed_fix(
+                    claimed,
+                    self._settings,
+                    limitation=(
+                        f"The fix run failed {claimed.attempt} time(s), the last time with "
+                        f"{cause}, and was stopped. Nothing was proposed."
+                    ),
+                    ledger=spent,
+                )
             try:
                 with self._connect() as connection:
                     stored = store(connection, claimed, outcome, self._context)
@@ -392,6 +434,12 @@ class FixWorker:
                 executions=len(outcome.result.executions),
                 model_calls=len(outcome.ledger.calls),
             )
+            if stored and self._after_answer is not None:
+                ticket = claimed.request.ticket
+                try:
+                    self._after_answer(ticket.project, ticket.id)
+                except Exception as error:  # a report never fails or delays the run it follows
+                    log.warning("report_hook_failed", error_type=type(error).__name__)
 
     def _run(self, claimed: ClaimedFix) -> FixOutcome:
         sources = self._sources_for(claimed.request.security_scope_id)

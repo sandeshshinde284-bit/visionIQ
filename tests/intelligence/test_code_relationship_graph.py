@@ -294,6 +294,13 @@ def test_fix_change_edges_reach_the_same_file_node_a_scan_would_use() -> None:
                 commit_item_key,
             ),
         )
+        cursor.execute(
+            """
+            INSERT INTO evidence.graph_nodes (node_key, anchor_item_key, node_kind, native_id)
+            VALUES (%s, %s, 'file', 'app.py') ON CONFLICT DO NOTHING
+            """,
+            (expected_file_node, evidence.item_key),
+        )
         db.commit()
 
     written = project_fix_change_edges(
@@ -318,3 +325,104 @@ def test_fix_change_edges_reach_the_same_file_node_a_scan_would_use() -> None:
         )
         rows = cursor.fetchall()
         assert rows == [(expected_file_node, "commit_changed_file")]
+
+
+@pytest.mark.skipif(
+    os.environ.get("VISIONIQ_SCAN_DB_INTEGRATION") != "1",
+    reason="Requires disposable CI PostgreSQL and migration head 0020",
+)
+def test_fix_change_edges_match_an_ado_repository_id_and_slash_paths() -> None:
+    """Scan by name; ADO fixes by ID, with '/'-prefixed paths and the name in another case."""
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from app.code_intelligence.graph import project_fix_change_edges
+
+    conninfo = make_conninfo(
+        "",
+        host=os.environ.get("DB_HOST", "127.0.0.1"),
+        port=int(os.environ.get("DB_PORT", "5432")),
+        dbname=os.environ.get("DB_NAME", "visioniq"),
+        user=os.environ.get("DB_API_USER", "visioniq_api"),
+        password=os.environ["DB_API_PASSWORD"],
+        sslmode="disable",
+    )
+    repository_name = "repo-" + os.urandom(8).hex()
+    repository_guid = "0b6c" + os.urandom(14).hex()
+    identity = ScanEvidenceIdentity(
+        "https://github.com/approved/graph-test", "test-" + os.urandom(8).hex(), repository_name
+    )
+    evidence = build_scan_evidence(
+        _scan(),
+        identity,
+        "https://github.com/approved/graph-test",
+        datetime(2026, 10, 30, tzinfo=UTC),
+    )
+    PostgresScanEvidenceStore(conninfo).save(evidence, "gs://ci-fixture/" + evidence.item_key)
+    expected_file_node = GraphCodeNode(evidence.item_key, "file", "app.py").key()
+
+    ado_instance = "https://dev.azure.com/t" + os.urandom(6).hex()
+    sha = "e" * 40
+    commit_item_key = hashlib.sha256(os.urandom(16)).hexdigest()
+    with psycopg.connect(conninfo) as db, db.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO evidence.source_items (item_key, provider, source_instance, project_id,
+                repository_id, kind, external_id, latest_revision_id, latest_source_updated_at,
+                first_observed_at, last_observed_at)
+            VALUES (%s, 'azure_devops', %s, %s, %s, 'commit', %s, %s, now(), now(), now())
+            """,
+            (commit_item_key, ado_instance, identity.project_id, repository_guid, sha, sha),
+        )
+        cursor.execute(
+            """
+            INSERT INTO evidence.source_revisions (item_key, provider_revision_id,
+                source_updated_at, observed_at, content_sha256, source_url,
+                retrieved_under_principal, redacted_payload, redaction_version,
+                normalizer_version, raw_snapshot_uri, archive_status, acl_verified, acl_principals)
+            VALUES (%s, %s, now(), now(), %s, %s, 't', '{}'::jsonb, 'v', 'v', %s,
+                    'ARCHIVED', true, '[]'::jsonb)
+            """,
+            (
+                commit_item_key,
+                sha,
+                "d" * 64,
+                f"{ado_instance}/{identity.project_id}/_git/{repository_name.upper()}/commit/{sha}",
+                "mem://" + commit_item_key,
+            ),
+        )
+        cursor.execute(
+            """
+            INSERT INTO evidence.fix_change_sets (source_instance, project_id, repository_id,
+                fix_kind, fix_id, paths, truncated, provenance_item_key, observed_at)
+            VALUES (%s, %s, %s, 'commit', %s, %s, false, %s, now())
+            """,
+            (
+                ado_instance,
+                identity.project_id,
+                repository_guid,
+                sha,
+                ["/app.py", "/build/not-scanned.dll"],
+                commit_item_key,
+            ),
+        )
+        cursor.execute(
+            """
+            INSERT INTO evidence.graph_nodes (node_key, anchor_item_key, node_kind, native_id)
+            VALUES (%s, %s, 'file', 'app.py') ON CONFLICT DO NOTHING
+            """,
+            (expected_file_node, evidence.item_key),
+        )
+        db.commit()
+
+    written = project_fix_change_edges(
+        conninfo, evidence.item_key, identity.project_id, repository_name, ado_instance
+    )
+
+    assert written == 1
+    with psycopg.connect(conninfo) as db, db.cursor() as cursor:
+        cursor.execute(
+            "SELECT to_node_key FROM evidence.graph_assertions WHERE provenance_item_key = %s",
+            (commit_item_key,),
+        )
+        assert cursor.fetchall() == [(expected_file_node,)]

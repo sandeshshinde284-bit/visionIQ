@@ -60,4 +60,8 @@ public static partial class IngestionLog
 
     [LoggerMessage(EventId = 323, Level = LogLevel.Information, Message = "Recycle Bin for {Project}: {Count} deleted work item(s) recorded")]
     public static partial void DeletionsFound(ILogger logger, string project, int count);
+
+    // PostgreSQL aborted a write as a deadlock (40P01) or serialization failure (40001); the write is repeated.
+    [LoggerMessage(EventId = 324, Level = LogLevel.Warning, Message = "Stream {Stream}: PostgreSQL aborted a write ({SqlState}) at {Origin}; retry {Attempt} in {DelayMs:0} ms")]
+    public static partial void WriteRetried(ILogger logger, string stream, string sqlState, string origin, int attempt, double delayMs);
 }

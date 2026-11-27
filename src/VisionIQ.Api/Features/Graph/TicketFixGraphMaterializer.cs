@@ -11,14 +11,21 @@ namespace VisionIQ.Api.Features.Graph;
 /// </summary>
 public sealed class TicketFixGraphMaterializer : IAsyncDisposable
 {
+    /// <summary>Rows per bulk lookup when <c>GRAPH_BATCH_SIZE</c> is not set.</summary>
+    public const int DefaultBatchSize = 5000;
+
     private readonly NpgsqlDataSource source;
     private readonly IRelationshipGraphStore graph;
+    private readonly int batchSize;
 
     /// <summary>Accept read-only source lookups and a separately validated graph writer.</summary>
-    public TicketFixGraphMaterializer(DatabaseOptions options, IRelationshipGraphStore graph)
+    public TicketFixGraphMaterializer(
+        DatabaseOptions options, IRelationshipGraphStore graph, int batchSize = DefaultBatchSize)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
         this.graph = graph ?? throw new ArgumentNullException(nameof(graph));
+        this.batchSize = batchSize;
         var builder = new NpgsqlConnectionStringBuilder
         {
             Host = options.Host,
@@ -37,39 +44,68 @@ public sealed class TicketFixGraphMaterializer : IAsyncDisposable
     /// Disputed or reverted associations remain stored, but graph traversal
     /// checks their live LRN-04 verdict before returning the relationship.
     /// </summary>
+    /// <remarks>
+    /// Every run re-projects all links. Lookups are read in bulk, and an assertion already stored
+    /// with the same content is not written again: only new assertions go through
+    /// <see cref="IRelationshipGraphStore.SaveAsync"/>.
+    /// </remarks>
     public async Task<int> ReconcileAsync(
         string sourceInstance, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceInstance);
-        var completed = 0;
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand("""
-            SELECT association_key, project_id, ticket_id, repository_id,
-                   pull_request_id, commit_sha, source_evidence_refs::text
-            FROM evidence.ticket_fix_links
-            WHERE source_instance = @source AND source_classification = 'explicit'
-            ORDER BY association_key
-            """, connection);
-        command.Parameters.AddWithValue("source", sourceInstance);
-        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         failedAssociations.Clear();
-        while (await rows.ReadAsync(cancellationToken))
+        var links = await LoadLinksAsync(sourceInstance, cancellationToken);
+        var items = await LoadCanonicalItemsAsync(sourceInstance, cancellationToken);
+        var revisionTimes = await LoadRevisionTimesAsync(
+            links.SelectMany(link => link.Refs).Distinct(StringComparer.Ordinal).ToList(),
+            cancellationToken);
+
+        var planned = new List<(string Association, List<GraphAssertion> Assertions)>();
+        foreach (var link in links)
         {
-            var associationKey = rows.GetString(0);
             try
             {
-                completed += await ReconcileRowAsync(
-                    sourceInstance, associationKey, rows.GetString(1), rows.GetString(2),
-                    rows.IsDBNull(3) ? null : rows.GetString(3),
-                    rows.IsDBNull(4) ? null : rows.GetString(4),
-                    rows.IsDBNull(5) ? null : rows.GetString(5),
-                    JsonSerializer.Deserialize<string[]>(rows.GetString(6)) ?? [],
-                    cancellationToken);
+                planned.Add((link.AssociationKey, BuildAssertions(link, items, revisionTimes)));
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                failedAssociations.Add($"{link.AssociationKey}: {SafeFailureCategory(error)}");
+            }
+        }
+
+        var stored = await LoadStoredHashesAsync(
+            planned.SelectMany(plan => plan.Assertions)
+                .Select(assertion => assertion.AssertionKey())
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            cancellationToken);
+
+        var completed = 0;
+        foreach (var (association, assertions) in planned)
+        {
+            try
+            {
+                foreach (var assertion in assertions)
+                {
+                    if (stored.TryGetValue(assertion.AssertionKey(), out var hash))
+                    {
+                        if (!string.Equals(hash, assertion.ContentHash(), StringComparison.Ordinal))
+                        {
+                            throw new InvalidOperationException("Immutable graph assertion revision conflict.");
+                        }
+                    }
+                    else
+                    {
+                        await graph.SaveAsync(assertion, cancellationToken);
+                    }
+
+                    completed++;
+                }
             }
             catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 // M-1: one bad association (e.g. an immutable-content conflict) must not stop the rest.
-                failedAssociations.Add($"{associationKey}: {SafeFailureCategory(error)}");
+                failedAssociations.Add($"{association}: {SafeFailureCategory(error)}");
             }
         }
 
@@ -97,133 +133,190 @@ public sealed class TicketFixGraphMaterializer : IAsyncDisposable
     /// <summary>Associations that failed in the last <see cref="ReconcileAsync"/> run, with the error type only.</summary>
     public IReadOnlyList<string> FailedAssociations => failedAssociations;
 
-    private async Task<int> ReconcileRowAsync(
-        string sourceInstance, string associationKey, string project, string ticketId,
-        string? repo, string? prId, string? sha, string[] refs, CancellationToken cancellationToken)
+    private sealed record LinkRow(
+        string AssociationKey, string Project, string TicketId, string? Repository,
+        string? PullRequestId, string? CommitSha, string[] Refs);
+
+    private async Task<List<LinkRow>> LoadLinksAsync(string sourceInstance, CancellationToken cancellationToken)
     {
-        var completed = 0;
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("""
+            SELECT association_key, project_id, ticket_id, repository_id,
+                   pull_request_id, commit_sha, source_evidence_refs::text
+            FROM evidence.ticket_fix_links
+            WHERE source_instance = @source AND source_classification = 'explicit'
+            ORDER BY association_key
+            """, connection);
+        command.Parameters.AddWithValue("source", sourceInstance);
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        var links = new List<LinkRow>();
+        while (await rows.ReadAsync(cancellationToken))
         {
-            // Resolve by exact source identity. A ticket-only artifact reference
-            // may lack repository scope: never guess its PR/commit repository.
-            if (repo is null)
+            links.Add(new LinkRow(
+                rows.GetString(0), rows.GetString(1), rows.GetString(2),
+                rows.IsDBNull(3) ? null : rows.GetString(3),
+                rows.IsDBNull(4) ? null : rows.GetString(4),
+                rows.IsDBNull(5) ? null : rows.GetString(5),
+                JsonSerializer.Deserialize<string[]>(rows.GetString(6)) ?? []));
+        }
+
+        return links;
+    }
+
+    /// <summary>The assertions one link projects, resolved from the in-memory lookups.</summary>
+    private static List<GraphAssertion> BuildAssertions(
+        LinkRow link,
+        Dictionary<(string Project, string? Repository, string Kind, string Id), string> items,
+        Dictionary<(string ItemKey, string Revision), DateTimeOffset> revisionTimes)
+    {
+        var assertions = new List<GraphAssertion>();
+        // Resolve by exact source identity. A ticket-only artifact reference
+        // may lack repository scope: never guess its PR/commit repository.
+        if (link.Repository is null)
+        {
+            return assertions;
+        }
+
+        string? Find(string? repository, string kind, string id) =>
+            items.TryGetValue((link.Project, repository, kind, id), out var key) ? key : null;
+
+        var ticket = Find(null, "work_item_current", link.TicketId) ?? Find(null, "work_item", link.TicketId);
+        var pr = link.PullRequestId is null ? null : Find(link.Repository, "pull_request", link.PullRequestId);
+        var commit = link.CommitSha is null ? null : Find(link.Repository, "commit", link.CommitSha);
+        if (ticket is null)
+        {
+            return assertions;
+        }
+
+        foreach (var evidenceRef in link.Refs.Distinct(StringComparer.Ordinal))
+        {
+            if (!TryParseReference(evidenceRef, out var itemKey, out var revision) ||
+                !revisionTimes.TryGetValue((itemKey, revision), out var assertedAt))
             {
-                return 0;
+                continue;
             }
 
-            var ticket = await FindCanonicalAsync(sourceInstance, project, null,
-                "work_item_current", ticketId, cancellationToken)
-                ?? await FindCanonicalAsync(sourceInstance, project, null,
-                    "work_item", ticketId, cancellationToken);
-            var pr = prId is null ? null
-                : await FindCanonicalAsync(sourceInstance, project, repo,
-                    "pull_request", prId, cancellationToken);
-            var commit = sha is null ? null
-                : await FindCanonicalAsync(sourceInstance, project, repo,
-                    "commit", sha, cancellationToken);
-            if (ticket is null)
+            var ticketNode = new GraphNode(ticket, GraphNodeKind.WorkItem, link.TicketId);
+            var prNode = pr is null ? null : new GraphNode(pr, GraphNodeKind.PullRequest, link.PullRequestId!);
+            var commitNode = commit is null ? null : new GraphNode(commit, GraphNodeKind.Commit, link.CommitSha!);
+
+            if (prNode is not null)
             {
-                return 0;
+                assertions.Add(new GraphAssertion(
+                    ticketNode, prNode, GraphRelationKind.TicketPr,
+                    itemKey, revision, GraphClassification.Explicit,
+                    GraphAssertionState.Active, assertedAt, link.AssociationKey));
             }
 
-            foreach (var evidenceRef in refs.Distinct(StringComparer.Ordinal))
+            if (prNode is not null && commitNode is not null)
             {
-                if (!TryParseReference(evidenceRef, out var itemKey, out var revision))
-                {
-                    continue;
-                }
+                assertions.Add(new GraphAssertion(
+                    prNode, commitNode, GraphRelationKind.PrCommit,
+                    itemKey, revision, GraphClassification.Explicit,
+                    GraphAssertionState.Active, assertedAt, link.AssociationKey));
+            }
+            else if (prNode is null && commitNode is not null)
+            {
+                assertions.Add(new GraphAssertion(
+                    ticketNode, commitNode, GraphRelationKind.TicketCommit,
+                    itemKey, revision, GraphClassification.Explicit,
+                    GraphAssertionState.Active, assertedAt, link.AssociationKey));
+            }
+        }
 
-                var assertedAt = await FindRevisionTimeAsync(itemKey, revision, cancellationToken);
-                if (assertedAt is null)
-                {
-                    continue;
-                }
+        return assertions;
+    }
 
-                var ticketNode = new GraphNode(ticket, GraphNodeKind.WorkItem, ticketId);
-                var prNode = pr is null ? null : new GraphNode(pr, GraphNodeKind.PullRequest, prId!);
-                var commitNode = commit is null ? null
-                    : new GraphNode(commit, GraphNodeKind.Commit, sha!);
+    /// <summary>Exact, canonical provider-native identities of this organization, read once.</summary>
+    private async Task<Dictionary<(string Project, string? Repository, string Kind, string Id), string>>
+        LoadCanonicalItemsAsync(string instance, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("""
+            SELECT project_id, repository_id, kind, external_id, item_key
+            FROM evidence.source_items
+            WHERE provider = 'azure_devops' AND source_instance = @source
+              AND kind IN ('work_item_current', 'work_item', 'pull_request', 'commit')
+              AND latest_revision_id IS NOT NULL
+            """, connection);
+        command.Parameters.AddWithValue("source", instance);
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        var items = new Dictionary<(string Project, string? Repository, string Kind, string Id), string>();
+        while (await rows.ReadAsync(cancellationToken))
+        {
+            items.TryAdd(
+                (rows.GetString(0), rows.IsDBNull(1) ? null : rows.GetString(1), rows.GetString(2), rows.GetString(3)),
+                rows.GetString(4));
+        }
 
-                if (prNode is not null)
-                {
-                    completed += await PersistAsync(new GraphAssertion(
-                        ticketNode, prNode, GraphRelationKind.TicketPr,
-                        itemKey, revision, GraphClassification.Explicit,
-                        GraphAssertionState.Active, assertedAt.Value, associationKey),
-                        cancellationToken);
-                }
+        return items;
+    }
 
-                if (prNode is not null && commitNode is not null)
+    /// <summary>Trusted source revision timestamps (not the ingestion clock) for the given references.</summary>
+    private async Task<Dictionary<(string ItemKey, string Revision), DateTimeOffset>> LoadRevisionTimesAsync(
+        List<string> references, CancellationToken cancellationToken)
+    {
+        var wanted = new List<(string ItemKey, string Revision)>();
+        foreach (var reference in references)
+        {
+            if (TryParseReference(reference, out var itemKey, out var revision))
+            {
+                wanted.Add((itemKey, revision));
+            }
+        }
+
+        var times = new Dictionary<(string ItemKey, string Revision), DateTimeOffset>();
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        foreach (var batch in wanted.Chunk(batchSize))
+        {
+            await using var command = new NpgsqlCommand("""
+                SELECT r.item_key, r.provider_revision_id, r.source_updated_at
+                FROM evidence.source_revisions AS r
+                JOIN unnest(@keys, @revisions) AS wanted(item_key, revision)
+                  ON r.item_key = wanted.item_key AND r.provider_revision_id = wanted.revision
+                """, connection);
+            command.Parameters.AddWithValue("keys", batch.Select(entry => entry.ItemKey).ToArray());
+            command.Parameters.AddWithValue("revisions", batch.Select(entry => entry.Revision).ToArray());
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+            {
+                DateTimeOffset? time = rows.GetValue(2) switch
                 {
-                    completed += await PersistAsync(new GraphAssertion(
-                        prNode, commitNode, GraphRelationKind.PrCommit,
-                        itemKey, revision, GraphClassification.Explicit,
-                        GraphAssertionState.Active, assertedAt.Value, associationKey),
-                        cancellationToken);
-                }
-                else if (prNode is null && commitNode is not null)
+                    DateTimeOffset value => value,
+                    DateTime timestamp => new DateTimeOffset(DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)),
+                    _ => null,
+                };
+                if (time is { } found)
                 {
-                    completed += await PersistAsync(new GraphAssertion(
-                        ticketNode, commitNode, GraphRelationKind.TicketCommit,
-                        itemKey, revision, GraphClassification.Explicit,
-                        GraphAssertionState.Active, assertedAt.Value, associationKey),
-                        cancellationToken);
+                    times[(rows.GetString(0), rows.GetString(1))] = found;
                 }
             }
         }
 
-        return completed;
+        return times;
     }
 
-    /// <summary>Write a revision-specific assertion; idempotent replays are safe.</summary>
-    private async Task<int> PersistAsync(
-        GraphAssertion assertion, CancellationToken cancellationToken)
+    /// <summary>Content hashes of the assertions already stored, by assertion key.</summary>
+    private async Task<Dictionary<string, string>> LoadStoredHashesAsync(
+        List<string> assertionKeys, CancellationToken cancellationToken)
     {
-        await graph.SaveAsync(assertion, cancellationToken);
-        return 1;
-    }
-
-    /// <summary>Resolve only exact, canonical provider-native node identities.</summary>
-    private async Task<string?> FindCanonicalAsync(
-        string instance, string project, string? repo, string kind, string id,
-        CancellationToken cancellationToken)
-    {
+        var stored = new Dictionary<string, string>(StringComparer.Ordinal);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand("""
-            SELECT item_key FROM evidence.source_items
-            WHERE provider = 'azure_devops' AND source_instance = @source
-              AND project_id = @project AND repository_id IS NOT DISTINCT FROM @repo
-              AND kind = @kind AND external_id = @id
-              AND latest_revision_id IS NOT NULL
-            """, connection);
-        command.Parameters.AddWithValue("source", instance);
-        command.Parameters.AddWithValue("project", project);
-        command.Parameters.Add(new Npgsql.NpgsqlParameter("repo", NpgsqlTypes.NpgsqlDbType.Text)
+        foreach (var batch in assertionKeys.Chunk(batchSize))
         {
-            Value = (object?)repo ?? DBNull.Value,
-        });
-        command.Parameters.AddWithValue("kind", kind);
-        command.Parameters.AddWithValue("id", id);
-        return (string?)await command.ExecuteScalarAsync(cancellationToken);
-    }
+            await using var command = new NpgsqlCommand("""
+                SELECT assertion_key, content_sha256 FROM evidence.graph_assertions
+                WHERE assertion_key = ANY(@keys)
+                """, connection);
+            command.Parameters.AddWithValue("keys", batch);
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+            {
+                stored[rows.GetString(0)] = rows.GetString(1);
+            }
+        }
 
-    /// <summary>Read the trusted source revision timestamp, not the ingestion clock.</summary>
-    private async Task<DateTimeOffset?> FindRevisionTimeAsync(
-        string itemKey, string revision, CancellationToken cancellationToken)
-    {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand("""
-            SELECT source_updated_at FROM evidence.source_revisions
-            WHERE item_key = @key AND provider_revision_id = @revision
-            """, connection);
-        command.Parameters.AddWithValue("key", itemKey);
-        command.Parameters.AddWithValue("revision", revision);
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result switch
-        {
-            DateTimeOffset time => time,
-            DateTime timestamp => new DateTimeOffset(DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)),
-            _ => null,
-        };
+        return stored;
     }
 
     /// <summary>Parse canonical source evidence references without splitting ISO timestamps.</summary>

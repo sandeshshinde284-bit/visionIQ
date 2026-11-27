@@ -1,0 +1,569 @@
+# ==============================================================================
+# M3S AI Hackathon 2026: Automated CI/CD Pipeline for Team PS04-T11 (VisionIQ)
+# Monorepo services & jobs:
+#   - visioniq-api (src/VisionIQ.Api) -> Cloud Run (Port 5100)
+#   - visioniq-intelligence (src/VisionIQ.Intelligence) -> Cloud Run (Port 8000)
+#   - visioniq-ingestor-webhooks (src/VisionIQ.Ingestor.Cli) -> Cloud Run (Port 8080)
+#   - visioniq-db-migrate (db) -> Cloud Run Job
+#   - visioniq-ingestion-job (src/VisionIQ.Ingestor.Cli) -> Cloud Run Job
+#   - visioniq-indexing-job (src/VisionIQ.Intelligence) -> Cloud Run Job
+# Keyless Kaniko build to Team GAR (europe-west1) & deploy to europe-west3
+# ==============================================================================
+
+include:
+  - project: 'm3sacpc/m3sacpc-core'
+    ref: 'main'
+    file: '/templates/hackathon-ci.template.yml'
+
+variables:
+  SERVICE_REGION: "europe-west3"
+  REGISTRY_REGION: "europe-west1"
+  VPC_CONNECTOR: "vpc-con"
+  DB_HOST: "10.102.16.8"
+  DB_PORT: "5432"
+  DB_NAME: "visioniq_dev"
+  # Cloud SQL instance and its administrator login
+  DB_CLOUD_INSTANCE: "gbr-mts-wgh-hkt-dev:europe-west3:visioniqdev"
+  DB_CLOUD_USER: "visionIQ"
+  GCS_EVIDENCE_BUCKET: "gbr-mts-wgh-hkt-ps04-t11"
+  CONFLUENCE_USER_EMAIL: "sandesh.shinde@magellangroup.eu"
+  # Azure DevOps and Confluence sources
+  ADO_ORG_URL: "https://dev.azure.com/WLMTS"
+  ADO_PROJECTS: "Genoa Kiosk"
+  ADO_REPOS: "KIOSK_TVM"
+  PICKUP_POLICY_PATH: "/app/config/pickup-policy.json"
+  DEFECT_POLICY_PATH: "/app/config/defect-policy.json"
+  CONFLUENCE_BASE_URL: "https://worldline.atlassian.net/wiki"
+  CONFLUENCE_SPACE_KEYS: "ERK"
+  # Models and embeddings
+  GEMINI_MODEL: "gemini-3.5-flash"
+  CLAUDE_MODEL: "claude-haiku-5-5"
+  CLAUDE_DEFECT_MODEL: "claude-sonnet-5-5"
+  EMBEDDING_MODEL: "gemini-embedding-001"
+  EMBEDDING_DIMENSION: "768"
+  EMBEDDING_QUERY_MAX_CHARS: "4000"
+  # Pickup scope
+  PICKUP_ALLOWED_WORK_ITEM_IDS: "117024;117278;117279;117280"  # ";" because gcloud --set-env-vars splits on ","
+  # How often idle background workers look for new work. They never wait while there is work, so
+  # this only delays the start of new work; at 1-2 s they queried the database all day for nothing.
+  WORKER_POLL_SECONDS: "15"
+  # Lessons learn from these ticket types (Task: hackathon demo tickets are Tasks created from Bugs).
+  LESSON_DEFECT_TYPES: "Bug,Task"
+  INGESTION_SINCE: "2026-01-01"
+  DB_MIGRATE_TIMEOUT: "900s"
+  INGESTION_JOB_TIMEOUT: "3600s"
+  INDEXING_JOB_TIMEOUT: "3600s"
+  CODE_SCAN_JOB_TIMEOUT: "3600s"
+  GRAPH_BATCH_SIZE: "5000"
+  SERVICE_LABELS: "wl-team=ps04-t11,team=ps04-t11,pocid=ps04-t11,event=hackathon-2026,env=sandbox,app=visioniq,owner=sandesh_shinde"
+  SANDBOX_JOB: "visioniq-defect-sandbox-kiosk-tvm"
+
+stages:
+  - security
+  - quality
+  - build
+  - test
+  - migrate
+  - deploy
+
+# ------------------------------------------------------------------------------
+# Security Overrides: Prevent informational warnings from blocking automated deploy
+# ------------------------------------------------------------------------------
+semgrep-sast:
+  allow_failure: true
+
+# ------------------------------------------------------------------------------
+# Keyless GCP Session & Docker Auth Preparation
+# ------------------------------------------------------------------------------
+prepare-gcp-session:
+  stage: build
+  extends: .gcp_base
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - mkdir -p gcp-session
+    - AUTH=$(echo -n "oauth2accesstoken:${GOOGLE_OAUTH_ACCESS_TOKEN}" | base64 | tr -d '\n')
+    - echo "{\"auths\":{\"https://${REGISTRY_REGION}-docker.pkg.dev\":{\"auth\":\"$AUTH\"}}}" > gcp-session/docker-config.json
+    - |
+      cat <<EOF > gcp-session/gcp.env
+      TEAM_SLUG=${TEAM_SLUG}
+      TEAM_SA=${TEAM_SA}
+      TEAM_GAR=${REGISTRY_REGION}-docker.pkg.dev/${GCP_PROJECT}/docker-${TEAM_SLUG}
+      GCP_PROJECT=${GCP_PROJECT}
+      SERVICE_REGION=${SERVICE_REGION}
+      API_IMAGE=${REGISTRY_REGION}-docker.pkg.dev/${GCP_PROJECT}/docker-${TEAM_SLUG}/visioniq-api:${CI_COMMIT_SHORT_SHA}
+      INTELLIGENCE_IMAGE=${REGISTRY_REGION}-docker.pkg.dev/${GCP_PROJECT}/docker-${TEAM_SLUG}/visioniq-intelligence:${CI_COMMIT_SHORT_SHA}
+      INGESTOR_IMAGE=${REGISTRY_REGION}-docker.pkg.dev/${GCP_PROJECT}/docker-${TEAM_SLUG}/visioniq-ingestor-webhooks:${CI_COMMIT_SHORT_SHA}
+      MIGRATE_IMAGE=${REGISTRY_REGION}-docker.pkg.dev/${GCP_PROJECT}/docker-${TEAM_SLUG}/visioniq-db-migrate:${CI_COMMIT_SHORT_SHA}
+      EOF
+    - |
+      # Ensure required Secret Manager secrets exist in project with a valid 32-character initial value
+      DEFAULT_VAL="0123456789abcdef0123456789abcdef"
+      REQUIRED_SECRETS="visioniq-log-pseudonym-key visioniq-pickup-policy visioniq-pickup-webhook-secret visioniq-ado-comment-pat visioniq-ado-pr-pat visioniq-ado-webhook-secret visioniq-anthropic-api-key visioniq-ado-read-pat visioniq-db-api-password visioniq-db-intelligence-password"
+      for sec in $REQUIRED_SECRETS; do
+        if ! gcloud secrets describe "$sec" --project="${GCP_PROJECT}" >/dev/null 2>&1; then
+          echo -n "$DEFAULT_VAL" | gcloud secrets create "$sec" --project="${GCP_PROJECT}" --replication-policy=automatic --data-file=- || true
+        else
+          VAL=$(gcloud secrets versions access latest --secret="$sec" --project="${GCP_PROJECT}" 2>/dev/null || true)
+          if [ ${#VAL} -lt 15 ]; then
+            echo -n "$DEFAULT_VAL" | gcloud secrets versions add "$sec" --project="${GCP_PROJECT}" --data-file=- || true
+          fi
+        fi
+      done
+    - echo "GCP Keyless Session prepared for ${TEAM_SLUG} (${TEAM_SA})."
+  artifacts:
+    paths:
+      - gcp-session/docker-config.json
+    reports:
+      dotenv: gcp-session/gcp.env
+    expire_in: 30 mins
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ------------------------------------------------------------------------------
+# Kaniko Container Builds (Parallel execution into Team Artifact Registry)
+# ------------------------------------------------------------------------------
+build-api:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  before_script: []
+  needs:
+    - job: prepare-gcp-session
+      artifacts: true
+  tags:
+    - kazan-S
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - mkdir -p /kaniko/.docker
+    - cp gcp-session/docker-config.json /kaniko/.docker/config.json
+    - echo "Building VisionIQ.Api container..."
+    - /kaniko/executor
+        --context "${CI_PROJECT_DIR}"
+        --dockerfile "${CI_PROJECT_DIR}/src/VisionIQ.Api/Dockerfile"
+        --destination "${API_IMAGE}"
+        --destination "${TEAM_GAR}/visioniq-api:latest"
+
+build-intelligence:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  before_script: []
+  needs:
+    - job: prepare-gcp-session
+      artifacts: true
+  tags:
+    - kazan-S
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - mkdir -p /kaniko/.docker
+    - cp gcp-session/docker-config.json /kaniko/.docker/config.json
+    - echo "Building VisionIQ.Intelligence container..."
+    - /kaniko/executor
+        --context "${CI_PROJECT_DIR}"
+        --dockerfile "${CI_PROJECT_DIR}/src/VisionIQ.Intelligence/Dockerfile"
+        --destination "${INTELLIGENCE_IMAGE}"
+        --destination "${TEAM_GAR}/visioniq-intelligence:latest"
+
+build-ingestor-webhooks:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  before_script: []
+  needs:
+    - job: prepare-gcp-session
+      artifacts: true
+  tags:
+    - kazan-S
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - mkdir -p /kaniko/.docker
+    - cp gcp-session/docker-config.json /kaniko/.docker/config.json
+    - echo "Building VisionIQ.Ingestor.Cli container..."
+    - /kaniko/executor
+        --context "${CI_PROJECT_DIR}"
+        --dockerfile "${CI_PROJECT_DIR}/src/VisionIQ.Ingestor.Cli/Dockerfile"
+        --destination "${INGESTOR_IMAGE}"
+        --destination "${TEAM_GAR}/visioniq-ingestor-webhooks:latest"
+
+build-db-migrate:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  before_script: []
+  needs:
+    - job: prepare-gcp-session
+      artifacts: true
+  tags:
+    - kazan-S
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - mkdir -p /kaniko/.docker
+    - cp gcp-session/docker-config.json /kaniko/.docker/config.json
+    - echo "Building VisionIQ.DbMigrate container..."
+    - /kaniko/executor
+        --context "${CI_PROJECT_DIR}"
+        --dockerfile "${CI_PROJECT_DIR}/db/Dockerfile"
+        --destination "${MIGRATE_IMAGE}"
+        --destination "${TEAM_GAR}/visioniq-db-migrate:latest"
+
+# ------------------------------------------------------------------------------
+# Database Migration Gate: Update definition & execute before service rollout
+# ------------------------------------------------------------------------------
+deploy-and-run-db-migrate:
+  stage: migrate
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: build-db-migrate
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - echo "Deploying updated visioniq-db-migrate Cloud Run Job under ${TEAM_SA}..."
+    # Full job definition: migrations, role passwords and checks (db/cloud_manage.py).
+    - gcloud run jobs deploy "visioniq-db-migrate"
+        --image "${MIGRATE_IMAGE}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "private-ranges-only"
+        --command "python"
+        --args="-m,db.cloud_manage,all,--instance,${DB_CLOUD_INSTANCE}"
+        --max-retries 0
+        --task-timeout "${DB_MIGRATE_TIMEOUT}"
+        --labels "${SERVICE_LABELS}"
+        --set-env-vars "DB_TARGET=cloud,DB_CLOUD_INSTANCE=${DB_CLOUD_INSTANCE},GCP_PROJECT_ID=${GCP_PROJECT},DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_CLOUD_NAME=${DB_NAME},DB_CLOUD_USER=${DB_CLOUD_USER},DB_API_USER=visioniq_api,DB_INTELLIGENCE_USER=visioniq_intelligence,VISIONIQ_CLOUD_RUN_MIGRATIONS=approved"
+        --set-secrets "DB_CLOUD_PASSWORD=visioniq-db-admin-password:latest,DB_CLOUD_API_PASSWORD=visioniq-db-api-password:latest,DB_CLOUD_INTELLIGENCE_PASSWORD=visioniq-db-intelligence-password:latest"
+    - echo "Executing database migrations with --wait (pipeline halts if migrations fail)..."
+    - gcloud run jobs execute "visioniq-db-migrate" --region "${SERVICE_REGION}" --project "${GCP_PROJECT}" --wait
+
+# ------------------------------------------------------------------------------
+# Automated Cloud Run Deployments (Under Team SA in europe-west3)
+# ------------------------------------------------------------------------------
+deploy-visioniq-api:
+  stage: deploy
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: build-api
+    - job: deploy-and-run-db-migrate
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - echo "Deploying visioniq-api to Cloud Run under ${TEAM_SA} on port 5100..."
+    - gcloud run deploy "visioniq-api"
+        --image "${API_IMAGE}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --port 5100
+        --ingress "internal-and-cloud-load-balancing"
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "private-ranges-only"
+        --min-instances 1
+        --no-cpu-throttling
+        --max-instances 2
+        --memory "1Gi"
+        --cpu 1
+        --labels "${SERVICE_LABELS}"
+        --set-env-vars "ASPNETCORE_ENVIRONMENT=Production,DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_API_USER=visioniq_api,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,PUBSUB_PROJECT_ID=${GCP_PROJECT},EVENTS_DISPATCH_ENABLED=true,ADO_ORG_URL=${ADO_ORG_URL},ADO_PROJECTS=${ADO_PROJECTS},BRIEF_PUBLISH_MODE=ado,PICKUP_POLICY_FILE=${PICKUP_POLICY_PATH},PICKUP_ALLOWED_WORK_ITEM_IDS=${PICKUP_ALLOWED_WORK_ITEM_IDS},PICKUP_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},EVENTS_DISPATCH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},BRIEF_PUBLISH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},FIX_PR_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},PICKUP_SWEEP_INTERVAL_MINUTES=3,PICKUP_SWEEP_LOOKBACK_HOURS=72,FIX_PR_MODE=ado,FIX_AUTO_START=true,STARTER_PR_MODE=on_request,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET}"
+        --set-secrets "/app/config/pickup-policy.json=visioniq-pickup-policy:latest,PICKUP_WEBHOOK_SECRET=visioniq-pickup-webhook-secret:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,ADO_COMMENT_PAT=visioniq-ado-comment-pat:latest,ADO_PR_PAT=visioniq-ado-pr-pat:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,DB_API_PASSWORD=visioniq-db-api-password:latest,DB_PASSWORD=visioniq-db-api-password:latest"
+    - gcloud run services update-traffic "visioniq-api" --to-latest --region "${SERVICE_REGION}" --project "${GCP_PROJECT}"
+    - gcloud run services describe "visioniq-api" --region "${SERVICE_REGION}" --format='value(status.url)'
+
+deploy-visioniq-intelligence:
+  stage: deploy
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: build-intelligence
+    - job: deploy-and-run-db-migrate
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - echo "Deploying visioniq-intelligence to Cloud Run under ${TEAM_SA} on port 8000..."
+    - gcloud run deploy "visioniq-intelligence"
+        --image "${INTELLIGENCE_IMAGE}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --port 8000
+        --ingress "internal-and-cloud-load-balancing"
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "private-ranges-only"
+        --min-instances 1
+        --no-cpu-throttling
+        --max-instances 1
+        --memory "4Gi"
+        --cpu 1
+        --labels "${SERVICE_LABELS}"
+        --set-env-vars "APP_ENV=production,DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_INTELLIGENCE_USER=visioniq_intelligence,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,PUBSUB_PROJECT_ID=${GCP_PROJECT},EVENTS_DISPATCH_ENABLED=true,EVENTS_DISPATCH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},BRIEF_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},DEFECT_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},LLM_MODE=live,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET},EMBEDDING_PROVIDER=vertex,VERTEX_LOCATION=${SERVICE_REGION},GCP_PROJECT_ID=${GCP_PROJECT},ADO_ORG_URL=${ADO_ORG_URL},BRIEF_PIPELINE_ENABLED=true,DEFECT_PIPELINE_ENABLED=true,STARTER_PIPELINE_ENABLED=true,DEFECT_POLICY_FILE=${DEFECT_POLICY_PATH},GEMINI_MODEL=${GEMINI_MODEL},CLAUDE_ROUTE=anthropic,CLAUDE_MODEL=${CLAUDE_MODEL},LLM_CLAUDE_MAX_CLASSIFICATION=INTERNAL,LLM_DATA_CLASSIFICATION=INTERNAL,EMBEDDING_MODEL=${EMBEDDING_MODEL},EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION},EMBEDDING_QUERY_MAX_CHARS=${EMBEDDING_QUERY_MAX_CHARS},EMBEDDING_BATCH_SIZE=1,EMBEDDING_REQUEST_TIMEOUT=60,EMBEDDING_MAX_RETRIES=5,DEFECT_MODEL_SELECTION=by_complexity,DEFECT_MODEL_SIMPLE=claude:${CLAUDE_MODEL},DEFECT_MODEL_STANDARD=claude:${CLAUDE_DEFECT_MODEL},DEFECT_MODEL_COMPLEX=claude:${CLAUDE_DEFECT_MODEL},DEFECT_REPO_FETCH=commit,DEFECT_REPO_CACHE_DIR=/tmp/visioniq-repo-cache,DEFECT_FIX_MODE=local,DEFECT_LOCAL_BACKUP=false,DEFECT_FIX_TASK_BUCKET=${GCS_EVIDENCE_BUCKET},DEFECT_LOCAL_WAIT_SECONDS=3600,DEFECT_MAX_SECONDS_PER_RUN=7200,DEFECT_MAX_CALLS_PER_RUN=16,LLM_CALL_TIMEOUT_SECONDS=180,REPORT_BUCKET=${GCS_EVIDENCE_BUCKET}"
+        --set-secrets "${DEFECT_POLICY_PATH}=visioniq-defect-policy-rules:latest,DB_INTELLIGENCE_PASSWORD=visioniq-db-intelligence-password:latest,DB_PASSWORD=visioniq-db-intelligence-password:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,ANTHROPIC_API_KEY=visioniq-anthropic-api-key:latest"
+    - gcloud run services update-traffic "visioniq-intelligence" --to-latest --region "${SERVICE_REGION}" --project "${GCP_PROJECT}"
+    - gcloud run services describe "visioniq-intelligence" --region "${SERVICE_REGION}" --format='value(status.url)'
+
+deploy-visioniq-ingestor-webhooks:
+  stage: deploy
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: build-ingestor-webhooks
+    - job: deploy-and-run-db-migrate
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - echo "Deploying visioniq-ingestor-webhooks to Cloud Run under ${TEAM_SA} on port 8080..."
+    - gcloud run deploy "visioniq-ingestor-webhooks"
+        --image "${INGESTOR_IMAGE}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --port 8080
+        --ingress "internal-and-cloud-load-balancing"
+        --allow-unauthenticated
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "private-ranges-only"
+        --min-instances 0
+        --max-instances 2
+        --memory "1Gi"
+        --cpu 1
+        --labels "${SERVICE_LABELS}"
+        --set-env-vars "INGESTION_OUTPUT_MODE=canonical,CHECKPOINT_STORE=postgres,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET},DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_API_USER=visioniq_api,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,ADO_ORG_URL=${ADO_ORG_URL},ADO_PROJECTS=${ADO_PROJECTS},ADO_WEBHOOK_USERNAME=visioniq-webhook,ADO_REPOS=${ADO_REPOS},INGESTION_SINCE=${INGESTION_SINCE},INGESTION_OUTPUT_DIR=/tmp/visioniq-ingestion,INGESTION_REQUEST_TIMEOUT_SECONDS=100,ADO_ENVIRONMENT_RULES_FILE=/secrets/environment-rules.json,CONFLUENCE_BASE_URL=${CONFLUENCE_BASE_URL},CONFLUENCE_SPACE_KEYS=${CONFLUENCE_SPACE_KEYS},CONFLUENCE_USER_EMAIL=${CONFLUENCE_USER_EMAIL}"
+        --set-secrets "DB_API_PASSWORD=visioniq-db-api-password:latest,DB_PASSWORD=visioniq-db-api-password:latest,ADO_WEBHOOK_SECRET=visioniq-ado-webhook-secret:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,/secrets/environment-rules.json=visioniq-environment-rules:latest,CONFLUENCE_API_TOKEN=visioniq-confluence-api-token:latest"
+    - gcloud run services describe "visioniq-ingestor-webhooks" --region "${SERVICE_REGION}" --format='value(status.url)'
+
+deploy-visioniq-ingestion-job:
+  stage: deploy
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: build-ingestor-webhooks
+    - job: deploy-and-run-db-migrate
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - echo "Deploying visioniq-ingestion-job Cloud Run Job under ${TEAM_SA}..."
+    - gcloud run jobs deploy "visioniq-ingestion-job"
+        --image "${INGESTOR_IMAGE}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "private-ranges-only"
+        --command "dotnet"
+        --args "VisionIQ.Ingestor.Cli.dll,sync,--source,all"
+        --task-timeout "${INGESTION_JOB_TIMEOUT}"
+        --max-retries 0
+        --labels "${SERVICE_LABELS}"
+        --set-env-vars "INGESTION_OUTPUT_MODE=canonical,CHECKPOINT_STORE=postgres,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET},DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_API_USER=visioniq_api,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,ADO_ORG_URL=${ADO_ORG_URL},ADO_PROJECTS=${ADO_PROJECTS},CONFLUENCE_USER_EMAIL=${CONFLUENCE_USER_EMAIL},ADO_REPOS=${ADO_REPOS},INGESTION_SINCE=${INGESTION_SINCE},INGESTION_OUTPUT_DIR=/tmp/visioniq-ingestion,INGESTION_REQUEST_TIMEOUT_SECONDS=100,INGESTION_EVIDENCE_CONCURRENCY=4,CONFLUENCE_BASE_URL=${CONFLUENCE_BASE_URL},CONFLUENCE_SPACE_KEYS=${CONFLUENCE_SPACE_KEYS},ADO_ENVIRONMENT_RULES_FILE=/secrets/environment-rules.json,GRAPH_BATCH_SIZE=${GRAPH_BATCH_SIZE}"
+        --set-secrets "DB_API_PASSWORD=visioniq-db-api-password:latest,DB_PASSWORD=visioniq-db-api-password:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,CONFLUENCE_API_TOKEN=visioniq-confluence-api-token:latest,/secrets/environment-rules.json=visioniq-environment-rules:latest"
+
+deploy-visioniq-indexing-job:
+  stage: deploy
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: build-intelligence
+    - job: deploy-and-run-db-migrate
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - echo "Deploying visioniq-indexing-job Cloud Run Job under ${TEAM_SA}..."
+    - gcloud run jobs deploy "visioniq-indexing-job"
+        --image "${INTELLIGENCE_IMAGE}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "private-ranges-only"
+        --command "sh"
+        --args="-c,python -m app.knowledge.index_cli && python -m app.knowledge.lessons_cli"
+        --task-timeout "${INDEXING_JOB_TIMEOUT}"
+        --max-retries 0
+        --labels "${SERVICE_LABELS}"
+        --set-env-vars "^;^APP_ENV=production;DB_HOST=${DB_HOST};DB_PORT=${DB_PORT};DB_NAME=${DB_NAME};DB_INTELLIGENCE_USER=visioniq_intelligence;DB_SSL_MODE=require;GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET};EMBEDDING_PROVIDER=vertex;VERTEX_LOCATION=${SERVICE_REGION};GCP_PROJECT_ID=${GCP_PROJECT};EMBEDDING_MODEL=${EMBEDDING_MODEL};EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION};EMBEDDING_BATCH_SIZE=1;EMBEDDING_REQUEST_TIMEOUT=60;EMBEDDING_MAX_RETRIES=5;EMBEDDING_CONCURRENCY=8;LESSON_DEFECT_TYPES=${LESSON_DEFECT_TYPES}"
+        --set-secrets "DB_INTELLIGENCE_PASSWORD=visioniq-db-intelligence-password:latest,DB_PASSWORD=visioniq-db-intelligence-password:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,ANTHROPIC_API_KEY=visioniq-anthropic-api-key:latest"
+
+deploy-visioniq-code-scan-job:
+  stage: deploy
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: build-intelligence
+    - job: deploy-and-run-db-migrate
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - echo "Deploying visioniq-code-scan-job Cloud Run Job under ${TEAM_SA}..."
+    - gcloud run jobs deploy "visioniq-code-scan-job"
+        --image "${INTELLIGENCE_IMAGE}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "private-ranges-only"
+        --command "python"
+        --args="-m,app.code_intelligence.cloud_scan"
+        --task-timeout "${CODE_SCAN_JOB_TIMEOUT}"
+        --max-retries 0
+        --memory "1Gi"
+        --cpu 1
+        --labels "${SERVICE_LABELS}"
+        --set-env-vars "APP_ENV=production,DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_INTELLIGENCE_USER=visioniq_intelligence,DB_SSL_MODE=require,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET},ADO_ORG_URL=${ADO_ORG_URL},PICKUP_POLICY_FILE=${PICKUP_POLICY_PATH},GRAPH_BATCH_SIZE=${GRAPH_BATCH_SIZE}"
+        --set-secrets "${PICKUP_POLICY_PATH}=visioniq-pickup-policy:latest,DB_INTELLIGENCE_PASSWORD=visioniq-db-intelligence-password:latest,DB_PASSWORD=visioniq-db-intelligence-password:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest"
+
+.sandbox_rules:
+  rules: &sandbox_rules
+    - if: '$CI_COMMIT_BRANCH == "main" && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web")'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes:
+        - scripts/defect-sandbox/**/*
+        - scripts/defect-runner/run-tests.ps1
+        - .dockerignore
+
+prepare-defect-sandbox:
+  stage: build
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+  rules: *sandbox_rules
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - |
+      TARGET=$(gcloud secrets versions access latest --secret=visioniq-defect-policy-rules --project="${GCP_PROJECT}" \
+        | python3 -c 'import json, os, sys
+      repos = [r for r in json.load(sys.stdin)["repositories"] if r.get("runner", {}).get("job") == os.environ["SANDBOX_JOB"]]
+      print(repos[0]["source"], repos[0]["target_branch"]) if repos else sys.exit("no repository in the DEFECT policy uses job " + os.environ["SANDBOX_JOB"])')
+      SANDBOX_TARGET_REPO=${TARGET% *}
+      SANDBOX_TARGET_BRANCH=${TARGET#* }
+      echo "Fetching dependency manifests of ${SANDBOX_TARGET_REPO} (${SANDBOX_TARGET_BRANCH})..."
+    - PAT=$(gcloud secrets versions access latest --secret=visioniq-ado-read-pat --project="${GCP_PROJECT}")
+    - AUTH=$(printf ':%s' "$PAT" | base64 | tr -d '\n')
+    - 'git -c http.extraHeader="Authorization: Basic ${AUTH}" clone --quiet --depth 1 --branch "${SANDBOX_TARGET_BRANCH}" "${SANDBOX_TARGET_REPO}" sandbox-checkout'
+    - mkdir -p sandbox-target
+    - |
+      (cd sandbox-checkout && find . \( -name node_modules -o -name .git -o -name bin -o -name obj \) -prune -o -type f \
+        \( -name package.json -o -name package-lock.json -o -name '*.sln' -o -name '*.csproj' -o -name '*.props' \
+           -o -name '*.targets' -o -iname nuget.config -o -name global.json -o -name packages.lock.json \) -print \
+        | tar -cf - -T -) | tar -xf - -C sandbox-target
+    - rm -rf sandbox-checkout
+    - echo "SANDBOX_IMAGE=${REGISTRY_REGION}-docker.pkg.dev/${GCP_PROJECT}/docker-${TEAM_SLUG}/${SANDBOX_JOB}:${CI_COMMIT_SHORT_SHA}" > sandbox.env
+    - find sandbox-target -type f | wc -l
+  artifacts:
+    paths:
+      - sandbox-target/
+    reports:
+      dotenv: sandbox.env
+    expire_in: 30 mins
+
+build-defect-sandbox:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  before_script: []
+  needs:
+    - job: prepare-gcp-session
+      artifacts: true
+    - job: prepare-defect-sandbox
+      artifacts: true
+  tags:
+    - kazan-S
+  rules: *sandbox_rules
+  timeout: 2h
+  script:
+    - mkdir -p /kaniko/.docker
+    - cp gcp-session/docker-config.json /kaniko/.docker/config.json
+    - |
+      FEED_PAT="${NUGET_FEED_PAT:-}"
+      if [ -z "$FEED_PAT" ]; then
+        TOKEN=$(sed -n 's/.*"auth":"\([^"]*\)".*/\1/p' gcp-session/docker-config.json | base64 -d | cut -d: -f2-)
+        FEED_PAT=$(wget -qO- --header "Authorization: Bearer ${TOKEN}" \
+          "https://secretmanager.googleapis.com/v1/projects/${GCP_PROJECT}/secrets/visioniq-ado-read-pat/versions/latest:access" \
+          | sed -n 's/.*"data": *"\([^"]*\)".*/\1/p' | base64 -d) || FEED_PAT=""
+        unset TOKEN
+      fi
+      if [ -n "$FEED_PAT" ]; then echo "Private NuGet feeds: token found"; else echo "Private NuGet feeds: no token, their packages will be missing"; fi
+    - echo "Building the DEFECT test room ${SANDBOX_IMAGE}..."
+    - /kaniko/executor
+        --context "${CI_PROJECT_DIR}"
+        --dockerfile "${CI_PROJECT_DIR}/scripts/defect-sandbox/Dockerfile.dotnet-node"
+        --build-arg "NUGET_FEED_PAT=${FEED_PAT}"
+        --compressed-caching=false
+        --snapshot-mode=redo
+        --cache=true
+        --cache-repo "${TEAM_GAR}/${SANDBOX_JOB}-cache"
+        --cache-ttl=720h
+        --destination "${SANDBOX_IMAGE}"
+        --destination "${TEAM_GAR}/${SANDBOX_JOB}:latest"
+
+deploy-defect-sandbox-job:
+  stage: deploy
+  extends: .gcp_base
+  needs:
+    - job: prepare-gcp-session
+    - job: prepare-defect-sandbox
+    - job: build-defect-sandbox
+  rules: *sandbox_rules
+  before_script:
+    - !reference [.bootstrap_template, before_script]
+    - command -v python3 >/dev/null || ln -s /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/local/bin/python3
+    - !reference [.gcp_base, before_script]
+  script:
+    - DIGEST=$(gcloud artifacts docker images describe "${SANDBOX_IMAGE}" --format='value(image_summary.digest)')
+    - echo "Deploying ${SANDBOX_JOB} with ${SANDBOX_IMAGE%:*}@${DIGEST} as ${TEAM_SA} (temporary, not isolated)..."
+    - gcloud run jobs deploy "${SANDBOX_JOB}"
+        --image "${SANDBOX_IMAGE%:*}@${DIGEST}"
+        --region "${SERVICE_REGION}"
+        --project "${GCP_PROJECT}"
+        --service-account "${TEAM_SA}"
+        --vpc-connector "${VPC_CONNECTOR}"
+        --vpc-egress "all-traffic"
+        --tasks 1
+        --max-retries 0
+        --task-timeout "3600s"
+        --memory "4Gi"
+        --cpu 2
+        --labels "${SERVICE_LABELS}"

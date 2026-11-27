@@ -95,6 +95,7 @@ def _drop(name: str) -> None:
     connection = _administrator()
     if connection is not None:
         with connection:
+            # nosemgrep: sqlalchemy-execute-raw-query
             connection.execute(
                 sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
             )
@@ -111,6 +112,7 @@ def knowledge_database_template() -> Iterator[str | None]:
 
     name = f"visioniq_tpl_{uuid.uuid4().hex[:12]}"
     with connection:
+        # nosemgrep: sqlalchemy-execute-raw-query
         connection.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     bootstrap = subprocess.run(
         [sys.executable, "-m", "db.manage", "all"],
@@ -155,6 +157,7 @@ def _own_knowledge_database(
 
     name = f"visioniq_t_{uuid.uuid4().hex[:12]}"
     with _administrator() as connection:
+        # nosemgrep: sqlalchemy-execute-raw-query
         connection.execute(
             sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
                 sql.Identifier(name), sql.Identifier(template)

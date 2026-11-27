@@ -60,8 +60,8 @@ public sealed class BriefCommentRendererTests
         var html = Render();
 
         Assert.Contains(
-            "<li>Defect fixes that changed these files in the last 90 days: <b>2</b> " +
-            "(ticket 101 -&gt; PR 201; ticket 102 -&gt; PR 202 (reverted))</li>",
+            "<li>Defect fixes that changed these files in the last 90 days: <b>2</b>" +
+            "<ul><li>ticket 101: PR 201</li><li>ticket 102: PR 202 (reverted)</li></ul></li>",
             html,
             StringComparison.Ordinal);
         // Missing data is never a count: it is listed once, as not available.
@@ -410,7 +410,26 @@ public sealed class BriefCommentRendererTests
 
         var html = RenderGuidance(brief);
 
-        Assert.Contains("<b>2</b> (ticket 101 -&gt; PR 201)</li>", html, StringComparison.Ordinal);
+        Assert.Contains("<b>2</b><ul><li>ticket 101: PR 201</li></ul></li>", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Risk_references_are_grouped_per_ticket_and_capped()
+    {
+        var brief = Brief();
+        var references = new JsonArray("ticket 101 -> PR 201", "ticket 101 -> commit abc123");
+        for (var i = 2; i <= 8; i++)
+        {
+            references.Add($"ticket 10{i} -> PR 20{i}");
+        }
+
+        brief["risk"]!["factors"]![0]!["references"] = references;
+
+        var html = RenderGuidance(brief);
+
+        Assert.Contains("<li>ticket 101: PR 201, commit abc123</li>", html, StringComparison.Ordinal);
+        Assert.Contains("<li>and 2 more</li>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("ticket 108", html, StringComparison.Ordinal);
     }
 
     [Fact]

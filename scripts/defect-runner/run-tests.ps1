@@ -100,6 +100,41 @@ function Get-DotnetSuiteTargets {
     return @(@($solutions) + @($loose) | ForEach-Object { Get-Relative $_ })
 }
 
+# The project files and build settings of a .NET target: a project and its folder, or a solution's folder.
+function Get-DotnetBuildFiles([string]$target) {
+    $folder = Split-Path (Join-Path $root $target) -Parent
+    return @(Get-ChildItem -LiteralPath $folder -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -in '.csproj', '.props', '.targets' -and $_.FullName -notmatch '[\\/](bin|obj|node_modules)[\\/]' })
+}
+
+# Whether a target's tests are pinned to a Windows runtime (RuntimeIdentifier win-*): its test project, or every
+# test project of a solution, through the project itself or a Directory.Build.props above it. Only then is the
+# runtime cleared, and not where publishing needs it (self-contained, single-file, AOT). Clearing it for a whole
+# solution whose tests are portable would build shared projects twice at once, with and without it.
+function Test-TestsPinnedToWindows([string]$target) {
+    $files = Get-DotnetBuildFiles $target
+    if ($files | Select-String -Pattern '<(SelfContained|PublishSingleFile|PublishAot)>\s*true' -List) { return $false }
+    $tests = @($files | Where-Object { $_.Extension -eq '.csproj' -and (Select-String -LiteralPath $_.FullName -Pattern 'Microsoft\.NET\.Test\.Sdk' -Quiet) })
+    if ($target -like '*.csproj') { $tests = @(Get-Item -LiteralPath (Join-Path $root $target)) }
+    if (-not $tests) { return $false }
+    foreach ($test in $tests) {
+        if (-not (Test-PinnedToWindows $test.FullName)) { return $false }
+    }
+    return $true
+}
+
+function Test-PinnedToWindows([string]$project) {
+    $pattern = '<RuntimeIdentifiers?>[^<]*win-'
+    if (Select-String -LiteralPath $project -Pattern $pattern -Quiet) { return $true }
+    $folder = Split-Path $project -Parent
+    while ($folder -and $folder.Length -ge $root.Length) {
+        $props = Join-Path $folder 'Directory.Build.props'
+        if ((Test-Path -LiteralPath $props) -and (Select-String -LiteralPath $props -Pattern $pattern -Quiet)) { return $true }
+        $folder = Split-Path $folder -Parent
+    }
+    return $false
+}
+
 # Folders whose Node tests can run: a package.json with the test script, and a lock file beside it.
 function Get-NodeSuiteDirs {
     if ($env:VISIONIQ_NODE_DIR) { return @($env:VISIONIQ_NODE_DIR) }
@@ -111,12 +146,46 @@ function Get-NodeSuiteDirs {
         } | ForEach-Object { Get-Relative (Split-Path $_ -Parent) })
 }
 
-function Invoke-Dotnet([string]$target, [string]$filter, [string]$trxPath) {
-    $arguments = @('test', $target, '--results-directory', (Split-Path $trxPath -Parent),
-        '--logger', "trx;LogFileName=$(Split-Path $trxPath -Leaf)")
-    if ($filter) { $arguments += '--filter', $filter }
+# `dotnet test` for VSTest and Microsoft Testing Platform projects alike: each ignores the other's
+# options. Every TRX report lands in $runs (one per test project). Off Windows, a project that targets
+# Windows (net*-windows) is built anyway, and tests pinned to a Windows runtime (win-x64) build portable;
+# only code that calls Windows itself fails, in its own tests.
+function Invoke-Dotnet([string]$target, [string[]]$classes, [string]$runs) {
+    New-Item -ItemType Directory -Force -Path $runs | Out-Null
+    $arguments = @('test', $target, '--results-directory', $runs, '--logger', 'trx')
+    $classes = @($classes | Where-Object { $_ })
+    if ($classes) { $arguments += '--filter', (($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|') }
+    if (-not $IsWindows) {
+        $arguments += '-p:EnableWindowsTargeting=true'
+        if (Test-TestsPinnedToWindows $target) { $arguments += '-p:RuntimeIdentifier=' }
+    }
+    if (Test-XunitV3 $target) {
+        # Exit code 8 = no test ran in a project (a shared helper, or a filter for another project's class).
+        $platform = "--report-xunit-trx --results-directory $runs --ignore-exit-code 8"
+        foreach ($class in $classes) { $platform += " --filter-class *$class*" }
+        $arguments += "-p:TestingPlatformCommandLineArguments=$platform"
+    }
     & dotnet @arguments | Out-Host
     return $LASTEXITCODE
+}
+
+# Whether a .NET target (a project, or a solution's folder) has xUnit v3 tests, whose Microsoft Testing
+# Platform runner takes its report and filter options on its own command line.
+function Test-XunitV3([string]$target) {
+    $path = Join-Path $root $target
+    $projects = if ($target -like '*.csproj') { @(Get-Item -LiteralPath $path) } else {
+        @(Get-ChildItem -LiteralPath (Split-Path $path -Parent) -Recurse -File -Filter '*.csproj' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '[\\/](bin|obj|node_modules)[\\/]' })
+    }
+    return [bool]($projects | Select-String -Pattern 'xunit\.v3' -List)
+}
+
+# Every TRX report a dotnet run left in $runs, added to the merged JUnit report.
+function Add-DotnetReports([xml]$merged, [string]$runs) {
+    if (-not (Test-Path $runs)) { return }
+    foreach ($trx in Get-ChildItem -LiteralPath $runs -Recurse -File -Filter '*.trx') {
+        [void]$merged.DocumentElement.AppendChild((ConvertFrom-Trx $trx.FullName $merged))
+    }
 }
 
 # The export has no node_modules (it is never in git). Dependencies are installed once per lock file into
@@ -208,9 +277,18 @@ if ($Mode -eq 'test-file') {
             if (-not $found) { Fail "No *.csproj or *.sln at or above '$TestPath': set VISIONIQ_DOTNET_TARGET in the policy runner.env." }
             $target = Get-Relative $found
         }
-        $filter = [IO.Path]::GetFileNameWithoutExtension($TestPath)
-        if ($Plan) { "dotnet test $target --filter FullyQualifiedName~$filter"; exit 0 }
-        exit (Invoke-Dotnet $target "FullyQualifiedName~$filter" $out)                                               # TRX, read natively
+        $class = [IO.Path]::GetFileNameWithoutExtension($TestPath)
+        if ($Plan) { "dotnet test $target --filter FullyQualifiedName~$class"; exit 0 }
+        $runs = Join-Path ([IO.Path]::GetTempPath()) "visioniq-file-$PID"
+        try {
+            $code = Invoke-Dotnet $target @($class) $runs
+            [xml]$merged = '<testsuites/>'
+            Add-DotnetReports $merged $runs
+            $merged.Save($out)
+            exit $code
+        } finally {
+            Remove-Item -Recurse -Force $runs -ErrorAction SilentlyContinue
+        }
     }
     if ($nodeExtensions -contains $extension) {
         $nodeDir = $env:VISIONIQ_NODE_DIR
@@ -290,10 +368,9 @@ if ($Mode -eq 'test-files') {
         $index = 0
         foreach ($target in $dotnetGroups.Keys) {
             $index++
-            $trx = Join-Path $scratch "dotnet-$index.trx"
-            $classes = ($dotnetGroups[$target] | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
-            $codes += Invoke-Dotnet $target $classes $trx
-            Add-Report $merged $trx $true
+            $runs = Join-Path $scratch "dotnet-$index"
+            $codes += Invoke-Dotnet $target $dotnetGroups[$target] $runs
+            Add-DotnetReports $merged $runs
         }
         foreach ($nodeDir in $nodeGroups.Keys) {
             $index++
@@ -325,9 +402,9 @@ try {
     $index = 0
     foreach ($target in $dotnetTargets) {
         $index++
-        $trx = Join-Path $scratch "dotnet-$index.trx"
-        $codes += Invoke-Dotnet $target '' $trx
-        [void]$merged.DocumentElement.AppendChild((ConvertFrom-Trx $trx $merged))
+        $runs = Join-Path $scratch "dotnet-$index"
+        $codes += Invoke-Dotnet $target @() $runs
+        Add-DotnetReports $merged $runs
     }
     foreach ($nodeDir in $nodeDirs) {
         $index++

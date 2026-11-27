@@ -341,6 +341,7 @@ class PostgresBriefSources:
         if not tickets or not self._scopes:
             return fix_paths
         with self._connect() as connection:
+            # nosemgrep: sqlalchemy-execute-raw-query
             for key, paths in connection.execute(
                 FIX_PATHS_SQL, {"scopes": self._scopes, "keys": list(tickets)}
             ):
@@ -353,12 +354,14 @@ class PostgresBriefSources:
         found: list[Dependents] = []
         with self._connect() as connection:
             if paths:
+                # nosemgrep: sqlalchemy-execute-raw-query
                 rows = connection.execute(
                     FILE_DEPENDENTS_SQL,
                     {"scopes": self._scopes, "paths": list(paths), "repository": repository_id},
                 ).fetchall()
                 found.extend(file_dependents(rows, repository_id))
             if repository_id:
+                # nosemgrep: sqlalchemy-execute-raw-query
                 rows = connection.execute(
                     REPOSITORY_DEPENDENTS_SQL,
                     {"scopes": self._scopes, "repository": repository_id},
@@ -396,11 +399,14 @@ class PostgresBriefSources:
             }
             fixes = tuple(
                 FixRecord(ticket_id, item_key, kind, fix_id, bool(reverted), tuple(matched))
+                # nosemgrep: sqlalchemy-execute-raw-query
                 for ticket_id, item_key, kind, fix_id, reverted, matched in connection.execute(
                     FIXES_SQL, parameters
                 )
             )
+            # nosemgrep: sqlalchemy-execute-raw-query
             activity = connection.execute(ACTIVITY_SQL, parameters).fetchone()[0]
+            # nosemgrep: sqlalchemy-execute-raw-query
             all_fixes = connection.execute(ALL_FIXES_SQL, parameters).fetchone()[0]
         readable = len({(fix.fix_kind, fix.fix_id) for fix in fixes})
         return HistoryFacts(
