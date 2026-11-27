@@ -131,6 +131,8 @@ from app.llm.types import CodeFile, DataClassification, ModelResult, TaskKind
 # Files that use a chosen file by name (see FixPipeline._referrers). A name shorter than this, or a
 # common one, says nothing about the defect; nor does a name used by more files than MAX_REFERRERS.
 MIN_REFERENCE_NAME = 5
+# How much of an error's message a log line carries.
+_ERROR_MESSAGE_LIMIT = 200
 # An assertion failure (AssertionError, Assert.Equal() Failure, NUnit AssertionException...): a
 # result about the code, as opposed to a crash, an import error or a broken setup.
 _ASSERTION_FAILURE = re.compile(r"(?i)assert")
@@ -1038,7 +1040,13 @@ class _FixRun:
             self.limitations.append(
                 f"The fix task could not be handed to a developer's machine, so {self._instead}."
             )
-            _log().warning("fix_task_not_published", reason=type(error).__name__)
+            # The message names the cause (for example upload_http_403); the type alone did not.
+            # Capped and redacted, since an exception message may echo a URL or a header.
+            _log().warning(
+                "fix_task_not_published",
+                reason=type(error).__name__,
+                error=redact(str(error)[:_ERROR_MESSAGE_LIMIT]).text,
+            )
             return None
         progress.record(
             "local_task_published",

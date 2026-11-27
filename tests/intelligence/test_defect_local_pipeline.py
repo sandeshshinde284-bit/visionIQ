@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
+import structlog
 from defect_support import (
     OLD_TEST,
     SAFE_FIX,
@@ -590,6 +591,37 @@ def test_a_bucket_that_cannot_be_reached_hands_over_to_the_cloud_fixer(tmp_path:
         result, runner = local(tmp_path / fail_on, Unreachable(fail_on), [TEST_ANSWER, SAFE_FIX])
 
         assert result.verdict == "VERIFIED" and runner.calls
+
+
+class Refused(Machine):
+    """A bucket that refuses the upload, as the bucket did with HTTP 403 on 27 Nov."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(fixed)
+        self.message = message
+
+    def put(self, name: str, value: dict[str, Any]) -> None:
+        raise RuntimeError(self.message)
+
+
+def test_a_task_that_cannot_be_handed_out_logs_why(tmp_path: Path) -> None:
+    # Found live: the log said only RuntimeError, so the 403 took a manual IAM check to find.
+    with structlog.testing.capture_logs() as logs:
+        local(tmp_path, Refused("upload_http_403"), [TEST_ANSWER, SAFE_FIX])
+
+    (line,) = [log for log in logs if log["event"] == "fix_task_not_published"]
+    assert line["reason"] == "RuntimeError"
+    assert line["error"] == "upload_http_403"
+
+
+def test_the_logged_error_is_capped_and_has_no_secret(tmp_path: Path) -> None:
+    secret = "ghp_" + "a" * 36
+    with structlog.testing.capture_logs() as logs:
+        local(tmp_path, Refused(f"token {secret} " + "x" * 500), [TEST_ANSWER, SAFE_FIX])
+
+    (line,) = [log for log in logs if log["event"] == "fix_task_not_published"]
+    assert secret not in line["error"]
+    assert len(line["error"]) <= 200
 
 
 def test_a_used_task_is_removed_so_no_machine_starts_it_again(tmp_path: Path) -> None:

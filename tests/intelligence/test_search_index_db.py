@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import uuid
+from typing import ClassVar
 
 import pytest
 
@@ -177,7 +178,7 @@ def test_a_long_query_is_cut_before_it_is_embedded(monkeypatch) -> None:
     corpus.index()
 
     class Recording(HashingEmbedder):
-        queries: list[str] = []
+        queries: ClassVar[list[str]] = []
 
         def embed_query(self, text: str) -> list[float]:
             self.queries.append(text)
