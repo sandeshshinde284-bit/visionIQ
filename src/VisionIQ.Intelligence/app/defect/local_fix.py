@@ -20,6 +20,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
@@ -30,6 +31,10 @@ from app.defect.workspace import is_safe_path
 
 TASK_PREFIX = "fix-tasks/"
 RESULT_PREFIX = "fix-results/"
+# Each running agent writes fix-agents/<repository>/<agent id>.json every few minutes.
+AGENT_PREFIX = "fix-agents/"
+# An agent beats every 5 minutes; silent for longer than this, it is not listening.
+MACHINE_SILENT_MINUTES = 15
 TASK_VERSION = 1
 # The fix-quality policy every task asks for; the agent says in its result that it followed it.
 QUALITY_POLICY = "fix-quality-v1"
@@ -55,6 +60,9 @@ class _Model(BaseModel):
 _Name = Annotated[str, StringConstraints(max_length=300)]
 _Line = Annotated[str, StringConstraints(max_length=600)]
 _Short = Annotated[str, StringConstraints(max_length=100)]
+# Longest review finding accepted (the agent's $MaxFindingChars).
+MAX_FINDING_CHARS = 1500
+_Finding = Annotated[str, StringConstraints(max_length=MAX_FINDING_CHARS)]
 
 
 class LocalRun(_Model):
@@ -139,11 +147,11 @@ class LocalRule(_Model):
 
 class LocalReview(_Model):
     """A second Claude Code call that reviewed the diff as a strict reviewer before the result was
-    written. "concerns": problems still open after the fix went back once ("revised");
+    written. "concerns": problems still open after the fix went back to Claude Code ("revised");
     "not_reviewed": no review was made (no readable answer, or no time left), with the reason."""
 
     verdict: Literal["ok", "concerns", "not_reviewed"]
-    findings: list[_Line] = Field(default_factory=list, max_length=6)
+    findings: list[_Finding] = Field(default_factory=list, max_length=6)
     revised: bool = False
 
 
@@ -188,7 +196,7 @@ class LocalFixResult(_Model):
 
 
 def quality_check(
-    result: LocalFixResult, risk_advice: Sequence[tuple[str, str]], clean: Callable[[str], str]
+    result: LocalFixResult, risk_advice: Sequence[tuple[str, str]], clean: Callable[..., str]
 ) -> tuple[list[str], list[str]]:
     """The fix-quality gate on a fixed result: (reasons to hold it, notes for the pull request).
 
@@ -220,12 +228,17 @@ def quality_check(
     if review is None:
         holds.append("The change had no second-pass review.")
     elif review.verdict == "not_reviewed":
-        why = "; ".join(clean(line) for line in review.findings if clean(line)) or "no reason"
+        said = [clean(line, MAX_FINDING_CHARS) for line in review.findings]
+        why = "; ".join(line for line in said if line) or "no reason"
         holds.append(f"The change was not reviewed ({why}).")
     elif review.verdict == "concerns" or any(line.strip() for line in review.findings):
         # Found in review: "ok" with findings was accepted; listing problems is not a clean review.
-        found = [clean(line) or "a finding (withheld)" for line in review.findings if line.strip()]
-        after = "after the fix went back once" if review.revised else "and the fix was not revised"
+        found = [
+            clean(line, MAX_FINDING_CHARS) or "a finding (withheld)"
+            for line in review.findings
+            if line.strip()
+        ]
+        after = "after the fix was revised" if review.revised else "and the fix was not revised"
         holds.extend(f"Second-pass review, still open {after}: {line}" for line in found or ["?"])
     sources = " ".join(rule.source for rule in result.rules)
     for advice_id, statement in risk_advice:
@@ -457,6 +470,27 @@ class BucketChannel:
         self._session.delete(
             f"{STORAGE_API}/storage/v1/b/{self._bucket}/o/{quote(name, safe='')}", timeout=30
         )
+
+    def newest(self, prefix: str) -> datetime | None:
+        """When the newest object under ``prefix`` was written (storage's clock), or None."""
+        response = self._session.get(
+            f"{STORAGE_API}/storage/v1/b/{self._bucket}/o",
+            params={"prefix": prefix, "fields": "items(updated)", "maxResults": 100},
+            timeout=30,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"list_http_{response.status_code}")
+        times = [
+            datetime.fromisoformat(str(item["updated"]).replace("Z", "+00:00"))
+            for item in response.json().get("items", [])
+            if item.get("updated")
+        ]
+        return max(times, default=None)
+
+
+def agent_prefix(repository_id: str) -> str:
+    """Where the agents for one repository write their heartbeat (the agent uses the same rule)."""
+    return f"{AGENT_PREFIX}{re.sub(r'[^A-Za-z0-9._-]', '_', repository_id)}/"
 
 
 def wait_for_result(

@@ -14,6 +14,8 @@ VISIONIQ_COMMENT_MARKER = "visioniq-brief"
 # Fix and starter pull requests VisionIQ pushes (visioniq/fix/..., visioniq/starter/...). Until one
 # is merged it is VisionIQ's own unreviewed proposal, not history, so it is not made searchable.
 VISIONIQ_BRANCH_PREFIX = "refs/heads/visioniq/"
+# Title of VisionIQ's own pull requests and commits; the completed pull request is indexed instead.
+VISIONIQ_DRAFT_PREFIX = "[VisionIQ draft]"
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,8 @@ def extract(kind: str, record: dict) -> Document:
     if kind == "pull_request":
         label = f"Pull request {record.get('id', '')}".strip()
         own = str(record.get("sourceBranch") or "").startswith(VISIONIQ_BRANCH_PREFIX)
-        if own and record.get("status") != "completed":
+        # An abandoned pull request never changed the code.
+        if record.get("status") == "abandoned" or (own and record.get("status") != "completed"):
             return Document(label, str(record.get("title", "")), [])
         sections = [Section("Description", _text(record, "description"))]
         # One section per review thread (not one big "reviews" blob) so a chunk that matches a
@@ -75,11 +78,10 @@ def extract(kind: str, record: dict) -> Document:
     if kind == "commit":
         message = str(record.get("comment", ""))
         title = message.splitlines()[0] if message else ""
-        return Document(
-            f"Commit {str(record.get('commitId', ''))[:12]}".strip(),
-            title,
-            [Section("Commit message", message)],
-        )
+        label = f"Commit {str(record.get('commitId', ''))[:12]}".strip()
+        if message.lstrip().startswith(VISIONIQ_DRAFT_PREFIX):
+            return Document(label, title, [])
+        return Document(label, title, [Section("Commit message", message)])
     if kind == "design_page":
         sections = [
             Section(s.get("heading") or "Page", s.get("text", ""))

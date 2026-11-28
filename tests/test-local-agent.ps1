@@ -189,6 +189,14 @@ try {
     Check ($merged[1].fix -eq 'commit abc1234') 'the order of the fixes is kept'
     $short = Get-PastFixDiff $history 'PR 4242' @('screen.vue') 3
     Check ($short -match '\[cut: the change is longer\]$' -and @($short -split "`n").Count -eq 4) 'a long change is cut'
+    $startSha = (& git -C $history rev-list --max-parents=0 main).Trim()
+    $mergeSha = (& git -C $history rev-parse main).Trim()
+    Check (Test-InBaseCode $history $mergeSha $mergeSha) 'a fix in the base commit''s history is in the code'
+    Check (-not (Test-InBaseCode $history $mergeSha $startSha)) 'a fix merged after the base commit is not'
+    Check (Test-InBaseCode $history $null $startSha) 'a fix with no known commit is kept'
+    Check (Test-InBaseCode $history $mergeSha 'not-a-commit') 'without a base commit, nothing is left out'
+    Check ($null -eq (Get-PastFixDiff $history 'PR 4242' @('screen.vue') 120 $startSha)) 'its change is not shown for an older base'
+    Check ((Get-PastFixDiff $history 'PR 4242' @('screen.vue') 120 $mergeSha) -match '\+if \(card\)') 'and is shown when the base has it'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history }
 
 # A bucket that cannot be read is told apart from one with no tasks.
@@ -392,6 +400,31 @@ foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken'))
 }
 $many = '{"verdict":"revise","findings":[' + ((1..9 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
 Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 6) 'at most 6 findings are kept'
+$long = 'src/screen.ts:41 ' + ('x' * 1200) + ' end.'
+Check ((ConvertFrom-ReviewAnswer ('{"verdict":"revise","findings":["' + $long + '"]}')).findings[0] -eq $long) 'a long finding is kept whole'
+Check ($MaxFindingChars -eq 1500) 'findings are cut at 1,500 characters'
+$service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
+Check ($service -match "MAX_FINDING_CHARS = $MaxFindingChars") 'the agent and the service allow the same finding length'
+
+$agentScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
+Check ($agentScript -match '\[ValidateRange\(1, 3\)\]\[int\]\$MaxRevisions = 2') 'the fix may go back twice by default'
+Check ($agentScript -notmatch '\*> \$log' -and $agentScript -match 'WriteAllLines\(\$log, \[string\[\]\]@\(\$lines\), \[Text\.UTF8Encoding\]::new\(\$false\)\)') 'test logs are saved as UTF-8'
+Check ($agentScript -match 'if \(\$SupervisorPid -and -not \(Get-Process -Id \$SupervisorPid') 'the agent ends when its supervisor has stopped'
+$supervisorScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/start-agent.ps1')
+Check ($supervisorScript -match 'SupervisorPid = \$PID' -and $supervisorScript -match 'supervisor started \(process \$PID\)') 'the supervisor passes its process id and logs its start'
+
+# The heartbeat the cloud reads.
+Check ((Get-HeartbeatName 'KIOSK repo/x' 'abc') -eq 'fix-agents/KIOSK_repo_x/abc.json') 'the heartbeat name uses the service''s rule'
+$service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
+Check ($service -match 'AGENT_PREFIX = "fix-agents/"' -and $service -match "\[\^A-Za-z0-9\._-\]") 'the agent and the service name heartbeats the same way'
+$idDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+try {
+    $null = New-Item -ItemType Directory $idDir
+    $first = Get-AgentId $idDir
+    Check ($first -match '^[0-9a-f]{32}$' -and (Get-AgentId $idDir) -eq $first) 'the agent id is kept across restarts'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $idDir }
+Check ($agentScript -match 'Bash\(git show:\*\),Bash\(git log:\*\),Bash\(git blame:\*\),Bash\(\$\(\$testCommand\):\*\)' -and
+    $agentScript -match '\$reviewDeny = "Edit,Write,NotebookEdit') 'the reviewer may read history and run the tests, never edit'
 # Found in review: a JSON snippet quoted in the findings, or a closing remark after the answer,
 # made the whole review unreadable.
 $snippet = 'The fix sets {"enabled": true} always.' + "`n" + '{"verdict":"revise","findings":["src/screen.ts:41 sets {\"enabled\": true}"]}' + "`nHope this helps."
@@ -454,16 +487,47 @@ $sampleTask = [pscustomobject]@{ ticket = [pscustomobject]@{ id = '4711'; projec
     rules = [pscustomobject]@{ writable_paths = @('src/**'); new_test_paths = @('src/**') }
     knowledge = [pscustomobject]@{ similar_fixes = @(); lessons = @(); brief = [pscustomobject]@{ risk = [pscustomobject]@{ band = 'HIGH'; explanation = 'x' }
             advice = @([pscustomobject]@{ id = 'ADV-002'; kind = 'RISK'; evidence_state = 'UNVERIFIED'; statement = 'Blocked options must stay blocked.' }) } } }
+
+# Past fixes the base commit does not have are not listed.
+$history = Join-Path ([IO.Path]::GetTempPath()) ("viq-history-" + [guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $history | Out-Null
+    & git -C $history init --quiet -b main 2>&1 | Out-Null
+    & git -C $history config user.email 't@example.invalid'; & git -C $history config user.name 't'
+    Set-Content -Path (Join-Path $history 'screen.vue') -Value 'if (code) { go(); }'
+    & git -C $history add -A; & git -C $history commit --quiet -m 'start' 2>&1 | Out-Null
+    $startSha = (& git -C $history rev-parse HEAD).Trim()
+    Set-Content -Path (Join-Path $history 'screen.vue') -Value 'if (card) { go(); }'
+    & git -C $history commit --quiet -am 'Merged PR 4242: Continue stays disabled' 2>&1 | Out-Null
+    $mergeSha = (& git -C $history rev-parse HEAD).Trim()
+    $RepoPath = $history
+    $olderBase = [pscustomobject]@{ run_id = 'x'; base_sha = $startSha; ticket = $sampleTask.ticket; rules = $sampleTask.rules
+        knowledge = [pscustomobject]@{ similar_fixes = @([pscustomobject]@{ ticket = '7'; ticket_url = 'u'; fix = 'PR 4242'; files = @('/screen.vue') }); lessons = @(); brief = $sampleTask.knowledge.brief } }
+    Check ((Get-Prompt $olderBase $false) -notmatch 'PR 4242') 'a past fix the base does not have is not listed for Claude Code'
+    $olderBase.base_sha = $mergeSha
+    Check ((Get-Prompt $olderBase $false) -match 'PR 4242') 'one it has is listed'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history; $RepoPath = $root }
+
+# The revision prompt.
+$revise = Get-RevisePrompt @('src/screen.ts:41 always true; check the option instead') 1
+Check ($revise -match 'make that change' -and $revise -match 'always true' -and $revise -match 'cannot fail') 'the revision makes the proposed change and hides nothing'
+Check ((Get-RevisePrompt @('f') 2) -match 'review round 2') 'a second round says the findings remain'
 $withAdo = Get-Prompt $sampleTask $true
 $without = Get-Prompt $sampleTask $false
 Check ($withAdo -match 'read work item 4711' -and $withAdo -match 'never pass\s+savePath') 'with access, Claude Code is told to read the whole ticket, saving nothing'
 Check ($without -match 'Only the ticket text below is available') 'without access, Claude Code is told so'
+Check ($withAdo -match [regex]::Escape($VisionIqCommentMarker) -and $withAdo -match 'not evidence') 'VisionIQ''s own comments on the ticket are not evidence'
+Check ((Get-ReviewPrompt $sampleTask $true) -match [regex]::Escape($VisionIqCommentMarker)) 'the reviewer is told the same'
+$service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Api/Features/Briefs/BriefCommentRenderer.cs')
+Check ($service -match "MarkerPrefix = `"$VisionIqCommentMarker`"") 'the agent and the API use the same comment marker'
 Check ($withAdo -match 'Find the root cause before you change anything') 'the root cause comes before any change'
 Check ($withAdo -match 'must pass both' -and $withAdo -match 'not only the case the ticket fixes') 'a rule test is named, passes before and after, and checks the protected case'
 Check ($withAdo -match 'do not set it aside as another defect' -and $withAdo -match 'Every RISK advice id appears') 'every risk is checked, not dismissed'
 Check ($withAdo -match 'always true' -and $withAdo -match '"rules"') 'always-true conditions are named, and rules are asked for'
 $reviewPrompt = Get-ReviewPrompt $sampleTask $true
 Check ($reviewPrompt -match 'Do not edit anything' -and $reviewPrompt -match '"verdict":"ok" or "revise"') 'the reviewer may not edit and answers in JSON'
+Check ($reviewPrompt -match '-Mode test-files' -and $reviewPrompt -match 'review-tests\.xml' -and $reviewPrompt -match 'never cd, && or a pipe') 'the reviewer is told how to run the tests and read, one command at a time'
+Check ($reviewPrompt -match 'the change you would make instead') 'each finding names the change to make'
 Check ($reviewPrompt -match 'ADV-002') 'the reviewer sees the brief''s risks'
 $summary = [pscustomobject]@{ root_cause = 'TRUST ME, it is right'; tests = @([pscustomobject]@{ test_ids = @('Screen > keeps blocked options blocked') })
     rules = @([pscustomobject]@{ rule = 'Blocked options stay blocked'; source = 'ADV-002'; holds = 'confirmed'; test_id = 'Screen > keeps blocked options blocked'; reason = 'r' }) }

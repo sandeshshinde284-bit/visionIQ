@@ -56,8 +56,10 @@ class Evidence:
         deleted=False,
         reverts=(),
         title="Barcode print fails after payment retry",
+        status="completed",
     ):
         item = _sha(self.org + ticket)
+        pull_request = _sha(self.org + ticket + "pr")
         with psycopg.connect(_conninfo("API")) as conn:
             conn.execute(
                 "INSERT INTO evidence.source_items (item_key, provider, source_instance, "
@@ -99,11 +101,28 @@ class Evidence:
                     json.dumps(list(reverts)),
                 ),
             )
+            # The pull request's own evidence: only a completed one is a fix.
+            conn.execute(
+                "INSERT INTO evidence.source_items (item_key, provider, source_instance, "
+                "project_id, repository_id, kind, external_id, latest_revision_id, "
+                "latest_source_updated_at, first_observed_at, last_observed_at) VALUES "
+                "(%s, 'azure_devops', %s, 'Payments', 'repo-1', 'pull_request', %s, '1', now(), "
+                "now(), now())",
+                (pull_request, self.org, f"pr{ticket}"),
+            )
+            conn.execute(
+                "INSERT INTO evidence.source_revisions (item_key, provider_revision_id, "
+                "source_updated_at, observed_at, content_sha256, source_url, "
+                "retrieved_under_principal, redacted_payload, redaction_version, "
+                "normalizer_version, raw_snapshot_uri, archive_status) VALUES (%s, '1', now(), "
+                "now(), repeat('0', 64), 'https://x', 't', %s, 'v', 'v', 'gs://t/x', 'ARCHIVED')",
+                (pull_request, json.dumps({"kind": "pull_request", "status": status})),
+            )
             conn.execute(
                 "INSERT INTO evidence.fix_change_sets (source_instance, project_id, "
                 "repository_id, fix_kind, fix_id, paths, provenance_item_key, observed_at) "
                 "VALUES (%s, 'Payments', 'repo-1', 'pull_request', %s, %s, %s, now())",
-                (self.org, f"pr{ticket}", files, "a" * 64),
+                (self.org, f"pr{ticket}", files, pull_request),
             )
 
     def revert(self, ticket, sha):
@@ -179,8 +198,20 @@ def test_a_later_similar_defect_joins_instead_of_duplicating() -> None:
 
 @pytest.mark.parametrize(
     "spoiler",
-    [{"kind": "Feature"}, {"review": "disputed"}, {"deleted": True}],
-    ids=["feature-not-defect", "disputed-link", "deleted-ticket"],
+    [
+        {"kind": "Feature"},
+        {"review": "disputed"},
+        {"deleted": True},
+        {"status": "abandoned"},
+        {"status": "active"},
+    ],
+    ids=[
+        "feature-not-defect",
+        "disputed-link",
+        "deleted-ticket",
+        "abandoned-pull-request",
+        "pull-request-in-review",
+    ],
 )
 def test_non_qualifying_evidence_never_supports_a_lesson(spoiler) -> None:
     evidence = Evidence()

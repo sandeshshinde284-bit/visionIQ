@@ -24,6 +24,7 @@ from defect_support import (
     settings,
 )
 
+from app import progress
 from app.config import Settings
 from app.defect.pipeline import FixSettings, run_fix
 from app.defect.schema import FixResult
@@ -831,7 +832,7 @@ def held(result: FixResult, runner: FakeRunner) -> bool:
     return (
         not runner.calls
         and (result.state, result.verdict) == ("BLOCKED", "BLOCKED")
-        and result.reason_codes == ["local_fix_unavailable"]
+        and result.reason_codes == ["local_fix_held"]
         and result.pull_request is None
         and any(HELD in line and "no pull request" in line for line in result.limitations)
         and not any("cloud fixer ran" in line for line in result.limitations)
@@ -862,7 +863,7 @@ def test_open_review_concerns_hold_the_fix(tmp_path: Path) -> None:
 
     assert held(result, runner)
     assert any(
-        "still open after the fix went back once" in line and "always true" in line
+        "still open after the fix was revised" in line and "always true" in line
         for line in result.limitations
     )
 
@@ -1027,3 +1028,71 @@ def test_a_risk_set_aside_is_a_warning_at_the_top(tmp_path: Path) -> None:
     assert not runner.calls
     assert result.limitations[0].startswith("Warning: the brief's risk ADV-002")
     assert "should_retry" in result.limitations[0]
+
+
+def test_a_held_fix_shows_its_hold_and_the_machines_red_and_green(
+    tmp_path: Path, monkeypatch
+) -> None:
+    stages: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(
+        progress,
+        "record",
+        lambda stage, part, status="done", **facts: stages.append((stage, status, facts)),
+    )
+    review = {"verdict": "concerns", "findings": ["src/screen.ts:41 always true"], "revised": True}
+    result, runner = checked(tmp_path, rules=[PROVEN], review=review)
+
+    assert held(result, runner)
+    recorded = {stage: (status, facts) for stage, status, facts in stages}
+    assert recorded["fix_held"] == ("failed", {"problems": 1})
+    assert recorded["test_checked"][0] == "done"
+    assert recorded["test_checked"][1]["on"] == "developer_machine"
+    assert recorded["fix_tested"][0] == "done"
+
+
+def test_a_long_review_finding_reaches_the_hold_whole(tmp_path: Path) -> None:
+    finding = "src/screen.ts:41 " + "the condition is always true " * 45 + "end of finding."
+    assert 1000 < len(finding) <= 1500
+    review = {"verdict": "concerns", "findings": [finding], "revised": True}
+    result, runner = checked(tmp_path, rules=[PROVEN], review=review)
+
+    assert held(result, runner)
+    assert any(line.endswith("end of finding.") for line in result.limitations)
+
+
+class Silent(Machine):
+    """A bucket whose agents last checked in at ``seen`` (None: never)."""
+
+    def __init__(self, seen) -> None:
+        super().__init__(None, delay=99)
+        self.seen = seen
+
+    def newest(self, prefix: str):
+        return self.seen
+
+
+def test_a_task_no_agent_is_listening_for_says_so(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    stages: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        progress,
+        "record",
+        lambda stage, part, status="done", **facts: stages.append((stage, facts)),
+    )
+    old = datetime.now(UTC) - timedelta(minutes=42)
+    result, _ = local(tmp_path / "old", Silent(old), [TEST_ANSWER, SAFE_FIX])
+
+    assert ("no_machine_listening", {"silent_minutes": 42}) in stages
+    assert any("checked in for 42 minutes" in line for line in result.limitations)
+
+    result, _ = local(tmp_path / "never", Silent(None), [TEST_ANSWER, SAFE_FIX])
+    assert any("had ever checked in" in line for line in result.limitations)
+
+
+def test_a_listening_agent_adds_nothing(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    result, _ = local(tmp_path, Silent(datetime.now(UTC)), [TEST_ANSWER, SAFE_FIX])
+
+    assert not any("checked in" in line for line in result.limitations)

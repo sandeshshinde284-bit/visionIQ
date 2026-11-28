@@ -14,6 +14,7 @@ from datetime import datetime
 
 import psycopg
 
+from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.lessons import (
     GENERATED_BY,
     Observation,
@@ -39,7 +40,7 @@ MIN_PATTERN_MEMBERS = 2  # mirrors lesson_revisions' own CHECK (cardinality(obse
 
 # Explicit, not-disputed fix links of current (not deleted) defect tickets, with the
 # files each fix changed.
-QUALIFYING_SQL = """
+QUALIFYING_SQL = f"""
 SELECT l.association_key, l.source_instance, l.project_id, l.repository_id, l.ticket_id,
        cs.fix_kind, cs.fix_id, cs.paths, COALESCE(l.revert_commit_shas, '[]'::jsonb),
        COALESCE(r.redacted_payload->>'title', ''),
@@ -83,6 +84,7 @@ WHERE l.source_classification = 'explicit'
   -- evidence.ticket_fix_links with its review history for investigation, never erased here).
   AND l.retracted_at IS NULL
   AND l.repository_id IS NOT NULL
+  AND {LANDED_CHANGE}
   AND r.acl_verified = true
   AND r.redacted_payload->>'workItemType' = ANY(%(defect_types)s)
 """

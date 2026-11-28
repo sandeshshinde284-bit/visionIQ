@@ -117,6 +117,44 @@ public sealed class FixPullRequestTests
     }
 
     [Fact]
+    public void A_held_fix_says_a_machine_made_it_and_the_review_held_it()
+    {
+        var node = JsonNode.Parse(BlockedJson)!;
+        node["reason_codes"] = new JsonArray("local_fix_held");
+        var html = FixNoPullRequestComment.Render(FixDocument.Parse(node.ToJsonString())!, RunId);
+
+        Assert.Contains("Held for an engineer", html, StringComparison.Ordinal);
+        Assert.Contains("second-pass review found problems", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("No developer&#39;s machine produced", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("could not prove the defect", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Every_finding_reaches_the_ticket_in_full()
+    {
+        var findings = Enumerable.Range(1, 6)
+            .Select(i => $"Finding {i}: " + new string('x', 1200) + $" end of finding {i}.").ToArray();
+        var node = JsonNode.Parse(BlockedJson)!;
+        node["reason_codes"] = new JsonArray("local_fix_held");
+        node["limitations"] = new JsonArray(findings.Select(text => (JsonNode)JsonValue.Create(text)!).ToArray());
+        var html = FixNoPullRequestComment.Render(FixDocument.Parse(node.ToJsonString())!, RunId);
+
+        Assert.All(Enumerable.Range(1, 6), i => Assert.Contains($"end of finding {i}.", html, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void More_limitations_than_shown_are_counted_not_dropped()
+    {
+        var node = JsonNode.Parse(BlockedJson)!;
+        node["limitations"] = new JsonArray(Enumerable.Range(1, 14).Select(i => (JsonNode)JsonValue.Create($"note {i}")!).ToArray());
+        var html = FixNoPullRequestComment.Render(FixDocument.Parse(node.ToJsonString())!, RunId);
+
+        Assert.Contains("note 12", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("note 13", html, StringComparison.Ordinal);
+        Assert.Contains("And 2 more, in the run&#39;s report.", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_ticket_comment_that_fails_does_not_change_the_runs_outcome()
     {
         var store = new FakeFixStore(Pending(BlockedJson));

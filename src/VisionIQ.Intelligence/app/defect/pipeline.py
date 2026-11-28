@@ -60,6 +60,7 @@ from app.defect.generate import (
 )
 from app.defect.local_fix import (
     BACKUP_RESERVE_SECONDS,
+    MACHINE_SILENT_MINUTES,
     RESULT_PREFIX,
     RISK_WARNING,
     TASK_PREFIX,
@@ -67,6 +68,7 @@ from app.defect.local_fix import (
     BucketChannel,
     LocalFixResult,
     LocalRun,
+    agent_prefix,
     brief_knowledge,
     build_task,
     parse_result,
@@ -111,7 +113,7 @@ from app.defect.schema import (
     Timings,
     Verdict,
 )
-from app.defect.sources import FixSources
+from app.defect.sources import FixSources, HistoricalFix
 from app.defect.workspace import (
     OUTPUT_DIR,
     Tree,
@@ -188,6 +190,8 @@ REPRODUCTION_INDIRECT = "reproduction_indirect"
 LOCAL_PROOF_UNCHECKED = "local_proof_unchecked"
 # Phase 2 with no cloud fixer as backup: no developer's machine produced a usable fix.
 LOCAL_FIX_UNAVAILABLE = "local_fix_unavailable"
+# A machine produced a fix and the fix-quality gate held it for an engineer.
+LOCAL_FIX_HELD = "local_fix_held"
 _NO_BACKUP = "only a developer's machine fixes tickets here, the cloud fixer is off"
 # A way to reach the reported fault that the new test does not go through.
 REPRODUCTION_PARTIAL = "reproduction_partial"
@@ -898,8 +902,9 @@ class _FixRun:
             # A fix held by the fix-quality gate ends the run in both modes (found in review: with
             # the backup on, the cloud fixer, which has no such gate, replaced the held fix).
             if not self.settings.local_backup or self._local_held:
-                self.reasons.append(LOCAL_FIX_UNAVAILABLE)
-                _log().warning("fix_local_only_ended", reason=LOCAL_FIX_UNAVAILABLE)
+                reason = LOCAL_FIX_HELD if self._local_held else LOCAL_FIX_UNAVAILABLE
+                self.reasons.append(reason)
+                _log().warning("fix_local_only_ended", reason=reason)
                 return self._finish("BLOCKED", "BLOCKED")
         step = self.clock()
         test = self._reproduce(ticket, code, files)
@@ -911,6 +916,35 @@ class _FixRun:
         # Added to the wait for a developer's machine, when the cloud fixer ran as its backup.
         self.fix_ms += int((self.clock() - step) * 1000)
         return self._finish("PUBLISHED" if verdict == "VERIFIED" else "PARTIAL", verdict)
+
+    def _machine_silence(self, channel: Any, repository_id: str) -> int | None:
+        """Minutes since an agent for this repository last checked in, when that is longer than
+        MACHINE_SILENT_MINUTES; -1 when none ever did; None when one is listening or it cannot
+        be told."""
+        try:
+            seen = channel.newest(agent_prefix(repository_id))
+        except Exception:
+            return None
+        if seen is None:
+            return -1
+        minutes = int((datetime.now(UTC) - seen).total_seconds() // 60)
+        return minutes if minutes > MACHINE_SILENT_MINUTES else None
+
+    def _in_base_code(self, fixes: Sequence[HistoricalFix]) -> list[HistoricalFix]:
+        """Past fixes in the base commit's history (history is read from every branch). Kept
+        when no commit is known or the workspace cannot tell."""
+        workspace = self.workspace
+        if workspace is None:
+            return list(fixes)
+        kept: list[HistoricalFix] = []
+        for fix in fixes:
+            seen = [workspace.contains(commit) for commit in fix.commits]
+            if seen and all(found is False for found in seen):
+                continue
+            kept.append(fix)
+        if len(kept) < len(fixes):
+            _log().info("fix_past_fixes_not_in_base", left_out=len(fixes) - len(kept))
+        return kept
 
     def _past_outcomes(self, paths: Sequence[str]) -> tuple[str, ...]:
         """What people did with VisionIQ's earlier fixes and advice. A run never fails for it:
@@ -968,7 +1002,9 @@ class _FixRun:
         project, item = request.ticket.project, request.ticket.id
         organization = self.settings.repo_organization_url
         scope = list(self.sources.brief_scope(project, item))
-        history = self.sources.historical_fixes(ticket, scope or [file.path for file in code])
+        history = self._in_base_code(
+            self.sources.historical_fixes(ticket, scope or [file.path for file in code])
+        )
         try:
             brief = brief_knowledge(self.sources.brief_document(project, item))
         except Exception as error:  # the task is still useful without the brief's text
@@ -1066,6 +1102,7 @@ class _FixRun:
                 error=redact(str(error)[:_ERROR_MESSAGE_LIMIT]).text,
             )
             return None
+        silent = self._machine_silence(channel, repo.repository_id)
         progress.record(
             "local_task_published",
             "developer_machine",
@@ -1073,6 +1110,14 @@ class _FixRun:
             wait_seconds=int(wait),
             deadline_epoch=task["deadline_epoch"],
         )
+        if silent is not None:
+            progress.record(
+                "no_machine_listening",
+                "developer_machine",
+                "failed",
+                silent_minutes=silent if silent >= 0 else None,
+            )
+            _log().warning("fix_no_machine_listening", silent_minutes=silent)
         _log().info(
             "fix_task_published",
             task=task_name,
@@ -1095,6 +1140,16 @@ class _FixRun:
                 f"No developer machine took the fix within {int(wait // 60)} minutes, so "
                 f"{self._instead}."
             )
+            if silent is not None:
+                when = (
+                    "had ever checked in"
+                    if silent < 0
+                    else f"had checked in for {silent} minutes before the task"
+                )
+                self.limitations.append(
+                    f"No developer machine {when}: the agent was probably not running, or its "
+                    "gcloud sign-in had expired."
+                )
             progress.record(
                 "local_fallback_cloud",
                 "developer_machine",
@@ -1147,8 +1202,37 @@ class _FixRun:
         self.limitations.extend(shown)
         if hidden:
             self.limitations.append(f"And {hidden} more problem(s), in the same result file.")
+        progress.record("fix_held", "developer_machine", "failed", problems=len(holds))
         _log().warning("fix_local_result_held", problems=len(holds))
         return None
+
+    def _record_machine_proof(self, result: LocalFixResult) -> None:
+        """The machine's red and green, as reported, for the run page's proof steps."""
+        primary = next((test for test in result.tests if test.change == "added"), None) or next(
+            iter(result.tests), None
+        )
+        if primary is None:
+            return
+        test_id = primary.test_ids[0] if primary.test_ids else None
+        red, green = primary.red.outcome, primary.green.outcome
+        progress.record(
+            "test_checked",
+            "developer_machine",
+            "done" if red == "FAIL_TARGET_SIGNATURE" else "failed",
+            outcome=red,
+            test_path=primary.path,
+            test_id=test_id,
+            on="developer_machine",
+        )
+        progress.record(
+            "fix_tested",
+            "developer_machine",
+            "done" if green == "PASS" else "failed",
+            outcome=green,
+            test_path=primary.path,
+            test_id=test_id,
+            on="developer_machine",
+        )
 
     def _local_unused(self, problem: str) -> None:
         """A machine's result that cannot be used. The cloud fixer, the backup, gets its turn
@@ -1191,6 +1275,7 @@ class _FixRun:
         def refuse(detail: str) -> None:
             return self._local_unused(detail)
 
+        self._record_machine_proof(result)
         # A fix with open review concerns, an unchecked risk or an unproven rule is held for an
         # engineer, not published as a draft that could be taken for a checked fix.
         holds, notes = quality_check(result, self._task_risk_advice, clean)

@@ -116,6 +116,8 @@ _REASON = {
     "them again",
     "local_fix_unavailable": "no developer's machine produced a usable fix, and the cloud fixer "
     "is off",
+    "local_fix_held": "a developer's machine produced a fix, and VisionIQ's second-pass review "
+    "held it for an engineer",
     "reproduction_indirect": "the new test checks an internal step, not the result the ticket "
     "describes",
     "reproduction_partial": "the new test does not go through every way the ticket's fault can "

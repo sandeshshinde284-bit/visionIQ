@@ -40,6 +40,7 @@ if (-not $mutex) {
     exit 0
 }
 $quickFailures = 0
+Write-Supervisor "supervisor started (process $PID)"
 try {
     while ($true) {
         if ((Test-Path $supervisorLog) -and (Get-Item $supervisorLog).Length -gt 1MB) {
@@ -60,7 +61,7 @@ try {
         $stamp = '{0:yyyyMMdd-HHmmss}' -f (Get-Date)
         $out = Join-Path $LogDir "agent-$stamp.log"
         $err = Join-Path $LogDir "agent-$stamp.err"
-        $arguments = ConvertTo-TaskArguments $agent ([ordered]@{ Bucket = $Bucket; RepoPath = $RepoPath; RepositoryId = $RepositoryId })
+        $arguments = ConvertTo-TaskArguments $agent ([ordered]@{ Bucket = $Bucket; RepoPath = $RepoPath; RepositoryId = $RepositoryId; SupervisorPid = $PID })
         Write-Supervisor "starting the agent (log $out)"
         $started = Get-Date
         $code = $null
@@ -87,6 +88,7 @@ try {
         Start-Sleep -Seconds $delay
     }
 } finally {
+    Write-Supervisor "supervisor stopping (process $PID)"
     $mutex.ReleaseMutex()
     $mutex.Dispose()
 }

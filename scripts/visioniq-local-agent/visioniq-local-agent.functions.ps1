@@ -36,8 +36,7 @@ function ConvertTo-PromptText([string]$text) {
     return [Security.SecurityElement]::Escape($text)
 }
 
-# One entry per past fix, its files together: the service lists a fix once per matching history
-# record (seen live, 117024: PR 38439 five times in a list of eight).
+# One entry per past fix, with all its files.
 function Merge-SimilarFixes($fixes) {
     return @($fixes | Where-Object { $_ -and $_.fix } | Group-Object { "$($_.fix)" } | ForEach-Object {
             $first = $_.Group[0]
@@ -45,18 +44,31 @@ function Merge-SimilarFixes($fixes) {
                 files = @($_.Group | ForEach-Object { @($_.files) } | Where-Object { $_ } | Select-Object -Unique) } })
 }
 
-# How a past fix changed the files it names, from this repository's history: "PR <n>" is found by
-# its merge commit ("Merged PR <n>: ..."), "commit <sha>" directly. $null when it is not in the
-# history here. Read by the agent, not by Claude Code, whose commands stay those of the referee.
-function Get-PastFixDiff([string]$repo, [string]$fix, [string[]]$files, [int]$maxLines = 120) {
+# The commit that carries a past fix in this repository's history: "PR <n>" by its merge commit
+# ("Merged PR <n>: ..."), "commit <sha>" directly. $null when it is not in the history here.
+function Resolve-PastFixCommit([string]$repo, [string]$fix) {
     $sha = $null
     if ($fix -match '^commit ([0-9a-fA-F]{7,40})$') { $sha = $Matches[1] }
     elseif ($fix -match '^PR ([0-9]{1,9})$') {
         $sha = @(& git -C $repo log --all -1 --format=%H --fixed-strings "--grep=Merged PR $($Matches[1]):" 2>$null)[0]
     }
     if ("$sha" -notmatch '^[0-9a-fA-F]{7,40}$') { return $null }
+    return "$sha"
+}
+
+# Whether a commit is in the base commit's history. $true when it cannot tell.
+function Test-InBaseCode([string]$repo, [string]$sha, [string]$base) {
+    if (-not $sha -or "$base" -notmatch '^[0-9a-fA-F]{7,64}$') { return $true }
+    & git -C $repo merge-base --is-ancestor $sha $base 2>$null
+    return $LASTEXITCODE -ne 1
+}
+
+# A past fix's change to the files it names; $null when it is not in the (base's) history.
+function Get-PastFixDiff([string]$repo, [string]$fix, [string[]]$files, [int]$maxLines = 120, [string]$base = '') {
+    $sha = Resolve-PastFixCommit $repo $fix
+    if (-not $sha -or -not (Test-InBaseCode $repo $sha $base)) { return $null }
     # Azure DevOps names files from the repository root ("/src/a.vue"); git refuses such a path (seen
-    # live, 117024: no past change was found).
+    # live: no past change was found).
     $paths = @($files | ForEach-Object { "$_".Replace('\', '/').TrimStart('/') } | Where-Object { $_ -and $_ -notmatch '^-' } | Select-Object -Unique)
     if (-not $paths) { return $null }
     $lines = @(& git -C $repo show --no-color --diff-merges=first-parent --format='%h %s' $sha -- @paths 2>$null)
@@ -522,7 +534,7 @@ function ConvertFrom-ReviewAnswer([string]$text) {
         if ($candidate -and "$($candidate.verdict)" -in @('ok', 'revise')) { $answer = $candidate }
     }
     if (-not $answer) { return $null }
-    $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 } | Select-Object -First 6)
+    $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) $MaxFindingChars } | Select-Object -First 6)
     # Found in review: "revise" with no findings counted as a clean review, and "ok" with findings
     # was accepted. An answer that contradicts itself is not a clean review.
     if ("$($answer.verdict)" -eq 'revise' -and -not $findings.Count) { $findings = @('The reviewer asked for changes without naming them.') }
@@ -546,6 +558,28 @@ function ConvertTo-ResultRules($rules) {
 
 # The fix-quality policy this agent follows: the service's QUALITY_POLICY (app/defect/local_fix.py).
 $SupportedQualityPolicy = 'fix-quality-v1'
+
+# Marker on every comment VisionIQ posts (BriefCommentRenderer.MarkerPrefix).
+$VisionIqCommentMarker = 'visioniq-brief'
+
+# This machine's agent id, kept in the work folder so it survives restarts.
+function Get-AgentId([string]$workRoot) {
+    $file = Join-Path $workRoot 'agent-id.txt'
+    $id = if (Test-Path $file) { (Get-Content -Raw $file).Trim() } else { '' }
+    if ($id -notmatch '^[0-9a-f]{32}$') {
+        $id = [guid]::NewGuid().ToString('N')
+        [IO.File]::WriteAllText($file, $id)
+    }
+    return $id
+}
+
+# Same rule as agent_prefix in app/defect/local_fix.py.
+function Get-HeartbeatName([string]$repositoryId, [string]$agentId) {
+    return "fix-agents/$($repositoryId -replace '[^A-Za-z0-9._-]', '_')/$agentId.json"
+}
+
+# Same as MAX_FINDING_CHARS in app/defect/local_fix.py.
+$MaxFindingChars = 1500
 
 # Whether a task asks for the fix-quality policy. Only then does the agent run the second-pass
 # review and send the result fields that go with it: a service that does not ask cannot read them

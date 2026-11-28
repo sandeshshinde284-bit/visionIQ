@@ -11,8 +11,9 @@ namespace VisionIQ.Api.Features.Fixes;
 /// </summary>
 public static class FixNoPullRequestComment
 {
-    private const int MaxLimitations = 3;
-    private const int MaxLimitationChars = 400;
+    // Matches MAX_LIMITATIONS in the fix pipeline; long enough for a full review finding.
+    private const int MaxLimitations = 12;
+    private const int MaxLimitationChars = 1600;
 
     // The reason codes of a stored result, in words a reader on the ticket understands.
     private static readonly Dictionary<string, string> Reasons = new(StringComparer.Ordinal)
@@ -30,9 +31,11 @@ public static class FixNoPullRequestComment
         ["request_timeout"] = "the model did not answer in time",
         ["scope_not_resolved"] = "no source file could be tied to the ticket",
         ["local_fix_unavailable"] = "no developer's machine produced a usable fix, and the cloud fixer is off",
+        ["local_fix_held"] = "a developer's machine produced a fix, and VisionIQ's second-pass review held it for an engineer",
     };
 
     private const string LocalFixUnavailable = "local_fix_unavailable";
+    private const string LocalFixHeld = "local_fix_held";
 
     /// <summary>The comment's HTML for a stored fix result that has no pull-request draft.</summary>
     public static string Render(FixDocument fix, Guid runId)
@@ -40,7 +43,7 @@ public static class FixNoPullRequestComment
         ArgumentNullException.ThrowIfNull(fix);
         var html = new StringBuilder();
         html.Append("<div><b>VisionIQ fix</b> &middot; No pull request &middot; ")
-            .Append(Encode(Label(fix.Verdict))).Append("</div>");
+            .Append(Encode(Label(fix))).Append("</div>");
         html.Append("<p>").Append(Encode(Headline(fix))).Append("</p>");
         var reasons = (fix.ReasonCodes ?? []).Distinct(StringComparer.Ordinal)
             .Select(code => Reasons.TryGetValue(code, out var said) ? said : code.Replace('_', ' '))
@@ -56,7 +59,8 @@ public static class FixNoPullRequestComment
             html.Append("</ul>");
         }
 
-        var limits = (fix.Limitations ?? []).Where(text => !string.IsNullOrWhiteSpace(text)).Take(MaxLimitations).ToList();
+        var all = (fix.Limitations ?? []).Where(text => !string.IsNullOrWhiteSpace(text)).ToList();
+        var limits = all.Take(MaxLimitations).ToList();
         if (limits.Count > 0)
         {
             html.Append("<p><b>For the engineer</b></p><ul>");
@@ -64,6 +68,11 @@ public static class FixNoPullRequestComment
             {
                 var text = limit.Length > MaxLimitationChars ? limit[..MaxLimitationChars] + "…" : limit;
                 html.Append("<li>").Append(Encode(text)).Append("</li>");
+            }
+
+            if (all.Count > limits.Count)
+            {
+                html.Append("<li>").Append(Encode($"And {all.Count - limits.Count} more, in the run's report.")).Append("</li>");
             }
 
             html.Append("</ul>");
@@ -80,6 +89,11 @@ public static class FixNoPullRequestComment
 
     private static string Headline(FixDocument fix)
     {
+        if ((fix.ReasonCodes ?? []).Contains(LocalFixHeld, StringComparer.Ordinal))
+        {
+            return "A developer's machine proposed a fix, but VisionIQ's second-pass review found problems with it, so it was held for an engineer and no pull request was opened.";
+        }
+
         if ((fix.ReasonCodes ?? []).Contains(LocalFixUnavailable, StringComparer.Ordinal))
         {
             return "No developer's machine produced a fix VisionIQ could use, so no pull request was opened. An engineer needs to look at it.";
@@ -94,8 +108,8 @@ public static class FixNoPullRequestComment
         };
     }
 
-    private static string Label(string verdict) =>
-        verdict switch
+    private static string Label(FixDocument fix) =>
+        (fix.ReasonCodes ?? []).Contains(LocalFixHeld, StringComparer.Ordinal) ? "Held for an engineer" : fix.Verdict switch
         {
             "NEEDS_REVIEW" => "Needs an engineer's review",
             "BLOCKED" => "Blocked",

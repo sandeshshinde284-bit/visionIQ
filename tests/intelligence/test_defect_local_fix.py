@@ -8,6 +8,7 @@ from typing import Any
 from app.defect.guardrails import hides_tests
 from app.defect.local_fix import (
     BucketChannel,
+    agent_prefix,
     brief_knowledge,
     build_task,
     parse_result,
@@ -238,3 +239,17 @@ def test_an_assertion_made_always_true_is_refused() -> None:
     assert updated_tests_problem(
         "def test_a():\n    assert total() == 4\n", "def test_a():\n    assert True\n"
     )[0]
+
+
+def test_the_newest_heartbeat_is_read_from_the_storage_listing() -> None:
+    class Listing:
+        def get(self, url: str, **kwargs: Any) -> Any:
+            self.params = kwargs["params"]
+            items = [{"updated": "2026-11-28T15:00:00.000Z"}, {"updated": "2026-11-28T15:05:16.9Z"}]
+            return type("R", (), {"status_code": 200, "json": lambda self: {"items": items}})()
+
+    session = Listing()
+    newest = BucketChannel("bucket", session).newest(agent_prefix("KIOSK repo"))
+
+    assert session.params["prefix"] == "fix-agents/KIOSK_repo/"
+    assert newest is not None and newest.isoformat().startswith("2026-11-28T15:05:16")

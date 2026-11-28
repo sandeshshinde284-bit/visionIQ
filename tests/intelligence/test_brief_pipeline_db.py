@@ -232,11 +232,17 @@ def test_the_hotspot_sweep_scores_recorded_history_and_feeds_the_next_brief() ->
         corpus.fix(str(number), str(number + 1000), ["/src/Payments/RetryPolicy.cs"])
     with psycopg.connect(conninfo("API")) as connection:
         for number in range(40):  # ordinary, non-defect changes elsewhere
+            corpus.pull_request(str(5000 + number))
             connection.execute(
                 "INSERT INTO evidence.fix_change_sets (source_instance, project_id, repository_id, "
                 "fix_kind, fix_id, paths, provenance_item_key, observed_at) "
                 "VALUES (%s, 'Payments', 'repo-1', 'pull_request', %s, %s, %s, now())",
-                (corpus.org, str(5000 + number), ["/web/site/page.css"], "a" * 64),
+                (
+                    corpus.org,
+                    str(5000 + number),
+                    ["/web/site/page.css"],
+                    corpus.key("pull_request", str(5000 + number)),
+                ),
             )
 
     with intelligence() as connection:

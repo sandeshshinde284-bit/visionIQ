@@ -15,6 +15,7 @@ import psycopg
 
 from app.brief.guidance import Dependents
 from app.knowledge.embeddings import Embedder
+from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.retrieval import _READABLE, EvidenceBundle
 from app.llm.tools import KnowledgeTools
 
@@ -119,13 +120,16 @@ JOIN evidence.fix_change_sets AS cs
 WHERE l.source_classification IN ('explicit', 'inferred')
   AND (l.review_status IS NULL OR l.review_status <> 'disputed')
   AND l.retracted_at IS NULL
+  AND {LANDED_CHANGE}
 """
 
 _NAME = "lower(regexp_replace(p.path, '^.*/', ''))"
 
 # Fixes that changed a file in scope, inside the window (by the fixed ticket's last update).
+# One row per ticket and fix (a pull request has a link per commit); a revert on any link counts.
 FIXES_SQL = f"""
-SELECT l.ticket_id, t.item_key, cs.fix_kind, cs.fix_id,
+SELECT DISTINCT ON (l.ticket_id, cs.fix_kind, cs.fix_id)
+       l.ticket_id, t.item_key, cs.fix_kind, cs.fix_id,
        jsonb_array_length(l.revert_commit_shas) > 0 AS reverted,
        ARRAY(SELECT DISTINCT p.path FROM unnest(cs.paths) AS p(path)
              WHERE {_NAME} = ANY(%(files)s) ORDER BY 1 LIMIT 20) AS matched
@@ -134,16 +138,17 @@ SELECT l.ticket_id, t.item_key, cs.fix_kind, cs.fix_id,
   AND coalesce(t.latest_source_updated_at, l.last_seen_at)
       >= now() - make_interval(days => %(window)s)
   AND EXISTS (SELECT 1 FROM unnest(cs.paths) AS p(path) WHERE {_NAME} = ANY(%(files)s))
-ORDER BY l.ticket_id, cs.fix_id
+ORDER BY l.ticket_id, cs.fix_kind, cs.fix_id, jsonb_array_length(l.revert_commit_shas) > 0 DESC
 LIMIT 200
 """
 
-# Every recorded change (fix or not) to a file in scope: the activity the fixes are judged against.
+# Every change (fix or not) that landed in a file in scope.
 ACTIVITY_SQL = f"""
 SELECT count(*)
 FROM evidence.fix_change_sets AS cs
 LEFT JOIN evidence.source_items AS si ON si.item_key = cs.provenance_item_key
 WHERE cs.source_instance = %(instance)s
+  AND {LANDED_CHANGE}
   AND coalesce(si.latest_source_updated_at, cs.observed_at)
       >= now() - make_interval(days => %(window)s)
   AND EXISTS (SELECT 1 FROM unnest(cs.paths) AS p(path) WHERE {_NAME} = ANY(%(files)s))
@@ -164,6 +169,7 @@ WHERE l.source_instance = %(instance)s
   AND (l.review_status IS NULL OR l.review_status <> 'disputed')
   AND l.retracted_at IS NULL
   AND l.last_seen_at >= now() - make_interval(days => %(window)s)
+  AND {LANDED_CHANGE}
   AND EXISTS (SELECT 1 FROM unnest(cs.paths) AS p(path) WHERE {_NAME} = ANY(%(files)s))
 """
 

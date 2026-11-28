@@ -19,6 +19,7 @@ import psycopg
 
 from app.knowledge import search, snapshots
 from app.knowledge.embeddings import Embedder
+from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.redaction import redact
 
 RRF_K = 60  # standard reciprocal-rank-fusion constant
@@ -192,6 +193,7 @@ WHERE l.source_classification IN ('explicit', 'inferred')
   -- Review R4-02: a complete, authoritative later source revision no longer asserting this link
   -- excludes it here too, even if it was previously verified.
   AND l.retracted_at IS NULL
+  AND {LANDED_CHANGE}
 GROUP BY t.item_key
 ORDER BY matched DESC, t.item_key
 LIMIT %(limit)s

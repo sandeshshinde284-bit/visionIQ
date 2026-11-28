@@ -54,6 +54,8 @@ _REASONS = {
     "again, so the fix is not verified",
     "local_fix_unavailable": "No developer's machine produced a usable fix, and the cloud fixer "
     "is off",
+    "local_fix_held": "A developer's machine produced a fix; VisionIQ's second-pass review held it "
+    "for an engineer",
     "reproduction_unavailable": "The model could not write a test that reproduces the defect",
     "reproduction_test_invalid": "The proposed test broke a rule and was not run",
     "reproduction_different_failure": "The test failed, but not for the predicted reason",

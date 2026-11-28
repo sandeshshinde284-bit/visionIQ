@@ -199,6 +199,16 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     regression: "related tests", suite: "the full test suite", performance: "the benchmark" };
   var OUTCOME = { PASS: "passed", FAIL_TARGET_SIGNATURE: "failed, showing the defect", FAIL_DIFFERENT_SIGNATURE: "failed for another reason",
     FLAKY: "gave different results", TIMEOUT: "timed out", ENVIRONMENT_ERROR: "could not run" };
+  // Reason codes a reader would not understand from the code itself.
+  var REASON = { local_fix_held: "the second-pass review held the developer machine's fix for an engineer",
+    local_fix_unavailable: "no developer machine produced a usable fix",
+    local_proof_unchecked: "the tests ran on the developer machine and VisionIQ did not run them again" };
+  function reason(code) { return REASON[code] || words(code); }
+  function onMachine(r) { return ((r && r.facts) || {}).on === "developer_machine"; }
+  function silence(r) {
+    var m = ((r && r.facts) || {}).silent_minutes;
+    return (m == null ? "none has ever checked in" : "none has checked in for " + m + " min") + " (is the agent running and signed in to gcloud?)";
+  }
 
   function label(r) {
     var f = r.facts || {}, started = r.status === "started", failed = r.status === "failed";
@@ -225,11 +235,13 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "local_fallback_cloud": return "No usable answer from a developer machine; " + (f.backup === false ? "the cloud fixer is off, so no fix is made" : "the cloud fixer takes over");
       case "model_call": return (started ? "AI model working: " : failed ? "AI model call failed: " : "AI model answered: ") + words(f.task) + (f.model ? " (" + f.model + ")" : "");
       case "sandbox_run": return started ? "Test sandbox running " + (PURPOSE[f.purpose] || words(f.purpose)) : "Test sandbox ran " + (PURPOSE[f.purpose] || words(f.purpose)) + ": " + (OUTCOME[f.outcome] || words(f.outcome));
-      case "test_checked": return failed ? "The test did not show the defect (" + (OUTCOME[f.outcome] || words(f.outcome)) + ")" : "Defect reproduced: the new test fails on the current code";
+      case "test_checked": return (failed ? "The test did not show the defect (" + (OUTCOME[f.outcome] || words(f.outcome)) + ")" : "Defect reproduced: the new test fails on the current code") + (onMachine(r) ? ", on the developer machine" : "");
       case "not_reproduced": return "Defect not reproduced";
       case "fix_checked": return failed ? "The change was refused by the repository's rules" : "The change passed the repository's rules";
       case "fix_committed": return "Change committed to a branch";
-      case "fix_tested": return failed ? "The new test still fails with the change" : "The new test passes with the change";
+      case "fix_tested": return (failed ? "The new test still fails with the change" : "The new test passes with the change") + (onMachine(r) ? ", on the developer machine" : "");
+      case "no_machine_listening": return "No developer machine is listening: " + silence(r);
+      case "fix_held": return "Fix held for an engineer: the second-pass review found " + count(f.problems, "problem") + "; no pull request";
       case "regression_checked": return "Related tests: " + words(f.outcome);
       case "suite_checked": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + ")";
       case "fix_finished": return "Fix run finished: " + words(f.verdict);
@@ -285,19 +297,22 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       activeModel = current.stage === "model_call" ? (current.facts || {}).model : null;
     }
 
-    var pull = null, noPull = false, waiting = null, attempts = 1;
+    var pull = null, noPull = false, heldFix = false, silent = null, waiting = null, attempts = 1;
     items.forEach(function (r) {
       if (r.stage === "pull_request_opened") { pull = (r.facts || {}).pull_request || "opened"; }
+      if (r.stage === "fix_held") { heldFix = true; }
+      if (r.stage === "no_machine_listening") { silent = r; }
       if (r.stage === "no_pull_request") { noPull = true; }
       if (r.stage === "local_task_published" && r.status === "started") { waiting = r; }
       if (r.stage === "local_result_received" || r.stage === "local_fallback_cloud") { waiting = null; }
       if (r.run === "fix") { attempts = Math.max(attempts, Number(r.attempt) || 1); }
     });
     if (done) {
-      status(pull || !noPull ? "ok" : "warn", "Finished", pull ? "Draft pull request " + pull + " opened" : noPull ? "No pull request was opened" : "The run is complete");
+      status(pull || !noPull ? "ok" : "warn", "Finished", pull ? "Draft pull request " + pull + " opened" : heldFix ? "The fix was held for an engineer; no pull request was opened" : noPull ? "No pull request was opened" : "The run is complete");
     } else if (waiting) {
       var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - Date.now()) / 60000));
-      status("live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : ""));
+      status(silent ? "warn" : "live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : "") +
+        (silent ? "; " + silence(silent) : ""));
     } else {
       status("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start");
     }
@@ -338,6 +353,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     var green = find(function (r) { return r.stage === "fix_tested"; });
     var suite = find(function (r) { return r.stage === "suite_checked"; }) || find(function (r) { return r.stage === "regression_checked"; });
     var end = find(function (r) { return r.stage === "fix_finished"; });
+    var held = find(function (r) { return r.stage === "fix_held"; });
     var committed = find(function (r) { return r.stage === "fix_committed"; });
     var picked = items.some(function (r) { return r.stage === "picked_up"; });
     var briefDone = latest.length > 0 || items.some(function (r) { return r.stage === "brief_comment_posted"; });
@@ -366,6 +382,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       if (r.status === "started") { return; }
       if (r.stage === "model_call") { calls += 1; tokens += (Number(f.input_tokens) || 0) + (Number(f.output_tokens) || 0); }
       if (r.stage === "sandbox_run") { runs += 1; }
+      // The machine's referee runs count as test runs.
+      if ((r.stage === "test_checked" || r.stage === "fix_tested") && onMachine(r)) { runs += 1; }
     });
     document.getElementById("s-calls").textContent = calls;
     document.getElementById("s-tokens").textContent = tokens.toLocaleString();
@@ -408,13 +426,15 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       test ? ((test.facts || {}).test_id || (test.facts || {}).test_path || "") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
-      green ? "Checked in the sandbox on the changed code." : null);
-    tile(2, suite ? (suite.status === "done" ? "green" : "red") : "", suite ? words((suite.facts || {}).outcome) : null,
+      green ? (onMachine(green) ? "Checked on the developer machine by the referee (no AI)." : "Checked in the sandbox on the changed code.") : null);
+    tile(2, suite ? (suite.status === "done" ? "green" : "red") : "", suite ? words((suite.facts || {}).outcome) : held ? "Not run" : null,
       suite ? "Other tests" : "Other tests still pass",
-      suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "") : null);
-    tile(3, pull ? "green" : "", pull ? "PR " + pull : end ? words((end.facts || {}).verdict) : null,
-      pull ? "Draft pull request opened for an engineer" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
-      end && list((end.facts || {}).reason_codes).length ? "Why: " + list((end.facts || {}).reason_codes).map(words).join(", ") : null);
+      suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")
+        : held ? "Not run: the fix was held, so the full suite was skipped." : null);
+    tile(3, pull ? "green" : held ? "red" : "", pull ? "PR " + pull : held ? "Held" : end ? words((end.facts || {}).verdict) : null,
+      pull ? "Draft pull request opened for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
+      held ? count((held.facts || {}).problems, "problem") + " from the second-pass review, listed in the comment on the ticket."
+        : end && list((end.facts || {}).reason_codes).length ? "Why: " + list((end.facts || {}).reason_codes).map(reason).join(", ") : null);
   }
 
   function part(id, kind, mark, sub) {

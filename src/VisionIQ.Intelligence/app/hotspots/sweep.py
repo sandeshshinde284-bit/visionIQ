@@ -19,6 +19,7 @@ import structlog
 from psycopg.types.json import Jsonb
 
 from app.hotspots.scoring import ROOT_AREA, SCORING_VERSION, AreaActivity, ScoredArea, score
+from app.knowledge.landed import LANDED_CHANGE
 
 Trigger = Literal["schedule", "on_demand"]
 # Work-item types that count as incidents. A ticket whose type is not recorded also counts:
@@ -46,6 +47,7 @@ WITH changes AS (
     ) AS a
     WHERE coalesce(si.latest_source_updated_at, cs.observed_at)
           >= now() - make_interval(days => %(window)s)
+      AND {LANDED_CHANGE}
 ),
 fixes AS (
     SELECT l.source_instance, l.project_id, l.repository_id, l.ticket_id,

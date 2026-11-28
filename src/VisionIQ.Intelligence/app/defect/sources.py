@@ -29,6 +29,8 @@ class HistoricalFix:
     paths: tuple[str, ...]
     # How the ticket-to-fix link itself was established (LRN-04).
     link: Literal["explicit", "inferred"] = "explicit"
+    # Commits known to carry the fix (merge commit included), to check it is in the base.
+    commits: tuple[str, ...] = ()
 
 
 class FixSources(Protocol):
@@ -104,13 +106,28 @@ LIMIT 1
 # The match is on the full path (case and a leading slash aside), not on the file name: a fix in
 # another repository that touched a file called utils.py is not history of this area.
 _PATH = "lower(ltrim(replace(p.path, chr(92), '/'), '/'))"
+# Each fix once (a pull request has a link per commit), most recent first, explicit links preferred.
 HISTORICAL_FIXES_SQL = f"""
-SELECT l.ticket_id, cs.fix_kind, cs.fix_id, l.source_classification, cs.paths[1:200]
-{_FIX_JOIN}
-  AND t.item_key <> %(self)s
-  AND jsonb_array_length(l.revert_commit_shas) = 0
-  AND EXISTS (SELECT 1 FROM unnest(cs.paths) AS p(path) WHERE {_PATH} = ANY(%(files)s))
-ORDER BY coalesce(t.latest_source_updated_at, l.last_seen_at) DESC, cs.fix_id
+SELECT ticket_id, fix_kind, fix_id, source_classification, paths,
+       CASE WHEN fix_kind = 'commit' THEN ARRAY[fix_id] ELSE ARRAY(
+           SELECT DISTINCT lower(own.commit_sha) FROM evidence.ticket_fix_links AS own
+           WHERE own.source_instance = fixes.source_instance
+             AND own.project_id = fixes.project_id
+             AND own.repository_id = fixes.repository_id
+             AND own.pull_request_id = fixes.fix_id AND own.commit_sha IS NOT NULL
+           ORDER BY 1 LIMIT 50) END AS commits
+FROM (
+    SELECT DISTINCT ON (cs.fix_kind, cs.fix_id)
+           l.ticket_id, cs.fix_kind, cs.fix_id, l.source_classification, cs.paths[1:200] AS paths,
+           coalesce(t.latest_source_updated_at, l.last_seen_at) AS updated,
+           cs.source_instance, cs.project_id, cs.repository_id
+    {_FIX_JOIN}
+      AND t.item_key <> %(self)s
+      AND jsonb_array_length(l.revert_commit_shas) = 0
+      AND EXISTS (SELECT 1 FROM unnest(cs.paths) AS p(path) WHERE {_PATH} = ANY(%(files)s))
+    ORDER BY cs.fix_kind, cs.fix_id, updated DESC, l.source_classification = 'explicit' DESC
+) AS fixes
+ORDER BY updated DESC, fix_id
 LIMIT {MAX_HISTORICAL_FIXES}
 """
 
@@ -241,6 +258,7 @@ class PostgresFixSources:
                 f"PR {fix_id}" if kind == "pull_request" else f"commit {fix_id[:12]}",
                 tuple(paths),
                 "inferred" if classification == "inferred" else "explicit",
+                tuple(commits or ()),
             )
-            for ticket_id, kind, fix_id, classification, paths in rows
+            for ticket_id, kind, fix_id, classification, paths, commits in rows
         ]

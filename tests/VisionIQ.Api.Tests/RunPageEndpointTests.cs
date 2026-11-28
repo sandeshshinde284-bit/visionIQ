@@ -44,6 +44,19 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
     }
 
     [Fact]
+    public void A_held_fix_and_the_machines_own_test_runs_are_shown()
+    {
+        var html = RunPageHtml.Render("n0nce");
+
+        Assert.Contains("case \"fix_held\"", html, StringComparison.Ordinal);
+        Assert.Contains("The fix was held for an engineer; no pull request was opened", html, StringComparison.Ordinal);
+        Assert.Contains("local_fix_held:", html, StringComparison.Ordinal);
+        Assert.Contains("Checked on the developer machine by the referee (no AI).", html, StringComparison.Ordinal);
+        Assert.Contains("case \"no_machine_listening\"", html, StringComparison.Ordinal);
+        Assert.Contains("is the agent running and signed in to gcloud?", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task The_page_is_not_cached_indexed_or_framed_and_runs_only_its_own_script()
     {
         var reader = new FakeReader(new RunPageHeader(Run, Tenant, Now));

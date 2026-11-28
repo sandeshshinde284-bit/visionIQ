@@ -429,6 +429,24 @@ class Workspace:
     def tree_sha(self, commit: str) -> str:
         return self._git("candidate", "rev-parse", f"{commit}^{{tree}}").strip()
 
+    def contains(self, commit: str) -> bool | None:
+        """Whether ``commit`` is in the base's history: True, False, or None when this workspace
+        cannot tell (only the base commit was downloaded, without its history). A commit the
+        full clone does not hold is on no branch that reaches the base, so it is not in it."""
+        if not re.fullmatch(r"[0-9a-fA-F]{7,64}", commit):
+            return None
+        if self._git("candidate", "rev-parse", "--is-shallow-repository", check=False).strip() != (
+            "false"
+        ):
+            return None
+        full = self._git(
+            "candidate", "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}", check=False
+        ).strip()
+        if not full:
+            return False
+        common = self._git("candidate", "merge-base", full, self.base_sha, check=False).strip()
+        return common == full
+
     def bundle(self, target: Path, branch: str) -> str:
         """Write the candidate commit as a git bundle; returns the file's SHA-256."""
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -27,24 +27,29 @@ param(
     [string]$Bucket,
     [string]$RepoPath,
     [string]$RepositoryId,
-    [string]$TaskName = 'VisionIQ local agent',
+    [string]$TaskName = 'VisionIQ-Agent',
     [string]$LogDir = (Join-Path $env:SystemDrive 'viq\logs'),
     [switch]$StartNow,
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'visioniq-local-agent.functions.ps1')
+# Names the task had before; removed on install and uninstall.
+$OldTaskNames = @('VisionIQ local agent')
+
+function Remove-AgentTask([string]$name) {
+    if (-not (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { return $false }
+    if ($PSCmdlet.ShouldProcess($name, 'Stop and remove the scheduled task')) {
+        Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false
+        Write-Host "Removed the scheduled task '$name'."
+    }
+    return $true
+}
 
 if ($Uninstall) {
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        if ($PSCmdlet.ShouldProcess($TaskName, 'Stop and remove the scheduled task')) {
-            Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-            Write-Host "Removed the scheduled task '$TaskName'."
-        }
-    } else {
-        Write-Host "No scheduled task '$TaskName'."
-    }
+    $found = @(@($TaskName) + $OldTaskNames | Select-Object -Unique | Where-Object { Remove-AgentTask $_ })
+    if (-not $found) { Write-Host "No scheduled task '$TaskName'." }
     # Stopping the task does not stop the agent process it started.
     $running = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
         Where-Object { $_.CommandLine -match 'start-agent\.ps1|visioniq-local-agent\.ps1' -and $_.ProcessId -ne $PID })
@@ -90,6 +95,7 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 
+foreach ($old in $OldTaskNames | Where-Object { $_ -ne $TaskName }) { $null = Remove-AgentTask $old }
 if ($PSCmdlet.ShouldProcess($TaskName, "Register a scheduled task at sign-in of $user")) {
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
         -Principal $principal -Description 'VisionIQ local agent (scripts/visioniq-local-agent): fixes VisionIQ tasks.' -Force | Out-Null

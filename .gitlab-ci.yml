@@ -426,7 +426,7 @@ deploy-visioniq-indexing-job:
         --vpc-connector "${VPC_CONNECTOR}"
         --vpc-egress "private-ranges-only"
         --command "sh"
-        --args="-c,python -m app.knowledge.index_cli && python -m app.knowledge.lessons_cli"
+        --args="-c,python -m app.knowledge.index_cli && python -m app.knowledge.lessons_cli && python -m app.hotspots.cli --scheduled"
         --task-timeout "${INDEXING_JOB_TIMEOUT}"
         --max-retries 0
         --labels "${SERVICE_LABELS}"

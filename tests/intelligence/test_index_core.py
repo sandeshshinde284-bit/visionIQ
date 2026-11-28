@@ -324,6 +324,68 @@ def test_visioniq_own_pull_requests_are_searchable_only_once_merged():
     ]
 
 
+def test_abandoned_pull_requests_and_visioniq_draft_commits_are_not_searchable():
+    from app.knowledge.extract import extract
+
+    def pull_request(**changes) -> list[str]:
+        record = {
+            "id": 52,
+            "title": "Railcard list: keep NONE selected",
+            "description": "Changes RailcardList.vue.",
+            "sourceBranch": "refs/heads/feature/railcard",
+            "status": "completed",
+            **changes,
+        }
+        return [s.text for s in extract("pull_request", record).sections if s.text]
+
+    def commit(message: str) -> list[str]:
+        record = {"commitId": "a" * 40, "comment": message}
+        return [s.text for s in extract("commit", record).sections if s.text]
+
+    assert pull_request(status="abandoned") == []
+    assert pull_request(status="active") == ["Changes RailcardList.vue."]  # in review: discussion
+    assert pull_request() == ["Changes RailcardList.vue."]
+    draft = "[VisionIQ draft] #4321 Continue stays disabled\n\nProposed by VisionIQ. Not reviewed."
+    assert commit(draft) == []
+    merged = "Merged PR 52: Enable Continue for NONE"
+    assert commit(merged) == [merged]
+
+
+def test_every_reader_of_fix_history_counts_only_changes_that_landed():
+    from app.brief import history
+    from app.defect import sources
+    from app.hotspots import sweep
+    from app.knowledge import lesson_store, retrieval
+    from app.knowledge.landed import LANDED_CHANGE
+
+    readers = {
+        "brief fixes": history.FIXES_SQL,
+        "brief activity": history.ACTIVITY_SQL,
+        "brief unreadable fixes": history.ALL_FIXES_SQL,
+        "brief predicted files": history.FIX_PATHS_SQL,
+        "similar past fixes": sources.HISTORICAL_FIXES_SQL,
+        "code-path search": retrieval.CODE_PATH_SQL,
+        "lessons": lesson_store.QUALIFYING_SQL,
+        "hotspots": sweep.ACTIVITY_SQL,
+    }
+    assert [name for name, sql in readers.items() if LANDED_CHANGE not in sql] == []
+    assert "'completed'" in LANDED_CHANGE and "workflow.fix_pull_requests" in LANDED_CHANGE
+
+
+def test_past_fix_queries_return_each_fix_once():
+    from app.brief import history
+    from app.defect import sources
+
+    assert "DISTINCT ON (l.ticket_id, cs.fix_kind, cs.fix_id)" in history.FIXES_SQL
+    assert "DISTINCT ON (cs.fix_kind, cs.fix_id)" in sources.HISTORICAL_FIXES_SQL
+
+
+def test_a_changed_index_policy_re_reads_every_item():
+    from app.knowledge.chunking import CHUNKER_VERSION
+
+    assert CHUNKER_VERSION == "chunker-v2"
+
+
 def test_each_indexing_thread_opens_its_own_vertex_session(monkeypatch):
     # A requests session is not safe to share between threads: workers open their own; the main
     # thread keeps the one opened at start (so a missing login fails before any work).

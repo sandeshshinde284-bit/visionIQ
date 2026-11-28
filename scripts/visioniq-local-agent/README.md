@@ -48,7 +48,7 @@ pull request for an incomplete fix (`draft_pr_on_incomplete`, as KIOSK_TVM does)
 
 ## Keeping the agent running
 
-`install-autostart.ps1` registers a scheduled task, **VisionIQ local agent**, for the current
+`install-autostart.ps1` registers a scheduled task, **VisionIQ-Agent** (Task Scheduler, not Services), for the current
 Windows user. No administrator rights are needed.
 
 - It runs `start-agent.ps1` at sign-in, while the user is signed in, as the user, so it uses the
@@ -60,23 +60,32 @@ Windows user. No administrator rights are needed.
   sharing the folder; Windows frees the lock when the agent ends, even when it is killed. In the
   same session, an agent already running when the task starts is waited for, not doubled; when the
   folder is in use from another session, the supervisor tries again every 10 minutes.
+- The agent ends at its next poll when its supervisor has stopped (for example
+  `Stop-ScheduledTask`), so no agent keeps running unwatched. A task in progress is finished first.
 - It runs as the signed-in user and stops at sign-out: this is not yet an unattended service. It
   depends on that user's Claude Code and gcloud sign-ins (a VM would run it as a service).
 - Environment variables the agent needs (step 5's `OTEL_RESOURCE_ATTRIBUTES`) must be **user**
   environment variables (System Properties, or `setx`): the task does not see variables set only
   in a terminal.
-- Logs go to `C:\viq\logs`: `supervisor.log` (starts and stops; over 1 MB it moves to
+- Logs go to `C:\viq\logs`: `supervisor.log` (the supervisor's own start and stop, and each agent start; over 1 MB it moves to
   `supervisor.old.log`) and one `agent-<date>-<time>.log` and `.err` per start. Agent logs older
   than 14 days are removed.
 - When the agent cannot read the bucket it says so in its log every 10 minutes, for example
   `WARNING: cannot read gs://<bucket> (signed_out): run gcloud auth login as this Windows user`.
   gcloud's sign-in expires; until it is renewed, no task is picked up.
+- While it can read the bucket, the agent writes a heartbeat every 5 minutes
+  (`fix-agents/<repository>/<agent id>.json`). When a task is handed out and no agent has checked
+  in for 15 minutes, the run page says so at once, and the ticket comment says why if the wait
+  ends. The cloud's service account needs to list objects in the bucket for this
+  (`storage.objects.list`); without it, the check is skipped.
+- To see why Windows stopped the task, turn on Task Scheduler's history once (administrator):
+  `wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true`.
 - A laptop that sleeps pauses the agent. Keep it awake while tickets may come in, or move the agent
   to a cloud VM.
 
 | To | Run |
 | --- | --- |
-| See whether it is running | `Get-ScheduledTask -TaskName 'VisionIQ local agent' \| Get-ScheduledTaskInfo` |
+| See whether it is running | `Get-ScheduledTask -TaskName 'VisionIQ-Agent' \| Get-ScheduledTaskInfo` |
 | Read what it is doing | `Get-Content (Get-ChildItem C:\viq\logs\agent-*.log \| Sort-Object LastWriteTime \| Select-Object -Last 1) -Wait` |
 | Check the setup without changing anything | `.\install-autostart.ps1 -Bucket ... -RepoPath ... -RepositoryId ... -WhatIf` |
 | Stop it and remove the task | `.\install-autostart.ps1 -Uninstall` |
@@ -111,7 +120,14 @@ time.
 
 ## Reading the whole ticket
 
-The fix task carries the ticket's text, VisionIQ's brief, similar past fixes and the rules. With
+The fix task carries the ticket's text, VisionIQ's brief, similar past fixes and the rules. Similar
+past fixes are only fixes that are in the code being fixed: one merged after the task's base commit,
+or only on another branch, is left out by the cloud and again by the agent (`git merge-base
+--is-ancestor`), since for a defect that fix solved it would be the answer. Each fix is listed once.
+Comments VisionIQ itself posted on the ticket (they carry the `visioniq-brief` marker) are not
+evidence, and Claude Code is told so.
+
+With
 a token saved by `set-ado-token.ps1`, Claude Code can also read, through Microsoft's Azure DevOps MCP server
 (`@azure-devops/mcp@2.11.1`, fetched by `npx` on first use): the work item's fields and acceptance
 criteria, its comments, attachments and screenshots, its revisions and linked work items, and the
@@ -175,9 +191,14 @@ always true, and set aside the brief's warning that a case had to stay blocked, 
 Then a second-pass review: another Claude Code call, which may not edit anything, reviews the
 diff as a strict reviewer: always-true conditions, cases the ticket does not mention, rules
 without a real test, a narrower change. It gets the fix's tests and rules, but not the fixer's own
-explanation, so it judges the code rather than the argument. If it finds problems, the fix goes
-back once to the same session, and is reviewed again. When it still has concerns the whole suite
-is not run: the fix is held anyway, and the referee's time is saved.
+explanation, so it judges the code rather than the argument. It may read the code and its history
+(`git show`, `git log`, `git blame`) and run the fix's tests with the project's runner, so a test
+it calls unable to fail is one it ran. Each finding names the change it would make instead. If it
+finds problems, the fix goes back to the same session with them, at most `-MaxRevisions` times
+(default 2), and is reviewed again each time; the revision is told to make the proposed change, and
+never to answer a finding with an always-true condition, a deleted check or a test that cannot
+fail. When it still has concerns the whole suite is not run: the fix is held anyway, and the
+referee's time is saved.
 
 For each confirmed rule the referee (no AI) records how its test ran on the original code and with
 the fix: `PASS`, `FAIL`, `SKIPPED`, `NOT_RUN`, or `ERROR` (it passed, but the test run exited with
@@ -192,15 +213,20 @@ ends and the ticket comment lists why), when:
 
 - the result does not say it followed `fix-quality-v1` (an agent without these checks);
 - the review is missing, could not be made (no readable answer, out of time) or still has concerns
-  after the fix went back once (an "ok" that lists findings counts as concerns);
+  after the fix was revised (an "ok" that lists findings counts as concerns);
 - a RISK advice of the brief was neither shown to still hold nor shown not to apply (its id must
   appear in a rule's `source`);
 - a behaviour said to hold has no test among the fix's tests, or its test did not pass both on the
   original code and with the fix.
 
 A held fix ends the run, also with the cloud backup on: the cloud fixer is not run in its place.
-The ticket comment starts with how many problems there were, lists the first 8, and says where the
-fix is (`fix-results/<run>/result.json` in the fix-task bucket).
+Its reason is `local_fix_held`, so the ticket comment says a machine made a fix and the review held
+it. The comment starts with how many problems there were, lists the first 8 in full (a finding may
+be up to 1,500 characters), and says where the fix is (`fix-results/<run>/result.json` in the
+fix-task bucket). The run page shows the hold and the referee's red and green from the machine.
+
+Roll out the longer findings **cloud first**: a cloud that is not updated refuses a finding over 600
+characters, so update the cloud before the agents.
 
 A rule found not to hold today is a note on the pull request, with its reason. When that rule is a
 RISK advice of the brief, the note is a **warning at the top** of the pull request: the reviewer

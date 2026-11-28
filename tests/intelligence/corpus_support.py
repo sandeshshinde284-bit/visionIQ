@@ -85,8 +85,41 @@ class Corpus:
             )
         return item
 
-    def fix(self, ticket: str, pr: str, paths: list[str], reverted: bool = False) -> None:
+    def pull_request(self, pr: str, status: str = "completed") -> str:
+        """The pull request's evidence item, with the status Azure DevOps reported. Left
+        unverified so the search index never reads it: only its status matters to these tests."""
+        item = self.key("pull_request", pr)
+        with psycopg.connect(conninfo("API")) as conn:
+            conn.execute(
+                "INSERT INTO evidence.source_items (item_key, provider, source_instance, "
+                "project_id, repository_id, kind, external_id, latest_revision_id, "
+                "latest_source_updated_at, first_observed_at, last_observed_at) VALUES "
+                "(%s, 'azure_devops', %s, 'Payments', 'repo-1', 'pull_request', %s, '1', now(), "
+                "now(), now()) ON CONFLICT (item_key) DO NOTHING",
+                (item, self.org, pr),
+            )
+            conn.execute(
+                "INSERT INTO evidence.source_revisions (item_key, provider_revision_id, "
+                "source_updated_at, observed_at, content_sha256, source_url, "
+                "retrieved_under_principal, redacted_payload, redaction_version, "
+                "normalizer_version, raw_snapshot_uri, archive_status) VALUES (%s, '1', now(), "
+                "now(), repeat('0', 64), 'https://x', 't', %s, 'v', 'v', 'gs://t/x', 'ARCHIVED') "
+                "ON CONFLICT (item_key, provider_revision_id) DO UPDATE SET "
+                "redacted_payload = EXCLUDED.redacted_payload",
+                (item, json.dumps({"kind": "pull_request", "status": status})),
+            )
+        return item
+
+    def fix(
+        self,
+        ticket: str,
+        pr: str,
+        paths: list[str],
+        reverted: bool = False,
+        status: str = "completed",
+    ) -> None:
         """An explicit ticket -> PR fix link and the files that PR changed."""
+        provenance = self.pull_request(pr, status)
         with psycopg.connect(conninfo("API")) as conn:
             conn.execute(
                 "INSERT INTO evidence.ticket_fix_links (association_key, source_instance, "
@@ -104,7 +137,7 @@ class Corpus:
                 "INSERT INTO evidence.fix_change_sets (source_instance, project_id, repository_id, "
                 "fix_kind, fix_id, paths, provenance_item_key, observed_at) "
                 "VALUES (%s, 'Payments', 'repo-1', 'pull_request', %s, %s, %s, now())",
-                (self.org, pr, paths, "a" * 64),
+                (self.org, pr, paths, provenance),
             )
 
     def read(self, uri: str) -> bytes:
