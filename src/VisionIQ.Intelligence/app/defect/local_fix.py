@@ -108,6 +108,28 @@ class LocalAgent(_Model):
     turns: int = Field(default=0, ge=0)
 
 
+class LocalRule(_Model):
+    """A behaviour the fix must leave as it is (A9), and how the machine checked it. The brief's
+    RISK advice is unverified, so it is checked against the code, not taken as a requirement:
+    "confirmed" names the test that proves it still holds; "not_confirmed" says why not."""
+
+    rule: _Line
+    # Where it comes from: an advice id ("ADV-002"), "ticket", "code" or "history".
+    source: _Short = ""
+    holds: Literal["confirmed", "not_confirmed"]
+    test_id: _Name | None = None
+    reason: _Line = ""
+
+
+class LocalReview(_Model):
+    """A second Claude Code call that reviewed the diff as a strict reviewer before the result was
+    written (A9): "concerns" lists what it found; "revised" says the fix went back once."""
+
+    verdict: Literal["ok", "concerns"]
+    findings: list[_Line] = Field(default_factory=list, max_length=6)
+    revised: bool = False
+
+
 class LocalFixResult(_Model):
     """What the helper on the machine sends back for one task."""
 
@@ -122,9 +144,53 @@ class LocalFixResult(_Model):
     changes: list[LocalChange] = Field(default_factory=list, max_length=MAX_FILES)
     scenarios: list[_Line] = Field(default_factory=list, max_length=6)
     uncovered: list[_Line] = Field(default_factory=list, max_length=6)
+    # A9: absent from results of agents before A9, so both are optional.
+    rules: list[LocalRule] = Field(default_factory=list, max_length=12)
+    review: LocalReview | None = None
     suite: LocalSuite | None = None
     machine: LocalMachine
     agent: LocalAgent
+
+
+def rule_findings(
+    result: LocalFixResult, risk_advice: Sequence[tuple[str, str]], clean: Callable[[str], str]
+) -> list[str]:
+    """What the reviewer of the pull request must know about the behaviours the fix had to keep
+    (A9): a RISK advice the machine did not say it checked, a rule said to be tested by a test the
+    fix does not have, a rule found not to hold and why, and the independent review's findings.
+    Every line from the machine is cleaned (it goes on the pull request).
+
+    Found on 117024 (run 0b1a20f3): the brief warned that ineligible railcards must stay
+    disabled; Claude Code called that "another defect", and its always-true condition broke it.
+    """
+    if result.status != "fixed":
+        return []
+    lines: list[str] = []
+    named = {test_id for test in result.tests for test_id in test.test_ids}
+    checked = {rule.source.strip().upper() for rule in result.rules}
+    for advice_id, statement in risk_advice:
+        if advice_id and advice_id.strip().upper() not in checked:
+            lines.append(
+                f"Not checked: the brief's risk {advice_id} ({clean(statement) or 'withheld'}) "
+                "was not said to still hold after the fix."
+            )
+    for rule in result.rules:
+        text = clean(rule.rule) or "a rule (its text was withheld)"
+        if rule.holds == "confirmed" and (not rule.test_id or rule.test_id not in named):
+            lines.append(
+                f"Not proven: {text} was said to still hold, but no test of the fix checks it."
+            )
+        elif rule.holds == "not_confirmed":
+            lines.append(
+                f"Not taken as a rule: {text} ({clean(rule.reason) or 'no reason given'})."
+            )
+    if result.review is not None and result.review.verdict == "concerns":
+        lines.extend(
+            f"Independent review: {clean(finding) or 'a finding (its text was withheld)'}"
+            for finding in result.review.findings
+            if finding.strip()
+        )
+    return lines
 
 
 def parse_result(raw: bytes, run_id: str, base_sha: str) -> tuple[LocalFixResult | None, str]:

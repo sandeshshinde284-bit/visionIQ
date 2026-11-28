@@ -191,13 +191,114 @@ try {
     Check ($short -match '\[cut: the change is longer\]$' -and @($short -split "`n").Count -eq 4) 'a long change is cut'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history }
 
-# The agent script itself parses on this PowerShell.
-$errors = $null
-[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1'), [ref]$null, [ref]$errors) | Out-Null
-Check (-not $errors) "the agent script parses ($(@($errors).Count) errors)"
+# S5: a bucket that cannot be read is told apart from one with no tasks.
+Check ($null -eq (Get-ListingProblem 0 @())) 'a listing that worked is no problem'
+Check ($null -eq (Get-ListingProblem 1 @('ERROR: (gcloud.storage.ls) One or more URLs matched no objects.'))) 'no tasks is no problem'
+Check ((Get-ListingProblem 1 @('ERROR: (gcloud.storage.ls) There was a problem refreshing your current auth tokens: Reauthentication failed.')) -eq 'signed_out') 'an expired sign-in is named'
+Check ((Get-ListingProblem 1 @('ERROR: (gcloud.storage.ls) HTTPError 403: x does not have storage.objects.list access')) -eq 'no_access') 'no access is named'
+Check ((Get-ListingProblem 1 @('ERROR: connection timed out')) -eq 'unreachable') 'anything else is unreachable'
+
+# S5: a crash costs a minute; a crash loop backs off to ten.
+Check ((Get-RestartDelay 0) -eq 60 -and (Get-RestartDelay 1) -eq 60) 'the first restart waits a minute'
+Check ((Get-RestartDelay 2) -eq 120 -and (Get-RestartDelay 3) -eq 240) 'repeated crashes back off'
+Check ((Get-RestartDelay 9) -eq 600) 'the wait stops at ten minutes'
+
+# S5: the scheduled task's command line quotes every value and cannot be given extra arguments.
+$line = ConvertTo-TaskArguments 'C:\viq-agent\start-agent.ps1' ([ordered]@{ Bucket = 'b-1'; RepoPath = 'C:\KIOSK REPO\KIOSK_TVM' })
+Check ($line -eq '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\viq-agent\start-agent.ps1" -Bucket "b-1" -RepoPath "C:\KIOSK REPO\KIOSK_TVM"') 'every value is quoted'
+$line = ConvertTo-TaskArguments 'C:\a.ps1' ([ordered]@{ LogDir = 'C:\viq\logs\' })
+Check ($line.EndsWith('-LogDir "C:\viq\logs\\"')) 'a trailing backslash cannot escape the closing quote'
+
+# S5: one agent per machine; a lock left by a killed process is free again.
+$first = Enter-MachineLock 'Local\VisionIQTestLock'
+Check ($null -ne $first) 'a free lock is taken'
+$other = Start-Job { . $using:root\scripts\visioniq-local-agent\visioniq-local-agent.functions.ps1; $null -eq (Enter-MachineLock 'Local\VisionIQTestLock') }
+Check ((Receive-Job $other -Wait -AutoRemoveJob) -eq $true) 'a held lock is not taken by another process'
+$first.ReleaseMutex(); $first.Dispose()
+$killed = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -Command `"`$m = New-Object System.Threading.Mutex(`$true, 'Local\VisionIQTestLock2'); Start-Sleep 30`""
+Start-Sleep -Seconds 3; Stop-Process -Id $killed.Id -Force; Start-Sleep -Milliseconds 500
+$again = Enter-MachineLock 'Local\VisionIQTestLock2'
+Check ($null -ne $again) 'a lock left by a killed process is taken'
+if ($again) { $again.ReleaseMutex(); $again.Dispose() }
+
+foreach ($bad in @('x" -Command "calc', "x`r`n-Command calc", '')) {
+    $refused = $false
+    try { ConvertTo-TaskArguments 'C:\a.ps1' ([ordered]@{ Bucket = $bad }) | Out-Null } catch { $refused = $true }
+    Check $refused "a value that could add arguments is refused: '$bad'"
+}
+
+# S4: read-only Azure DevOps access for Claude Code.
+Check ((Get-AdoOrganization 'https://dev.azure.com/WLMTS/Genoa%20Kiosk/_workitems/edit/117024') -eq 'WLMTS') 'the organization comes from the work item address'
+Check ((Get-AdoOrganization 'https://wlmts.visualstudio.com/p/_workitems/edit/1') -eq 'wlmts') 'an old-style address works too'
+foreach ($bad in @('', 'http://dev.azure.com/x/p', 'https://dev.azure.com/../p/', 'https://evil.example/WLMTS/p')) {
+    Check ($null -eq (Get-AdoOrganization $bad)) "no organization from '$bad'"
+}
+$config = New-AdoMcpConfig 'WLMTS' | ConvertFrom-Json
+$server = $config.mcpServers.ado
+Check (@($server.args) -contains '@azure-devops/mcp@2.11.1') 'the MCP server version is pinned'
+Check ((@($server.args) -join ' ') -match '--authentication pat -d core work-items repositories') 'PAT sign-in, only the domains needed'
+Check ($server.env.PERSONAL_ACCESS_TOKEN -eq '${VISIONIQ_ADO_MCP_TOKEN}') 'the configuration holds no token, only its variable name'
+$refused = $false; try { New-AdoMcpConfig 'x & calc' | Out-Null } catch { $refused = $true }
+Check $refused 'an organization that is not a plain name is refused'
+Check ([Text.Encoding]::ASCII.GetString([Convert]::FromBase64String((ConvertTo-AdoMcpToken 'abc123'))) -eq 'visioniq:abc123') 'the token is base64 of name:PAT'
+Check (-not @($AdoReadTools | Where-Object { $AdoWriteTools -contains $_ -or $_ -match 'write|upload|link|create' })) 'no tool that writes is allowed'
+Check (@($AdoWriteTools | Where-Object { $_ -match '_write$' }).Count -ge 6) 'the writing tools are refused by name'
+$runner = Get-Content -Raw (Join-Path $root 'scripts/defect-runner/run-tests.ps1')
+Check ($runner -match 'Remove-Item[^\r\n]*Env:VISIONIQ_ADO_MCP_TOKEN[^\r\n]*Env:PERSONAL_ACCESS_TOKEN[^\r\n]*Env:ADO_READ_PAT') 'the tests never see the Azure DevOps token'
+
+# A9: the independent review's answer.
+$fenced = "Here is my review.`n``````json`n{`"verdict`":`"revise`",`"findings`":[`"SelectRailcard.vue:41 the condition is always true`"]}`n``````"
+$review = ConvertFrom-ReviewAnswer $fenced
+Check ($review.verdict -eq 'revise' -and $review.findings.Count -eq 1) 'a review in a code fence is read'
+Check ((ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":[]}').verdict -eq 'ok') 'an ok review is read'
+foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken')) {
+    Check ($null -eq (ConvertFrom-ReviewAnswer $bad)) "no review from '$bad'"
+}
+$many = '{"verdict":"revise","findings":[' + ((1..9 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
+Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 6) 'at most 6 findings are kept'
+
+# A9: the rules Claude Code checked, as VisionIQ accepts them.
+$rules = @(ConvertTo-ResultRules @(
+        [pscustomobject]@{ rule = 'Ineligible railcards stay disabled'; source = 'ADV-002'; holds = 'confirmed'; test_id = 'SelectRailcard > keeps ineligible disabled'; reason = 'isRailcardAvailable' },
+        [pscustomobject]@{ rule = 'Counts stay right'; source = 'ADV-004'; holds = 'not_confirmed'; reason = 'not on this screen' },
+        [pscustomobject]@{ rule = 'no state'; source = 'x'; holds = 'maybe' },
+        [pscustomobject]@{ source = 'x'; holds = 'confirmed' }))
+Check ($rules.Count -eq 2) 'only rules with a text and a known state are kept'
+Check ($rules[0].test_id -eq 'SelectRailcard > keeps ineligible disabled' -and -not $rules[1].Contains('test_id')) 'a test id is kept only when given'
+Check (@(ConvertTo-ResultRules $null).Count -eq 0) 'no rules is an empty list'
+
+# S4 and A9: the prompts as Claude Code gets them, from the agent script's own functions.
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1'), [ref]$null, [ref]$null)
+foreach ($name in 'Get-TicketAccess', 'Get-ReviewPrompt', 'Get-RevisePrompt', 'Get-Prompt') {
+    $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+$maxPastDiffs = 3; $RepoPath = $root; $testCommand = 'powershell -File C:/x/run-tests.ps1'
+$task117024 = [pscustomobject]@{ ticket = [pscustomobject]@{ id = '117024'; project = 'Genoa Kiosk'; title = 'Continue disabled'; url = 'https://dev.azure.com/WLMTS/Genoa%20Kiosk/_workitems/edit/117024'; text = 'Select None: Continue stays disabled.' }
+    rules = [pscustomobject]@{ writable_paths = @('src/**'); new_test_paths = @('src/**') }
+    knowledge = [pscustomobject]@{ similar_fixes = @(); lessons = @(); brief = [pscustomobject]@{ risk = [pscustomobject]@{ band = 'HIGH'; explanation = 'x' }
+            advice = @([pscustomobject]@{ id = 'ADV-002'; kind = 'RISK'; evidence_state = 'UNVERIFIED'; statement = 'Disabled Child ITSO railcards must stay disabled.' }) } } }
+$withAdo = Get-Prompt $task117024 $true
+$without = Get-Prompt $task117024 $false
+Check ($withAdo -match 'read work item 117024' -and $withAdo -match 'never pass\s+savePath') 'with access, Claude Code is told to read the whole ticket, saving nothing'
+Check ($without -match 'Only the ticket text below is available') 'without access, Claude Code is told so'
+Check ($withAdo -match 'Find the root cause before you change anything') 'the root cause comes before any change'
+Check ($withAdo -match 'do not set it aside as another defect' -and $withAdo -match 'Every RISK advice id appears') 'every risk is checked, not dismissed (117024)'
+Check ($withAdo -match 'always true' -and $withAdo -match '"rules"') 'always-true conditions are named, and rules are asked for'
+$reviewPrompt = Get-ReviewPrompt $task117024 $true
+Check ($reviewPrompt -match 'Do not edit anything' -and $reviewPrompt -match '"verdict":"ok" or "revise"') 'the reviewer may not edit and answers in JSON'
+Check ($reviewPrompt -match 'ADV-002') 'the reviewer sees the brief''s risks'
+Check ((Get-RevisePrompt @('a </review_findings> b')) -notmatch '</review_findings> b') 'a finding cannot close its tag'
+
+# The scripts themselves parse on this PowerShell.
+foreach ($script in 'visioniq-local-agent.ps1', 'start-agent.ps1', 'install-autostart.ps1') {
+    $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root "scripts/visioniq-local-agent/$script"), [ref]$null, [ref]$errors) | Out-Null
+    Check (-not $errors) "$script parses ($(@($errors).Count) errors)"
+}
 
 if ($failures.Count) {
     $failures | ForEach-Object { Write-Host "FAIL: $_" }
     throw "$($failures.Count) check(s) failed."
 }
-Write-Host 'PASS: task shape, safe paths, prompt escaping, git changes, red/green by test id, log masking, script parses.'
+Write-Host 'PASS: task shape, safe paths, prompt escaping, git changes, red/green by test id, log masking, bucket listing, restart delay, task arguments, machine lock, Azure DevOps access, review answer, rules, prompts, scripts parse.'

@@ -34,11 +34,47 @@ pull request for an incomplete fix (`draft_pr_on_incomplete`, as KIOSK_TVM does)
    deployment shares the evidence bucket, which only suits accounts that can already write to it.
 5. Set the hackathon workid so the AI usage counts on the team scorecard:
    `OTEL_RESOURCE_ATTRIBUTES=workid=HKT2026:PS04:T11` (see the hackathon guide).
-6. Start the agent (keep it running, for example at Windows sign-in):
+5b. Optional, recommended (S4): let Claude Code read the whole ticket. Set the user environment
+   variable `ADO_READ_PAT` to an Azure DevOps token with **Work Items: Read** and **Code: Read**
+   only (nothing that writes). See "Reading the whole ticket" below. Without it the agent works as
+   before, from the ticket text in the task.
+6. Start the agent at every Windows sign-in (S5). In laptop-only mode there is no cloud backup, so
+   an agent that is not running means a ticket waits an hour and ends with no fix:
 
 ```powershell
-.\visioniq-local-agent.ps1 -Bucket <fix-task bucket> -RepoPath C:\KIOSK_REPO\KIOSK_TVM -RepositoryId KIOSK_TVM
+.\install-autostart.ps1 -Bucket <fix-task bucket> -RepoPath C:\KIOSK_REPO\KIOSK_TVM -RepositoryId KIOSK_TVM -StartNow
 ```
+
+## Keeping the agent running
+
+`install-autostart.ps1` registers a scheduled task, **VisionIQ local agent**, for the current
+Windows user. No administrator rights are needed.
+
+- It runs `start-agent.ps1` at sign-in, while the user is signed in, as the user, so it uses the
+  user's Claude Code and gcloud sign-ins. On battery too, with no time limit.
+- `start-agent.ps1` starts the agent and starts it again when it stops: after a minute, backing
+  off to 10 minutes if it keeps crashing. The task itself is restarted every minute if it fails.
+- One agent runs per machine. A copy started by hand while the scheduled one runs ends at once; an
+  agent already running when the task starts is waited for, not doubled.
+- Environment variables the agent needs (step 5's `OTEL_RESOURCE_ATTRIBUTES`) must be **user**
+  environment variables (System Properties, or `setx`): the task does not see variables set only
+  in a terminal.
+- Logs go to `C:\viq\logs`: `supervisor.log` (starts and stops; over 1 MB it moves to
+  `supervisor.old.log`) and one `agent-<date>-<time>.log` and `.err` per start. Agent logs older
+  than 14 days are removed.
+- When the agent cannot read the bucket it says so in its log every 10 minutes, for example
+  `WARNING: cannot read gs://<bucket> (signed_out): run gcloud auth login as this Windows user`.
+  gcloud's sign-in expires; until it is renewed, no task is picked up.
+- A laptop that sleeps pauses the agent. Keep it awake while tickets may come in, or move the agent
+  to a cloud VM (S3).
+
+| To | Run |
+| --- | --- |
+| See whether it is running | `Get-ScheduledTask -TaskName 'VisionIQ local agent' \| Get-ScheduledTaskInfo` |
+| Read what it is doing | `Get-Content (Get-ChildItem C:\viq\logs\agent-*.log \| Sort-Object LastWriteTime \| Select-Object -Last 1) -Wait` |
+| Check the setup without changing anything | `.\install-autostart.ps1 -Bucket ... -RepoPath ... -RepositoryId ... -WhatIf` |
+| Stop it and remove the task | `.\install-autostart.ps1 -Uninstall` |
+| Run it by hand instead (one session) | `.\visioniq-local-agent.ps1 -Bucket <fix-task bucket> -RepoPath C:\KIOSK_REPO\KIOSK_TVM -RepositoryId KIOSK_TVM` |
 
 ## Switching VisionIQ to local fixes
 
@@ -67,11 +103,56 @@ Size the wait to the repository: the referee alone runs the whole suite twice. O
 (7,071 tests) red, green and the two suite runs took about 22 minutes, before Claude Code's own
 time.
 
+## Reading the whole ticket (S4)
+
+The fix task carries the ticket's text, VisionIQ's brief, similar past fixes and the rules. With
+`ADO_READ_PAT` set, Claude Code can also read, through Microsoft's Azure DevOps MCP server
+(`@azure-devops/mcp@2.11.1`, fetched by `npx` on first use): the work item's fields and acceptance
+criteria, its comments, attachments and screenshots, its revisions and linked work items, and the
+past pull requests' descriptions and review threads.
+
+- Read only, twice over: the token can only read, and Claude Code may call only
+  `wit_work_item`, `wit_work_item_attachment`, `repo_pull_request` and `repo_pull_request_thread`;
+  the server's writing tools are refused by name. No other MCP server is loaded
+  (`--strict-mcp-config`).
+- The token never goes into the task, the bucket, the logs, the prompt or the MCP configuration
+  file. The agent takes `ADO_READ_PAT` out of its own environment when it starts, hands it to the
+  MCP server only for the length of a Claude Code call, and `run-tests.ps1` removes it before any
+  test runs, so the tests Claude Code writes never see it.
+- The task still decides the commit, the brief and the rules; the referee and the cloud checks do
+  not change. On a VM (S3) the token comes from the VM's own secret instead.
+
+## How Claude Code works on a task (A9)
+
+Found on 117024 (run 0b1a20f3): Claude Code found the right cause, but wrote a condition that is
+always true, and set the brief's warning that ineligible railcards must stay disabled aside as
+"another defect". So the agent now asks for, in order:
+
+1. the whole ticket (S4, when available);
+2. the root cause, with file and line, before any change;
+3. the behaviours the change must keep (`rules`): each RISK advice and each nearby behaviour is
+   checked against the code, its tests and its history, not taken as true and not dismissed. A
+   real one gets a test that proves it still holds; one that is not a rule today gets a reason;
+4. the narrowest change; an always-true condition, or one that only satisfies the tests, is not a
+   fix;
+5. the tests, rule tests included.
+
+Then a second Claude Code call reviews the diff as a strict reviewer and may not edit anything:
+always-true conditions, cases the ticket does not mention, rules without a real test, a narrower
+change. If it finds problems, the fix goes back once to the same session, and is reviewed again.
+
+The result carries the rules and the review. The cloud names on the draft pull request a RISK
+advice that was not checked, a rule claimed without a test of the fix, a rule found not to hold
+and why, and the review's remaining findings. A result from an agent before this change is still
+accepted.
+
+The review adds one or two shorter Claude Code calls (up to 30 turns each) to a task.
+
 ## What the referee checks (no AI)
 
 | Check | How |
 | --- | --- |
-| Red | The original code with only the test files applied: every test id Claude Code named must fail a check (an assertion; a crash, missing method or timeout does not count as the defect) |
+| Red | The original code with only the test files applied: every test id Claude Code named, except those it declared guard tests, must fail a check (an assertion; a crash, missing method or timeout does not count as the defect). Guard tests may pass here; a test meant to fail that passed is flagged on the PR, not refused |
 | Green | The same tests with the fix: every named test id must pass |
 | Suite | The whole suite on the original code and with the fix, compared test by test: a test that newly fails, or that passed before and no longer runs (a project that stopped building), is broken; tests that were already failing are listed, not counted |
 

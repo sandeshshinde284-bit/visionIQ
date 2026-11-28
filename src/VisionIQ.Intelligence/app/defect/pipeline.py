@@ -70,6 +70,7 @@ from app.defect.local_fix import (
     build_task,
     parse_result,
     pull_request_url,
+    rule_findings,
     wait_for_result,
     work_item_url,
 )
@@ -724,6 +725,11 @@ class _FixRun:
         # existing lines) of a test file whose existing tests the machine changed.
         self.changed_test_files: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = []
         self.uncovered_scenarios: tuple[str, ...] = ()
+        # (advice id, statement) of the brief's RISK advice sent in the fix task: the behaviours the
+        # machine must say it checked still hold (A9).
+        self._task_risk_advice: list[tuple[str, str]] = []
+        # What the pull request must say about those behaviours and the independent review.
+        self.rule_notes: tuple[str, ...] = ()
         self._scope_ms = 0  # how long reading the brief's predicted files took (start-up, L5)
         # The whole suite on the original code, (its run, its cases): run once per run, not per
         # attempt, since the original code does not change between attempts.
@@ -961,6 +967,11 @@ class _FixRun:
         except Exception as error:  # the task is still useful without the brief's text
             _log().warning("fix_task_brief_unavailable", error_type=type(error).__name__)
             brief = {}
+        self._task_risk_advice = [
+            (str(advice.get("id") or ""), str(advice.get("statement") or ""))
+            for advice in brief.get("advice", [])
+            if str(advice.get("kind") or "").upper() == "RISK" and advice.get("id")
+        ]
         # The cloud fixer, the backup, keeps enough of the run's time budget to do its work;
         # without it, only checking the machine's result is left.
         reserve = BACKUP_RESERVE_SECONDS if self.settings.local_backup else VERDICT_RESERVE_SECONDS
@@ -1430,6 +1441,7 @@ class _FixRun:
             for line in result.uncovered
             if line.strip()
         )
+        self.rule_notes = tuple(rule_findings(result, self._task_risk_advice, clean))
         # The machine says whether its test asserts what the ticket reports, as the cloud
         # fixer's model does; an internal step proves less (REPRODUCTION_INDIRECT). Not saying
         # counts as not proven (found in review: it counted as direct).
@@ -3703,6 +3715,8 @@ class _FixRun:
             self.limitations.extend(
                 f"{report.UNCOVERED}: {scenario}" for scenario in self.uncovered_scenarios
             )
+        # A9: the behaviours the fix had to keep, and the independent review, for the reviewer.
+        self.limitations.extend(self.rule_notes)
         if not self.regression.historical_found:
             self.limitations.append(
                 f"{regression_rules.NOT_FOUND}: no runnable regression test linked to a past "

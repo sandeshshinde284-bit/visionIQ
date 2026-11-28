@@ -42,6 +42,9 @@ param(
     [switch]$Plan
 )
 $ErrorActionPreference = 'Stop'
+# S4: the tests are code a model wrote; they never see the Azure DevOps token the local agent hands
+# to its MCP server (none of these is set when the cloud runs this script).
+Remove-Item -ErrorAction SilentlyContinue Env:VISIONIQ_ADO_MCP_TOKEN, Env:PERSONAL_ACCESS_TOKEN, Env:ADO_READ_PAT
 $root = (Get-Location).Path
 $nodeScript = if ($env:VISIONIQ_NODE_SCRIPT) { $env:VISIONIQ_NODE_SCRIPT } else { 'test:unit' }
 $nodeExtensions = '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue'

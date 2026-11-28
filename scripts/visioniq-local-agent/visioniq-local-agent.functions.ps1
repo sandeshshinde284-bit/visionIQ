@@ -220,3 +220,108 @@ function Protect-Text([string]$text) {
     foreach ($format in $formats) { $text = $text -creplace $format, '***' }
     return $text
 }
+
+# S5: why a listing of the bucket failed, or $null when it did not ("no tasks" is not a failure).
+# gcloud's sign-in expires (seen on 28 Nov: "Reauthentication failed"); the agent then listed an
+# "empty" bucket for ever, so a ticket waited an hour and ended with no fix and no sign of why.
+function Get-ListingProblem([int]$exitCode, [string[]]$errors) {
+    if ($exitCode -eq 0) { return $null }
+    $text = ($errors -join ' ')
+    if ($text -match '(?i)matched no objects') { return $null }
+    if ($text -match '(?i)reauthenticat|auth tokens|gcloud auth login|credentials') { return 'signed_out' }
+    if ($text -match '(?i)\b403\b|permission|AccessDenied|does not have storage') { return 'no_access' }
+    return 'unreachable'
+}
+
+# S5: takes a machine-wide lock by name, or returns $null when another process holds it. A lock left
+# by a process that was killed is free (Windows reports it as abandoned), so it is taken.
+function Enter-MachineLock([string]$name) {
+    $lock = New-Object System.Threading.Mutex($false, $name)
+    $taken = $false
+    try { $taken = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $taken = $true }
+    if ($taken) { return $lock }
+    $lock.Dispose()
+    return $null
+}
+
+# S5: seconds before the agent is started again after it stopped. A run that lasted 10 minutes or
+# more resets the count, so one crash costs a minute; a crash loop backs off to 10 minutes.
+function Get-RestartDelay([int]$quickFailures) {
+    if ($quickFailures -le 1) { return 60 }
+    return [Math]::Min(600, 60 * [Math]::Pow(2, $quickFailures - 1))
+}
+
+# S5: the command line the scheduled task runs. Every value is quoted; a value with a double quote
+# or a line break is refused, as it could end the quoting and add arguments.
+function ConvertTo-TaskArguments([string]$script, $values) {
+    $parts = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$script`"")
+    foreach ($key in $values.Keys) {
+        $value = [string]$values[$key]
+        if ($key -notmatch '^[A-Za-z]+$') { throw "Not a parameter name: $key" }
+        if ($value -match '["\r\n]' -or $value -eq '') { throw "The value of -$key cannot be used in a scheduled task." }
+        # Backslashes before the closing quote are doubled: "C:\logs\" would otherwise escape it.
+        $value = $value -replace '(\\+)$', '$1$1'
+        $parts += "-$key"
+        $parts += "`"$value`""
+    }
+    return ($parts -join ' ')
+}
+
+# S4: Claude Code reads the whole ticket (comments, attachments, links, past pull requests) through
+# Microsoft's Azure DevOps MCP server, read-only. The version is pinned: tool names change between
+# releases, and the allow-list below must match them.
+$AdoMcpPackage = '@azure-devops/mcp@2.11.1'
+# The only Azure DevOps tools Claude Code may call. The token is read-only too: two locks.
+$AdoReadTools = @('mcp__ado__wit_work_item', 'mcp__ado__wit_work_item_attachment',
+    'mcp__ado__repo_pull_request', 'mcp__ado__repo_pull_request_thread')
+# The same server's tools that write, refused by name as well.
+$AdoWriteTools = @('mcp__ado__wit_work_item_write', 'mcp__ado__wit_work_item_comment_write',
+    'mcp__ado__wit_work_item_link_write', 'mcp__ado__wit_work_item_attachment_upload',
+    'mcp__ado__wit_work_item_attachment_link', 'mcp__ado__wit_backlog', 'mcp__ado__wit_query',
+    'mcp__ado__repo_file_write', 'mcp__ado__repo_pull_request_write',
+    'mcp__ado__repo_pull_request_thread_write', 'mcp__ado__repo_create_branch')
+
+# S4: the Azure DevOps organization of a work item's address, or $null.
+function Get-AdoOrganization([string]$url) {
+    if ($url -match '^https://dev\.azure\.com/([A-Za-z0-9][A-Za-z0-9-]{0,49})/') { return $Matches[1] }
+    if ($url -match '^https://([A-Za-z0-9][A-Za-z0-9-]{0,49})\.visualstudio\.com/') { return $Matches[1] }
+    return $null
+}
+
+# S4: the MCP configuration for Claude Code. The token is never written into it: Claude Code fills
+# ${VISIONIQ_ADO_MCP_TOKEN} from the environment it is started with. npx needs "cmd /c" on Windows.
+function New-AdoMcpConfig([string]$organization) {
+    if ($organization -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,49}$') { throw "Not an Azure DevOps organization: $organization" }
+    $server = [ordered]@{ type = 'stdio'; command = 'cmd'
+        args = @('/c', 'npx', '-y', $AdoMcpPackage, $organization, '--authentication', 'pat', '-d', 'core', 'work-items', 'repositories')
+        env = [ordered]@{ PERSONAL_ACCESS_TOKEN = '${VISIONIQ_ADO_MCP_TOKEN}' } }
+    return ([ordered]@{ mcpServers = [ordered]@{ ado = $server } } | ConvertTo-Json -Depth 6)
+}
+
+# S4: the server reads a PAT as base64 of "<any name>:<PAT>" (docs/GETTINGSTARTED.md, 2.11.1).
+function ConvertTo-AdoMcpToken([string]$pat) {
+    return [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("visioniq:$pat"))
+}
+
+# A9: the independent reviewer's answer: the JSON object in its last message (it may come inside a
+# code fence or after a sentence), or $null when there is none.
+function ConvertFrom-ReviewAnswer([string]$text) {
+    if (-not $text) { return $null }
+    $start = $text.IndexOf('{'); $end = $text.LastIndexOf('}')
+    if ($start -lt 0 -or $end -le $start) { return $null }
+    $answer = try { $text.Substring($start, $end - $start + 1) | ConvertFrom-Json } catch { $null }
+    if (-not $answer -or "$($answer.verdict)" -notin @('ok', 'revise')) { return $null }
+    $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 } | Select-Object -First 6)
+    return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings }
+}
+
+# A9: the behaviours Claude Code checked its fix keeps, as VisionIQ accepts them (LocalRule in
+# app/defect/local_fix.py); anything else is dropped.
+function ConvertTo-ResultRules($rules) {
+    return @(@($rules) | Where-Object { $_ -and $_.rule -and "$($_.holds)" -in @('confirmed', 'not_confirmed') } |
+        Select-Object -First 12 | ForEach-Object {
+            $rule = [ordered]@{ rule = (Limit ([string]$_.rule) 600); source = (Limit ([string]$_.source) 100)
+                holds = "$($_.holds)"; reason = (Limit ([string]$_.reason) 600) }
+            if ($_.test_id) { $rule.test_id = Limit ([string]$_.test_id) 300 }
+            $rule })
+}

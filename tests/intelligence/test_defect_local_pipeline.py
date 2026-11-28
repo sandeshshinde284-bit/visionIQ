@@ -795,3 +795,72 @@ def test_laptop_only_is_read_from_the_configuration(tmp_path: Path) -> None:
 
     assert FixSettings.from_app(app, tmp_path).local_backup is False
     assert FixSettings.from_app(Settings(_env_file=None), tmp_path).local_backup is True
+
+
+# ---- A9: the behaviours the fix had to keep -------------------------------------------------
+
+RISKY_BRIEF = {
+    **BRIEF,
+    "advice": [
+        *BRIEF["advice"],
+        {
+            "advice_id": "ADV-002",
+            "kind": "RISK",
+            "statement": "A refunded payment must still never be retried.",
+            "evidence_ids": ["E1"],
+            "evidence_state": "UNVERIFIED",
+        },
+    ],
+}
+
+
+def risky(tmp_path: Path, **result: Any) -> FixResult:
+    machine = Machine(lambda task: fixed(task, **result))
+    outcome, _ = local(tmp_path, machine, sources=FakeFixSources(brief=RISKY_BRIEF))
+    return outcome
+
+
+def test_a_risk_the_machine_did_not_check_is_named_on_the_pull_request(tmp_path: Path) -> None:
+    # Found on 117024: the brief's warning was set aside as "another defect" and then broken.
+    result = risky(tmp_path)
+
+    notes = result.limitations
+    assert any(line.startswith("Not checked: the brief's risk ADV-002") for line in notes)
+
+
+def test_a_risk_confirmed_by_a_test_of_the_fix_needs_no_note(tmp_path: Path) -> None:
+    rule = {"rule": "A refunded payment is never retried", "source": "ADV-002"}
+    result = risky(tmp_path, rules=[{**rule, "holds": "confirmed", "test_id": TEST_ID}])
+
+    assert not any(line.startswith(("Not checked", "Not proven")) for line in result.limitations)
+
+
+def test_a_rule_said_to_hold_without_a_test_of_the_fix_is_not_proven(tmp_path: Path) -> None:
+    rule = {"rule": "A refunded payment is never retried", "source": "ADV-002"}
+    result = risky(tmp_path, rules=[{**rule, "holds": "confirmed", "test_id": "Other > test"}])
+
+    assert any(line.startswith("Not proven: A refunded payment") for line in result.limitations)
+
+
+def test_a_risk_found_not_to_be_a_rule_says_why(tmp_path: Path) -> None:
+    rule = {"rule": "Refunds are never retried", "source": "adv-002", "holds": "not_confirmed"}
+    result = risky(tmp_path, rules=[{**rule, "reason": "refunds do not reach should_retry"}])
+
+    notes = result.limitations
+    assert any("Not taken as a rule" in line and "should_retry" in line for line in notes)
+    assert not any(line.startswith("Not checked") for line in result.limitations)
+
+
+def test_the_independent_reviews_concerns_reach_the_pull_request(tmp_path: Path) -> None:
+    review = {"verdict": "concerns", "findings": ["The condition is always true."], "revised": True}
+    result = risky(tmp_path, review=review)
+
+    assert "Independent review: The condition is always true." in result.limitations
+
+
+def test_a_result_from_an_agent_before_a9_is_still_taken(tmp_path: Path) -> None:
+    # No rules and no review: older agents keep working; only the unchecked risk is named.
+    result = risky(tmp_path)
+
+    assert result.state != "BLOCKED"
+    assert not any(line.startswith("Independent review") for line in result.limitations)
