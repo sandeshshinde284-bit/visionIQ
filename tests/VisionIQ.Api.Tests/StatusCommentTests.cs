@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
@@ -16,7 +17,8 @@ namespace VisionIQ.Api.Tests;
 /// </summary>
 public sealed class StatusCommentTests
 {
-    private const string Secret = "0123456789abcdef0123456789abcdef-test";
+    // A fresh key each run: no key-shaped literal in the repository for scanners to flag.
+    private static readonly string SigningKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private static readonly Guid Run = Guid.Parse("11111111-2222-3333-4444-555555555555");
     private static readonly Guid FixRun = Guid.Parse("99999999-2222-3333-4444-555555555555");
 
@@ -207,17 +209,17 @@ public sealed class StatusCommentTests
     {
         var store = new FakeStore(Snapshot(null, false, null, null));
         var comments = new FakeComments(BriefPublishMode.Ado);
-        var page = new RunPageOptions(new Uri("https://visioniq.example/"), Secret, 14);
+        var page = new RunPageOptions(new Uri("https://visioniq.example/"), SigningKey, 14);
 
         await Reconciler(store, comments, page).ReconcileAsync();
 
-        var token = RunPageToken.Create(Secret, "tenant-a", Run);
+        var token = RunPageToken.Create(SigningKey, "tenant-a", Run);
         Assert.Contains("https://visioniq.example/runs/" + Run.ToString("D") + "/" + token, comments.Upserts[0].Html, StringComparison.Ordinal);
-        Assert.True(RunPageToken.IsValid(Secret, "tenant-a", Run, token));
-        Assert.False(RunPageToken.IsValid(Secret, "tenant-a", FixRun, token));
-        Assert.False(RunPageToken.IsValid(Secret, "tenant-b", Run, token));
-        Assert.False(RunPageToken.IsValid(Secret + "x", "tenant-a", Run, token));
-        Assert.False(RunPageToken.IsValid(Secret, "tenant-a", Run, null));
+        Assert.True(RunPageToken.IsValid(SigningKey, "tenant-a", Run, token));
+        Assert.False(RunPageToken.IsValid(SigningKey, "tenant-a", FixRun, token));
+        Assert.False(RunPageToken.IsValid(SigningKey, "tenant-b", Run, token));
+        Assert.False(RunPageToken.IsValid(SigningKey + "x", "tenant-a", Run, token));
+        Assert.False(RunPageToken.IsValid(SigningKey, "tenant-a", Run, null));
     }
 
     [Fact]
@@ -327,11 +329,11 @@ public sealed class StatusCommentTests
         Assert.False(RunPageOptions.FromConfiguration(Configuration()).Enabled);
         Assert.Null(RunPageOptions.FromConfiguration(Configuration()).Link("tenant-a", Run));
         Assert.True(RunPageOptions.FromConfiguration(Configuration(
-            ("RUN_PAGE_BASE_URL", "https://visioniq.example"), ("RUN_PAGE_SECRET", Secret))).Enabled);
+            ("RUN_PAGE_BASE_URL", "https://visioniq.example"), ("RUN_PAGE_SECRET", SigningKey))).Enabled);
         Assert.Throws<InvalidOperationException>(() => RunPageOptions.FromConfiguration(Configuration(
             ("RUN_PAGE_BASE_URL", "https://visioniq.example"))));
         Assert.Throws<InvalidOperationException>(() => RunPageOptions.FromConfiguration(Configuration(
-            ("RUN_PAGE_BASE_URL", "http://visioniq.example"), ("RUN_PAGE_SECRET", Secret))));
+            ("RUN_PAGE_BASE_URL", "http://visioniq.example"), ("RUN_PAGE_SECRET", SigningKey))));
         Assert.Throws<InvalidOperationException>(() => RunPageOptions.FromConfiguration(Configuration(
             ("RUN_PAGE_BASE_URL", "https://visioniq.example"), ("RUN_PAGE_SECRET", "too-short"))));
     }

@@ -9,6 +9,10 @@
 
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -41,7 +45,7 @@ from app.defect.policy import RunnerPolicy
 from app.defect.results import Case, classify, find_cases
 from app.defect.runner import MAX_LOG_BYTES, BoundedOutput, DockerRunner, LocalRunner, RunResult
 from app.defect.schema import ExpectedFailure
-from app.defect.worker import FixWorker, lease_seconds
+from app.defect.worker import FixWorker
 from app.defect.workspace import WorkspaceError, prepare, run_git
 from app.llm.gateway import Budget, RunLedger
 from app.llm.types import DataClassification, EvidenceContext
@@ -302,10 +306,69 @@ def test_a_run_starts_nothing_once_its_time_budget_is_used_up(tmp_path: Path) ->
     assert any("time budget" in line for line in result.limitations)
 
 
-def test_the_lease_always_outlasts_the_runs_time_budget(tmp_path: Path) -> None:
-    assert lease_seconds(settings(tmp_path)) == 3600
-    long_run = settings(tmp_path, max_seconds=14_400.0)
-    assert lease_seconds(long_run) > long_run.max_seconds
+class LeaseTable:
+    """Answers the heartbeat's renewals: ``rowcount`` is 1 while the claim is still current."""
+
+    def __init__(self, current: bool = True, failing: int = 0) -> None:
+        self.current = current
+        self.failing = failing
+        self.renewals: list[dict] = []
+        self.beaten = threading.Event()
+        self.rowcount = 0
+
+    def __enter__(self) -> "LeaseTable":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        yield
+
+    def execute(self, sql: str, params: dict) -> "LeaseTable":
+        if self.failing:
+            self.failing -= 1
+            raise OSError("database unreachable")
+        self.renewals.append(params)
+        self.rowcount = 1 if self.current else 0
+        if len(self.renewals) >= 2:
+            self.beaten.set()
+        return self
+
+
+def test_a_lost_run_is_claimed_again_within_minutes_whatever_its_budget(tmp_path: Path) -> None:
+    # L2: the lease used to outlast the whole budget, so a crashed run waited over two hours.
+    assert worker.LEASE_SECONDS <= 300 < settings(tmp_path).max_seconds
+    assert worker.HEARTBEAT_SECONDS * 3 < worker.LEASE_SECONDS  # two missed beats are survived
+
+
+def test_a_live_run_renews_its_own_claim_until_it_ends(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path)
+    table = LeaseTable(failing=1)  # a failed renewal is tried again at the next beat
+    run = claimed(demo, attempt=2)
+
+    with worker.Heartbeat(lambda: table, run, every=0.01):
+        assert table.beaten.wait(5)
+    count = len(table.renewals)
+    time.sleep(0.05)
+
+    assert len(table.renewals) == count  # stopped with the run
+    assert table.renewals[0] == {
+        "lease": worker.LEASE_SECONDS,
+        "run_id": run.request.run_id,
+        "attempt": 2,
+    }
+
+
+def test_a_claim_taken_over_by_another_worker_is_not_renewed_again(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path)
+    table = LeaseTable(current=False)
+
+    with worker.Heartbeat(lambda: table, claimed(demo), every=0.01):
+        time.sleep(0.1)
+
+    assert len(table.renewals) == 1
 
 
 # ---- The worker does not start a run again without end ---------------------------------------

@@ -14,6 +14,8 @@ BLOCKED instead of hanging forever.
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,17 +53,13 @@ from app.llm.gateway import Budget, ModelGateway, RunLedger
 from app.llm.routing import ROUTING_REVISION
 from app.starter.pipeline import run_starter
 
-# A run clones, builds and tests several times; the lease must outlast the whole budget. The
-# pipeline starts no execution that cannot end inside FixSettings.max_seconds, so the budget
-# plus a margin (clone, export, storing the result) is always enough.
-LEASE_SECONDS = 3600
-LEASE_MARGIN_SECONDS = 900
+# L2: a run holds a short lease and renews it while it is alive (a heartbeat), so a run lost to a
+# crash or a restart is claimed again within minutes. Before, the lease had to outlast the whole
+# budget (DEFECT_MAX_SECONDS_PER_RUN + 15 min), and a lost run waited over two hours.
+LEASE_SECONDS = 300
+HEARTBEAT_SECONDS = 60
 MAX_ATTEMPTS = 3
 ANALYSIS_FAILED = "analysis_failed"
-
-
-def lease_seconds(settings: FixSettings) -> int:
-    return max(LEASE_SECONDS, int(settings.max_seconds) + LEASE_MARGIN_SECONDS)
 
 
 CLAIM_SQL = """
@@ -74,6 +72,13 @@ WHERE q.run_id = due.run_id
 RETURNING q.run_id, q.project_id, q.ticket_id, q.ticket_revision, q.repository_id,
           q.base_commit_sha, q.security_scope_id, q.tenant_id, q.request_event, q.received_at,
           q.attempt_count
+"""
+
+# Only the claim that is still current renews: once another worker claimed the run again, its
+# attempt_count moved on and this matches nothing.
+RENEW_SQL = """
+UPDATE knowledge.analysis_requests SET available_at = now() + make_interval(secs => %(lease)s)
+WHERE run_id = %(run_id)s AND status = 'pending' AND attempt_count = %(attempt)s
 """
 
 
@@ -125,6 +130,53 @@ def claim(
             attempt,
         ) in rows
     ]
+
+
+class Heartbeat:
+    """Renews a claimed run's lease every ``every`` seconds, on its own thread, until the block
+    ends. A failed renewal is logged and tried again at the next beat; a lost claim stops it."""
+
+    def __init__(
+        self,
+        connect: Callable[[], psycopg.Connection],
+        claimed: ClaimedFix,
+        every: float = HEARTBEAT_SECONDS,
+        lease: int = LEASE_SECONDS,
+    ) -> None:
+        self._connect = connect
+        self._params = {
+            "lease": lease,
+            "run_id": claimed.request.run_id,
+            "attempt": claimed.attempt,
+        }
+        self._every = every
+        self._stop = threading.Event()
+        # The run's logging scope lives in context variables; the beat logs inside a copy of it.
+        self._thread = threading.Thread(
+            target=contextvars.copy_context().run, args=(self._beat,), daemon=True
+        )
+
+    def __enter__(self) -> Heartbeat:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=30)
+
+    def _beat(self) -> None:
+        log = structlog.get_logger()
+        while not self._stop.wait(self._every):
+            try:
+                with self._connect() as connection, connection.transaction():
+                    renewed = connection.execute(RENEW_SQL, self._params).rowcount
+            except Exception as error:
+                log.warning("fix_lease_renew_failed", error_type=type(error).__name__)
+                continue
+            if not renewed:
+                # Answered, or claimed again after a lapse; nothing here to keep alive.
+                log.warning("fix_lease_lost", attempt=self._params["attempt"])
+                return
 
 
 def store(
@@ -314,7 +366,9 @@ class FixWorker:
         starters_enabled: bool = False,
         after_answer: Callable[[str, str], object] | None = None,
         progress_sink: progress.ProgressSink | None = None,
+        heartbeat_seconds: float = HEARTBEAT_SECONDS,
     ) -> None:
+        self._heartbeat_seconds = heartbeat_seconds
         # RPT-02: called with (project, ticket) once a run is answered. It must not raise.
         self._after_answer = after_answer
         # Run page: where a run's stages are written as they are reached. None writes nothing.
@@ -335,7 +389,7 @@ class FixWorker:
     def run_once(self) -> int:
         """Claim and answer due requests; returns how many were claimed."""
         with self._connect() as connection:
-            claimed = claim(connection, lease=lease_seconds(self._settings))
+            claimed = claim(connection, lease=LEASE_SECONDS)
         for item in claimed:
             self._process(item)
         return len(claimed)
@@ -378,7 +432,9 @@ class FixWorker:
                 )
                 return
             try:
-                outcome = self._run(claimed)
+                # The beat stops before any retry delay below is written, so it never undoes it.
+                with Heartbeat(self._connect, claimed, self._heartbeat_seconds):
+                    outcome = self._run(claimed)
             except Exception as error:
                 # Type only: database, git and provider messages can carry connection details.
                 failed = error if isinstance(error, FixRunFailed) else None

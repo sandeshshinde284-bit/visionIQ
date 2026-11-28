@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using VisionIQ.Api.Logging;
 
 namespace VisionIQ.Ingestor.Cli;
 
@@ -27,7 +28,7 @@ public static partial class IngestorLogging
         }
         else
         {
-            logging.AddJsonConsole(options =>
+            logging.AddCloudJsonConsole(options =>
             {
                 options.IncludeScopes = true;
                 options.UseUtcTimestamp = true;

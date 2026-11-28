@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -18,7 +19,8 @@ namespace VisionIQ.Api.Tests;
 public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
     : IClassFixture<WebApplicationFactory<Program>>
 {
-    private const string Secret = "0123456789abcdef0123456789abcdef-test";
+    // A fresh key each run: no key-shaped literal in the repository for scanners to flag.
+    private static readonly string SigningKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private const string Tenant = "tenant-a";
     private static readonly Guid Run = Guid.Parse("11111111-2222-3333-4444-555555555555");
     private static readonly Guid Other = Guid.Parse("99999999-2222-3333-4444-555555555555");
@@ -29,7 +31,7 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
     {
         var reader = new FakeReader(new RunPageHeader(Run, Tenant, Now.AddMinutes(-5)));
         using var client = CreateClient(reader);
-        var link = "/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(Secret, Tenant, Run);
+        var link = "/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(SigningKey, Tenant, Run);
 
         var page = await client.GetAsync(link);
         var data = await client.GetAsync(link + "/progress");
@@ -47,7 +49,7 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
         var reader = new FakeReader(new RunPageHeader(Run, Tenant, Now));
         using var client = CreateClient(reader);
 
-        var page = await client.GetAsync("/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(Secret, Tenant, Run));
+        var page = await client.GetAsync("/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(SigningKey, Tenant, Run));
 
         Assert.Equal("no-store", page.Headers.CacheControl!.ToString());
         Assert.Equal("noindex, nofollow", Assert.Single(page.Headers.GetValues("X-Robots-Tag")));
@@ -73,7 +75,7 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
     {
         var reader = new FakeReader(new RunPageHeader(Run, Tenant, Now));
         using var client = CreateClient(reader);
-        var link = "/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(Secret, Tenant, Run);
+        var link = "/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(SigningKey, Tenant, Run);
 
         var first = Assert.Single((await client.GetAsync(link)).Headers.GetValues("Content-Security-Policy"));
         var second = Assert.Single((await client.GetAsync(link)).Headers.GetValues("Content-Security-Policy"));
@@ -91,12 +93,12 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
         var requested = kind == "expired" ? Now.AddDays(-15) : Now;
         var reader = new FakeReader(new RunPageHeader(Run, Tenant, requested));
         using var client = CreateClient(reader);
-        var good = RunPageToken.Create(Secret, Tenant, Run);
+        var good = RunPageToken.Create(SigningKey, Tenant, Run);
         var link = kind switch
         {
             "wrong-token" => "/runs/" + Run.ToString("D") + "/" + good[..^1] + (good[^1] == 'A' ? 'B' : 'A'),
-            "other-run" => "/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(Secret, Tenant, Other),
-            "unknown-run" => "/runs/" + Other.ToString("D") + "/" + RunPageToken.Create(Secret, Tenant, Other),
+            "other-run" => "/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(SigningKey, Tenant, Other),
+            "unknown-run" => "/runs/" + Other.ToString("D") + "/" + RunPageToken.Create(SigningKey, Tenant, Other),
             _ => "/runs/" + Run.ToString("D") + "/" + good,
         };
 
@@ -117,7 +119,7 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
         var reader = new FakeReader(new RunPageHeader(Run, Tenant, Now));
         using var client = CreateClient(reader, enabled: false);
 
-        var response = await client.GetAsync("/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(Secret, Tenant, Run));
+        var response = await client.GetAsync("/runs/" + Run.ToString("D") + "/" + RunPageToken.Create(SigningKey, Tenant, Run));
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal(0, reader.Finds); // not even looked up: the route is not mapped
@@ -133,7 +135,7 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
             {
                 // UseSetting: Program.cs reads these while starting up to decide whether to map the page.
                 builder.UseSetting("RUN_PAGE_BASE_URL", "https://visioniq.example");
-                builder.UseSetting("RUN_PAGE_SECRET", Secret);
+                builder.UseSetting("RUN_PAGE_SECRET", SigningKey);
             }
 
             builder.ConfigureTestServices(services =>

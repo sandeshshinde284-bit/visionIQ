@@ -27,7 +27,7 @@ if (builder.Environment.IsDevelopment())
 builder.WebHost.UseUrls(ListenAddress.Resolve(builder.Configuration));
 
 builder.Logging.ClearProviders();
-builder.Logging.AddJsonConsole(options =>
+builder.Logging.AddCloudJsonConsole(options =>
 {
     options.IncludeScopes = true;
     options.UseUtcTimestamp = true;
