@@ -311,6 +311,20 @@ Check ((Get-SuiteBreaks $base $fine @()).outcome -eq 'PASS') 'nothing changed is
 $fineButErrored = @{ outcome = 'ENVIRONMENT_ERROR'; cases = $fine.cases }
 Check ((Get-SuiteBreaks $base $fineButErrored @()).outcome -eq 'INCONCLUSIVE') 'a suite run that exited with an error is at best INCONCLUSIVE'
 
+# The suite is compared by test method: generated arguments (AutoFixture) rename cases on every run.
+Check ((Get-CaseMethod 'Core.Tests.PedTests > MultipleInstances_HaveUniqueValues(option1: Ped { Code = "Code9f1" })') -eq 'Core.Tests.PedTests > MultipleInstances_HaveUniqueValues') 'a case''s arguments are not part of its method'
+Check ((Get-CaseMethod 'src/a.test.ts > SelectRailcard > enables Continue') -eq 'src/a.test.ts > SelectRailcard > enables Continue') 'a name with no arguments is kept'
+Check ((Get-CaseMethod 'A > B > shows (child)x') -eq 'A > B > shows (child)x') 'parentheses that are not a trailing argument list are kept'
+$randomBefore = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "a1")' = $null; 'M > Unique(x: "a2")' = $null; 'M > Old' = 'old failure'; 'M > Gone(n: 1)' = $null } }
+$randomAfter = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "b7")' = $null; 'M > Unique(x: "b9")' = $null; 'M > Old' = 'old failure'; 'M > Gone(n: 2)' = $null } }
+$byMethod = Get-SuiteBreaks $randomBefore $randomAfter @()
+Check ($byMethod.outcome -eq 'PASS' -and -not @($byMethod.broken).Count -and ($byMethod.already -join '') -eq 'M > Old') 'new random case names break nothing (117024 replay: 84 false breaks)'
+$oneCaseFails = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "b7")' = 'expected 1'; 'M > Unique(x: "b9")' = $null; 'M > Old' = 'old failure'; 'M > Gone(n: 2)' = $null } }
+$caught = Get-SuiteBreaks $randomBefore $oneCaseFails @()
+Check ($caught.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and ($caught.broken -join '') -eq 'M > Unique') 'one newly failing case still breaks its method'
+$allSkipped = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "b7")' = $SkippedCase; 'M > Unique(x: "b9")' = $SkippedCase; 'M > Old' = 'old failure'; 'M > Gone(n: 2)' = $null } }
+Check ((Get-SuiteBreaks $randomBefore $allSkipped @()).broken -join '' -match 'M > Unique \(skipped with the fix\)') 'a method whose cases are all skipped now is broken'
+
 # A hard time limit: a Claude Code call runs in its own process, which is stopped with all it started.
 $callDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-call-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $callDir | Out-Null

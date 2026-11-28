@@ -189,6 +189,31 @@ function Get-UnprovedBugTests($run, [string[]]$ids, $guards) {
     return $unproved
 }
 
+# A case's test method: its key without a trailing argument list ("Class > Test(adults: 2, ...)").
+function Get-CaseMethod([string]$key) {
+    $at = $key.LastIndexOf(' > ')
+    $name = if ($at -ge 0) { $key.Substring($at + 3) } else { $key }
+    $open = $name.IndexOf('(')
+    if ($open -le 0 -or -not $name.EndsWith(')')) { return $key }
+    return $key.Substring(0, $key.Length - $name.Length + $open).TrimEnd()
+}
+
+# A run's cases by test method: failing when any case failed (its first message), skipped when every
+# case was skipped, otherwise passed ($null).
+function Group-CasesByMethod($cases) {
+    $methods = @{}
+    foreach ($case in $cases.GetEnumerator()) {
+        $method = Get-CaseMethod $case.Key
+        $value = $case.Value
+        if (-not $methods.ContainsKey($method)) { $methods[$method] = $value; continue }
+        $current = $methods[$method]
+        if ($null -ne $current -and $current -ne $SkippedCase) { continue }       # failing stays failing
+        if ($null -ne $value -and $value -ne $SkippedCase) { $methods[$method] = $value; continue }
+        if ($null -eq $value) { $methods[$method] = $null }                          # one passed: not all skipped
+    }
+    return $methods
+}
+
 # A suite's changes against the original code: newly failing cases, cases that passed before and
 # are gone with the fix (found in review: a fix that stopped a test project from building dropped
 # its cases and the suite said PASS), and cases that passed before and are skipped with the fix
@@ -196,7 +221,13 @@ function Get-UnprovedBugTests($run, [string[]]$ids, $guards) {
 # and green) are judged there; a test that disappeared from one of the fix's own test classes is an
 # updated existing test, which the cloud lists for an engineer. A run that exited with an error
 # though no case failed proves nothing: the outcome is then at best INCONCLUSIVE (R8).
+# Compared by test method, not by case: a parameterized test's name carries its arguments, and
+# generated ones (AutoFixture) differ on every run. Found on the 117024 replay: 84 tests were
+# "broken" that only had new random names; by method, none was.
 function Get-SuiteBreaks($before, $after, [string[]]$own) {
+    $before = @{ outcome = $before.outcome; cases = (Group-CasesByMethod $before.cases) }
+    $after = @{ outcome = $after.outcome; cases = (Group-CasesByMethod $after.cases) }
+    $own = @($own | ForEach-Object { Get-CaseMethod $_ } | Select-Object -Unique)
     $ownClasses = @($own | ForEach-Object { ($_ -split ' > ', 2)[0] } | Select-Object -Unique)
     $broken = @()
     foreach ($case in $after.cases.GetEnumerator()) {

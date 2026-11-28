@@ -73,6 +73,9 @@ $env:TF_BUILD = 'true'
 # writes and runs never inherit it; only the MCP server gets it, for the length of a Claude call.
 $adoReadPat = "$env:ADO_READ_PAT"
 Remove-Item -ErrorAction SilentlyContinue Env:ADO_READ_PAT
+# S4: Claude Code waits 30 s for an MCP server to start by default; the first npx download of the
+# server takes longer (seen in the first live test), and the server then stays unused.
+if (-not $env:MCP_TIMEOUT) { $env:MCP_TIMEOUT = '120000' }
 # Windows PowerShell pipes text to native commands as ASCII by default: a ticket with accents or
 # symbols would reach Claude Code as question marks.
 $OutputEncoding = [Text.UTF8Encoding]::new($false)

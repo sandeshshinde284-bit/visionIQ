@@ -155,7 +155,10 @@ function Get-NodeSuiteDirs {
 # only code that calls Windows itself fails, in its own tests.
 function Invoke-Dotnet([string]$target, [string[]]$classes, [string]$runs) {
     New-Item -ItemType Directory -Force -Path $runs | Out-Null
-    $arguments = @('test', $target, '--results-directory', $runs, '--logger', 'trx')
+    # NuGetAudit off: the package vulnerability lookup is not part of the tests, and where its data
+    # cannot be reached it fails the restore (NU1900, a warning repositories treat as an error).
+    # Found on the 117024 replay: no .NET project built, so no .NET test ran, and the suite said PASS.
+    $arguments = @('test', $target, '--results-directory', $runs, '--logger', 'trx', '-p:NuGetAudit=false')
     $classes = @($classes | Where-Object { $_ })
     if ($classes) { $arguments += '--filter', (($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|') }
     if (-not $IsWindows) {

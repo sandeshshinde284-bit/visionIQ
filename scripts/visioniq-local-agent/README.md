@@ -114,7 +114,12 @@ The fix task carries the ticket's text, VisionIQ's brief, similar past fixes and
 `ADO_READ_PAT` set, Claude Code can also read, through Microsoft's Azure DevOps MCP server
 (`@azure-devops/mcp@2.11.1`, fetched by `npx` on first use): the work item's fields and acceptance
 criteria, its comments, attachments and screenshots, its revisions and linked work items, and the
-past pull requests' descriptions and review threads.
+past pull requests' descriptions and review threads. The agent gives the server 2 minutes to start
+(`MCP_TIMEOUT`): the first download takes longer than Claude Code's default 30 seconds, and the
+server then stays unused for the whole task (seen in the first live test).
+
+Checked live on 28 November: Claude Code read work item 117024 (title, state, type, its 3
+comments) through the server in 22 seconds, and the result's `context` recorded it.
 
 - Read only, twice over: the token can only read, and Claude Code may call only
   `wit_work_item`, `wit_work_item_attachment`, `repo_pull_request` and `repo_pull_request_thread`;
@@ -198,6 +203,13 @@ all when less than the reserve is left. The review adds one or two shorter Claud
 | Red | The original code with only the test files applied: every test id Claude Code named, except those it declared guard tests, must fail a check (an assertion; a crash, missing method or timeout does not count as the defect). Guard tests may pass here; a test meant to fail that passed is flagged on the PR, not refused |
 | Green | The same tests with the fix: every named test id must pass |
 | Suite | The whole suite on the original code and with the fix, compared test by test: a test that newly fails, that passed before and no longer runs (a project that stopped building), or that passed before and is skipped with the fix, is broken; tests that were already failing are listed, not counted; a test skipped in both runs changes nothing |
+
+The suite is compared by test method, not by case: a parameterized test's name carries its
+arguments, and generated ones (AutoFixture) differ on every run. A method fails when any of its
+cases fails, and counts as skipped only when all of them are. Found on the 117024 replay: 84 tests
+looked broken only because of new random names; by method, none was. The .NET runs set
+`NuGetAudit=false`: the package vulnerability lookup is not part of the tests, and where its data
+cannot be reached it failed every project's restore (NU1900), so no .NET test had been running.
 
 A skipped test is never a pass: a skipped named test makes red or green INCONCLUSIVE (R8). A test
 run that exits with an error although no case failed proves nothing: its passes are not trusted,
