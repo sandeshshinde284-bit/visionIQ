@@ -233,13 +233,70 @@ Check ((Get-AdoOrganization 'https://wlmts.visualstudio.com/p/_workitems/edit/1'
 foreach ($bad in @('', 'http://dev.azure.com/x/p', 'https://dev.azure.com/../p/', 'https://evil.example/WLMTS/p')) {
     Check ($null -eq (Get-AdoOrganization $bad)) "no organization from '$bad'"
 }
-$config = New-AdoMcpConfig 'WLMTS' | ConvertFrom-Json
+$launcher = Join-Path $root 'scripts\visioniq-local-agent\ado-mcp.cmd'
+$config = New-AdoMcpConfig 'WLMTS' 'C:\viq\0b1a20f3\ado-token.dpapi' $launcher | ConvertFrom-Json
 $server = $config.mcpServers.ado
 Check (@($server.args) -contains '@azure-devops/mcp@2.11.1') 'the MCP server version is pinned'
-Check ((@($server.args) -join ' ') -match '--authentication pat -d core work-items repositories') 'PAT sign-in, only the domains needed'
-Check ($server.env.PERSONAL_ACCESS_TOKEN -eq '${VISIONIQ_ADO_MCP_TOKEN}') 'the configuration holds no token, only its variable name'
-$refused = $false; try { New-AdoMcpConfig 'x & calc' | Out-Null } catch { $refused = $true }
-Check $refused 'an organization that is not a plain name is refused'
+Check (@($server.args)[1] -eq $launcher -and @($server.args)[2] -eq 'C:\viq\0b1a20f3\ado-token.dpapi') 'the server starts through the launcher, given the token file'
+Check (-not $server.PSObject.Properties['env'] -and ($config | ConvertTo-Json -Depth 6) -notmatch 'PERSONAL_ACCESS_TOKEN|VISIONIQ_ADO_MCP_TOKEN|abc123') 'the configuration holds no token and no token variable'
+$launcherText = Get-Content -Raw $launcher
+Check ($launcherText -match 'npx -y %3 %2 --authentication pat -d core work-items repositories') 'PAT sign-in, only the domains needed'
+foreach ($bad in @(@('x & calc', 'C:\viq\t', $launcher), @('WLMTS', 'C:\viq\a b\t', $launcher), @('WLMTS', 'C:\viq\t"&calc', $launcher))) {
+    $refused = $false; try { New-AdoMcpConfig $bad[0] $bad[1] $bad[2] | Out-Null } catch { $refused = $true }
+    Check $refused "a configuration from '$($bad -join ' | ')' is refused"
+}
+# The token file: only this Windows user can read it back, and only the launcher's helper does.
+$tokenDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-token-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $tokenDir | Out-Null
+try {
+    $tokenFile = Join-Path $tokenDir 'ado-token.dpapi'
+    Save-AdoToken 'abc123' $tokenFile
+    Check ((Get-Content -Raw $tokenFile) -notmatch 'abc123|dmlzaW9uaXE6YWJjMTIz') 'the token file is not readable as text'
+    $back = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\visioniq-local-agent\ado-mcp-token.ps1') $tokenFile
+    Check ($back -eq (ConvertTo-AdoMcpToken 'abc123')) 'the launcher''s helper reads the token back for the MCP server'
+    $missing = Join-Path $tokenDir 'missing.dpapi'
+    $ErrorActionPreference = 'Continue'  # the expected error message is on stderr
+    $out = & cmd /c "`"$launcher`" `"$missing`" WLMTS @azure-devops/mcp@2.11.1" 2>&1 | ForEach-Object { "$_" }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    Check ($code -eq 1 -and "$out" -match 'token could not be read' -and "$out" -notmatch 'npm|npx') 'without a readable token the launcher stops before starting the server'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tokenDir }
+$agentText = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
+Check ($agentText -notmatch '\$env:VISIONIQ_ADO_MCP_TOKEN\s*=' -and $agentText -notmatch '\$env:PERSONAL_ACCESS_TOKEN\s*=') 'Claude Code''s environment is never given the token'
+
+# S4: what Claude Code really did, from its stream: tool calls, not its own account.
+$stream = @(
+    '{"type":"system","subtype":"init"}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ado__wit_work_item"},{"type":"text","text":"x"}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ado__wit_work_item"},{"type":"tool_use","name":"Read"}]}}',
+    'not json',
+    '{"type":"result","session_id":"s-1","num_turns":7,"result":"done"}')
+$read = Read-ClaudeStream $stream
+Check ($read.meta.session_id -eq 's-1' -and $read.meta.num_turns -eq 7) 'the final result is read from the stream'
+Check ($read.tools['mcp__ado__wit_work_item'] -eq 2 -and $read.tools['Read'] -eq 1) 'every tool call is counted'
+$used = Get-AdoContext $true $read.tools
+Check ($used.ado -eq 'used' -and $used.calls['wit_work_item'] -eq 2 -and -not $used.calls.Contains('Read')) 'only Azure DevOps calls count as reading the ticket'
+Check ((Get-AdoContext $true @{ Read = 3 }).ado -eq 'not_used') 'access that was not used is said'
+Check ((Get-AdoContext $false @{}).ado -eq 'unavailable') 'no access is said'
+
+# A9: a rule's test as the referee saw it, on the original code and with the fix.
+$run = @{ cases = @{ 'SelectRailcard > keeps ineligible disabled' = $null; 'SelectRailcard > enables for None' = 'expected true to be false' } }
+Check ((Get-CaseOutcome $run 'keeps ineligible disabled') -eq 'PASS') 'a rule test that passed is PASS'
+Check ((Get-CaseOutcome $run 'SelectRailcard > enables for None') -eq 'FAIL') 'a rule test that failed is FAIL'
+Check ((Get-CaseOutcome $run 'not a test') -eq 'NOT_RUN' -and (Get-CaseOutcome $run '') -eq 'NOT_RUN') 'a rule test that did not run is NOT_RUN'
+
+# S5: one agent per work folder, across Windows sessions: a lock file held open.
+$workDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-lock-" + [guid]::NewGuid().ToString('N'))
+try {
+    $held = Enter-WorkRootLock $workDir
+    Check ($null -ne $held) 'a free work folder is locked'
+    $other = & powershell -NoProfile -Command ". '$root\scripts\visioniq-local-agent\visioniq-local-agent.functions.ps1'; `$null -eq (Enter-WorkRootLock '$workDir')"
+    Check ("$other" -eq 'True') 'another process cannot lock a folder in use'
+    $held.Dispose()
+    $again = Enter-WorkRootLock $workDir
+    Check ($null -ne $again) 'the lock is free again once released'
+    if ($again) { $again.Dispose() }
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $workDir }
 Check ([Text.Encoding]::ASCII.GetString([Convert]::FromBase64String((ConvertTo-AdoMcpToken 'abc123'))) -eq 'visioniq:abc123') 'the token is base64 of name:PAT'
 Check (-not @($AdoReadTools | Where-Object { $AdoWriteTools -contains $_ -or $_ -match 'write|upload|link|create' })) 'no tool that writes is allowed'
 Check (@($AdoWriteTools | Where-Object { $_ -match '_write$' }).Count -ge 6) 'the writing tools are refused by name'
@@ -283,6 +340,7 @@ $without = Get-Prompt $task117024 $false
 Check ($withAdo -match 'read work item 117024' -and $withAdo -match 'never pass\s+savePath') 'with access, Claude Code is told to read the whole ticket, saving nothing'
 Check ($without -match 'Only the ticket text below is available') 'without access, Claude Code is told so'
 Check ($withAdo -match 'Find the root cause before you change anything') 'the root cause comes before any change'
+Check ($withAdo -match 'must pass both' -and $withAdo -match 'not only the case the ticket fixes') 'a rule test is named, passes before and after, and checks the protected case'
 Check ($withAdo -match 'do not set it aside as another defect' -and $withAdo -match 'Every RISK advice id appears') 'every risk is checked, not dismissed (117024)'
 Check ($withAdo -match 'always true' -and $withAdo -match '"rules"') 'always-true conditions are named, and rules are asked for'
 $reviewPrompt = Get-ReviewPrompt $task117024 $true

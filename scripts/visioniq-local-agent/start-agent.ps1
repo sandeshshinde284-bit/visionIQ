@@ -32,7 +32,8 @@ function Write-Supervisor([string]$text) {
     Add-Content -Path $supervisorLog -Value ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $text) -Encoding UTF8
 }
 
-# One supervisor per machine. A lock left by a supervisor that was killed (the task stopped) is free.
+# One supervisor per Windows session (the agent itself locks its work folder across sessions). A lock
+# left by a supervisor that was killed (the task stopped) is free.
 $mutex = Enter-MachineLock 'Local\VisionIQLocalAgent'
 if (-not $mutex) {
     Write-Supervisor 'another supervisor is already running on this machine; this start ends'
@@ -73,6 +74,13 @@ try {
             Write-Supervisor "the agent could not be started: $($_.Exception.Message)"
         }
         $minutes = ((Get-Date) - $started).TotalMinutes
+        if ($code -eq 2) {
+            # The agent found its work folder in use, perhaps by an agent in another Windows
+            # session that this one cannot see: wait, not a crash loop.
+            Write-Supervisor 'another agent is using the work folder (perhaps in another Windows session); trying again in 600 s'
+            Start-Sleep -Seconds 600
+            continue
+        }
         $quickFailures = if ($minutes -ge 10) { 0 } else { $quickFailures + 1 }
         $delay = Get-RestartDelay $quickFailures
         Write-Supervisor ("the agent stopped (exit {0}) after {1:N1} min; starting it again in {2} s" -f $code, $minutes, $delay)

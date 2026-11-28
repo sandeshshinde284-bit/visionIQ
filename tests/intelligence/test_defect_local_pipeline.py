@@ -797,7 +797,7 @@ def test_laptop_only_is_read_from_the_configuration(tmp_path: Path) -> None:
     assert FixSettings.from_app(Settings(_env_file=None), tmp_path).local_backup is True
 
 
-# ---- A9: the behaviours the fix had to keep -------------------------------------------------
+# ---- A9: the fix-quality gate --------------------------------------------------------------
 
 RISKY_BRIEF = {
     **BRIEF,
@@ -812,55 +812,105 @@ RISKY_BRIEF = {
         },
     ],
 }
+KEPT = {"rule": "A refunded payment is never retried", "source": "ADV-002", "holds": "confirmed"}
+PROVEN = {**KEPT, "test_id": TEST_ID, "before": "PASS", "after": "PASS"}
+REVIEWED = {"verdict": "ok", "findings": [], "revised": False}
+HELD = "held for an engineer"
 
 
-def risky(tmp_path: Path, **result: Any) -> FixResult:
+def checked(tmp_path: Path, **result: Any) -> tuple[FixResult, FakeRunner]:
     machine = Machine(lambda task: fixed(task, **result))
-    outcome, _ = local(tmp_path, machine, sources=FakeFixSources(brief=RISKY_BRIEF))
-    return outcome
+    # Laptop-only, as deployed: a held fix ends the run with no fix and no pull request.
+    return local(tmp_path, machine, sources=FakeFixSources(brief=RISKY_BRIEF), local_backup=False)
 
 
-def test_a_risk_the_machine_did_not_check_is_named_on_the_pull_request(tmp_path: Path) -> None:
+def test_a_fix_whose_rules_are_proven_and_review_is_clean_is_taken(tmp_path: Path) -> None:
+    result, runner = checked(tmp_path, rules=[PROVEN], review=REVIEWED)
+
+    assert not runner.calls and result.state != "BLOCKED"
+    assert not any(HELD in line for line in result.limitations)
+
+
+def test_open_review_concerns_hold_the_fix(tmp_path: Path) -> None:
+    # An always-true condition the revision did not remove (117024, run 0b1a20f3).
+    review = {
+        "verdict": "concerns",
+        "findings": ["SelectRailcard.vue:41 always true"],
+        "revised": True,
+    }
+    result, runner = checked(tmp_path, rules=[PROVEN], review=review)
+
+    assert laptop_only_ended(result, runner, HELD)
+    assert any(
+        "still open after the fix went back once" in line and "always true" in line
+        for line in result.limitations
+    )
+
+
+def test_a_fix_with_no_review_or_no_readable_review_is_held(tmp_path: Path) -> None:
+    not_made = {"verdict": "not_reviewed", "findings": ["no time left before the referee"]}
+    for name, review in (("none", None), ("not_made", not_made)):
+        result, runner = checked(tmp_path / name, rules=[PROVEN], review=review)
+
+        assert laptop_only_ended(result, runner, HELD), name
+    assert any("no time left before the referee" in line for line in result.limitations)
+
+
+def test_a_risk_the_machine_did_not_check_holds_the_fix(tmp_path: Path) -> None:
     # Found on 117024: the brief's warning was set aside as "another defect" and then broken.
-    result = risky(tmp_path)
+    other = {**PROVEN, "source": "code"}
+    result, runner = checked(tmp_path, rules=[other], review=REVIEWED)
 
-    notes = result.limitations
-    assert any(line.startswith("Not checked: the brief's risk ADV-002") for line in notes)
-
-
-def test_a_risk_confirmed_by_a_test_of_the_fix_needs_no_note(tmp_path: Path) -> None:
-    rule = {"rule": "A refunded payment is never retried", "source": "ADV-002"}
-    result = risky(tmp_path, rules=[{**rule, "holds": "confirmed", "test_id": TEST_ID}])
-
-    assert not any(line.startswith(("Not checked", "Not proven")) for line in result.limitations)
+    assert laptop_only_ended(result, runner, HELD)
+    assert any(
+        line.startswith("Not checked: the brief's risk ADV-002") for line in result.limitations
+    )
 
 
-def test_a_rule_said_to_hold_without_a_test_of_the_fix_is_not_proven(tmp_path: Path) -> None:
-    rule = {"rule": "A refunded payment is never retried", "source": "ADV-002"}
-    result = risky(tmp_path, rules=[{**rule, "holds": "confirmed", "test_id": "Other > test"}])
+def test_a_rule_without_a_test_of_the_fix_holds_the_fix(tmp_path: Path) -> None:
+    result, runner = checked(
+        tmp_path, rules=[{**PROVEN, "test_id": "Other > test"}], review=REVIEWED
+    )
 
-    assert any(line.startswith("Not proven: A refunded payment") for line in result.limitations)
-
-
-def test_a_risk_found_not_to_be_a_rule_says_why(tmp_path: Path) -> None:
-    rule = {"rule": "Refunds are never retried", "source": "adv-002", "holds": "not_confirmed"}
-    result = risky(tmp_path, rules=[{**rule, "reason": "refunds do not reach should_retry"}])
-
-    notes = result.limitations
-    assert any("Not taken as a rule" in line and "should_retry" in line for line in notes)
-    assert not any(line.startswith("Not checked") for line in result.limitations)
+    assert laptop_only_ended(result, runner, HELD)
+    assert any("no test of the fix checks it" in line for line in result.limitations)
 
 
-def test_the_independent_reviews_concerns_reach_the_pull_request(tmp_path: Path) -> None:
-    review = {"verdict": "concerns", "findings": ["The condition is always true."], "revised": True}
-    result = risky(tmp_path, review=review)
+def test_a_rule_test_that_did_not_pass_before_and_after_holds_the_fix(tmp_path: Path) -> None:
+    # A test that only checks the fixed case (fails before) does not show the behaviour held.
+    for before, after in (("FAIL", "PASS"), ("PASS", "NOT_RUN"), (None, None)):
+        rule = {**PROVEN, "before": before, "after": after}
+        result, runner = checked(tmp_path / f"{before}-{after}", rules=[rule], review=REVIEWED)
 
-    assert "Independent review: The condition is always true." in result.limitations
+        assert laptop_only_ended(result, runner, HELD), (before, after)
+    assert any(
+        "must pass on the original code and with the fix" in line for line in result.limitations
+    )
 
 
-def test_a_result_from_an_agent_before_a9_is_still_taken(tmp_path: Path) -> None:
-    # No rules and no review: older agents keep working; only the unchecked risk is named.
-    result = risky(tmp_path)
+def test_a_risk_shown_not_to_apply_is_a_note_not_a_hold(tmp_path: Path) -> None:
+    rule = {**KEPT, "holds": "not_confirmed", "reason": "refunds never reach should_retry"}
+    result, runner = checked(tmp_path, rules=[rule], review=REVIEWED)
 
-    assert result.state != "BLOCKED"
-    assert not any(line.startswith("Independent review") for line in result.limitations)
+    assert not runner.calls
+    assert any(
+        "Not taken as a rule" in line and "should_retry" in line for line in result.limitations
+    )
+
+
+def test_a_result_from_an_agent_before_a9_is_taken_and_labelled(tmp_path: Path) -> None:
+    result, runner = checked(tmp_path)
+
+    assert not runner.calls and result.state != "BLOCKED"
+    assert any(line.startswith("Made by an agent before A9") for line in result.limitations)
+
+
+def test_whether_the_ticket_was_read_from_azure_devops_is_said(tmp_path: Path) -> None:
+    context = {"ado": "used", "calls": {"wit_work_item": 3, "repo_pull_request": 1}}
+    used, _ = checked(tmp_path / "used", rules=[PROVEN], review=REVIEWED, context=context)
+    unused, _ = checked(
+        tmp_path / "unused", rules=[PROVEN], review=REVIEWED, context={"ado": "not_used"}
+    )
+
+    assert any("repo_pull_request x1, wit_work_item x3" in line for line in used.limitations)
+    assert any("did not read the ticket there" in line for line in unused.limitations)

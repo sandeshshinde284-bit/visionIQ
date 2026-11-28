@@ -70,7 +70,7 @@ from app.defect.local_fix import (
     build_task,
     parse_result,
     pull_request_url,
-    rule_findings,
+    quality_check,
     wait_for_result,
     work_item_url,
 )
@@ -1165,6 +1165,17 @@ class _FixRun:
         def refuse(detail: str) -> None:
             return self._local_unused(detail)
 
+        # A9: a fix with open review concerns, an unchecked risk or an unproven rule is held for an
+        # engineer, not published as a draft that could be taken for a checked fix.
+        holds, notes = quality_check(result, self._task_risk_advice, clean)
+        self.rule_notes = tuple(notes)
+        if holds:
+            self.limitations.extend(holds)
+            return refuse(
+                f"The machine's fix was held for an engineer: {len(holds)} problem(s) from the "
+                "independent review or the behaviours it had to keep are listed above"
+            )
+
         added = [test for test in result.tests if test.change == "added"]
         modified = [test for test in result.tests if test.change == "modified"]
         lowered = {path.lower() for path in baseline}
@@ -1441,7 +1452,6 @@ class _FixRun:
             for line in result.uncovered
             if line.strip()
         )
-        self.rule_notes = tuple(rule_findings(result, self._task_risk_advice, clean))
         # The machine says whether its test asserts what the ticket reports, as the cloud
         # fixer's model does; an internal step proves less (REPRODUCTION_INDIRECT). Not saying
         # counts as not proven (found in review: it counted as direct).

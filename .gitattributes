@@ -18,3 +18,4 @@ Dockerfile text eol=lf
 .gitignore text eol=lf
 .dockerignore text eol=lf
 *.sln text eol=crlf
+*.cmd text eol=crlf

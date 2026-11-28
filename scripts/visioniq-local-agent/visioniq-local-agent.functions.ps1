@@ -288,14 +288,74 @@ function Get-AdoOrganization([string]$url) {
     return $null
 }
 
-# S4: the MCP configuration for Claude Code. The token is never written into it: Claude Code fills
-# ${VISIONIQ_ADO_MCP_TOKEN} from the environment it is started with. npx needs "cmd /c" on Windows.
-function New-AdoMcpConfig([string]$organization) {
+# S4: the MCP configuration for Claude Code. It names no token, and Claude Code's own environment
+# holds none: ado-mcp.cmd decrypts the token file (Windows DPAPI, this user only) and sets it for the
+# MCP server process alone (found in review: the token sat in Claude Code's environment).
+function New-AdoMcpConfig([string]$organization, [string]$tokenFile, [string]$launcher) {
     if ($organization -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,49}$') { throw "Not an Azure DevOps organization: $organization" }
+    foreach ($path in $tokenFile, $launcher) {
+        if (-not $path -or $path -match '[\s"&|<>^%]') { throw "Not a path the MCP launcher can take: $path" }
+    }
     $server = [ordered]@{ type = 'stdio'; command = 'cmd'
-        args = @('/c', 'npx', '-y', $AdoMcpPackage, $organization, '--authentication', 'pat', '-d', 'core', 'work-items', 'repositories')
-        env = [ordered]@{ PERSONAL_ACCESS_TOKEN = '${VISIONIQ_ADO_MCP_TOKEN}' } }
+        args = @('/c', $launcher, $tokenFile, $organization, $AdoMcpPackage) }
     return ([ordered]@{ mcpServers = [ordered]@{ ado = $server } } | ConvertTo-Json -Depth 6)
+}
+
+# S4: the token for the MCP server, saved encrypted for this Windows user (DPAPI) for the length of
+# a Claude Code call; ado-mcp-token.ps1 reads it back.
+function Save-AdoToken([string]$pat, [string]$path) {
+    $secure = ConvertTo-SecureString (ConvertTo-AdoMcpToken $pat) -AsPlainText -Force
+    [IO.File]::WriteAllText($path, (ConvertFrom-SecureString $secure))
+}
+
+# S4: what the Claude Code stream says (--output-format stream-json): its final result (session,
+# turns, cost, answer) and how often each tool was called. Tool calls are what Claude Code did,
+# not what it says it did.
+function Read-ClaudeStream([string[]]$lines) {
+    $meta = $null; $tools = @{}
+    foreach ($line in $lines) {
+        if (-not $line -or $line[0] -ne '{') { continue }
+        $event = try { $line | ConvertFrom-Json } catch { $null }
+        if (-not $event) { continue }
+        if ($event.type -eq 'result') { $meta = $event }
+        if ($event.type -eq 'assistant') {
+            foreach ($block in @($event.message.content)) {
+                if ($block.type -eq 'tool_use' -and $block.name) { $tools["$($block.name)"] = 1 + [int]$tools["$($block.name)"] }
+            }
+        }
+    }
+    return @{ meta = $meta; tools = $tools }
+}
+
+# S4: whether Claude Code read the ticket from Azure DevOps, from the tool calls it made.
+function Get-AdoContext([bool]$available, $tools) {
+    if (-not $available) { return [ordered]@{ ado = 'unavailable'; calls = @{} } }
+    $calls = [ordered]@{}
+    foreach ($name in @($tools.Keys | Sort-Object)) {
+        if ($name -like 'mcp__ado__*') { $calls[(Limit ($name -replace '^mcp__ado__', '') 100)] = [int]$tools[$name] }
+    }
+    return [ordered]@{ ado = $(if ($calls.Count) { 'used' } else { 'not_used' }); calls = $calls }
+}
+
+# A9: how a named test ran in a referee run: PASS, FAIL, or NOT_RUN when no case matches it.
+function Get-CaseOutcome($run, [string]$id) {
+    if (-not $id) { return 'NOT_RUN' }
+    $found = @(Find-TestCases $run.cases $id)
+    if (-not $found) { return 'NOT_RUN' }
+    if (@($found | Where-Object { $null -ne $_.Value })) { return 'FAIL' }
+    return 'PASS'
+}
+
+# S5: one agent per work folder. A lock file held open while the agent runs: unlike a named lock in
+# a Windows session, it also stops an agent of another session or user that shares the folder, and
+# Windows releases it when the process ends, even when it is killed. $null when another holds it.
+function Enter-WorkRootLock([string]$root) {
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    try {
+        return [IO.File]::Open((Join-Path $root 'agent.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch {
+        return $null
+    }
 }
 
 # S4: the server reads a PAT as base64 of "<any name>:<PAT>" (docs/GETTINGSTARTED.md, 2.11.1).

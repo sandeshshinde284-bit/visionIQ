@@ -108,10 +108,16 @@ class LocalAgent(_Model):
     turns: int = Field(default=0, ge=0)
 
 
+# How a test case ran on the machine: passed, failed, or not found in the run.
+_CaseOutcome = Literal["PASS", "FAIL", "NOT_RUN"]
+
+
 class LocalRule(_Model):
     """A behaviour the fix must leave as it is (A9), and how the machine checked it. The brief's
     RISK advice is unverified, so it is checked against the code, not taken as a requirement:
-    "confirmed" names the test that proves it still holds; "not_confirmed" says why not."""
+    "confirmed" names the test that proves it still holds; "not_confirmed" says why not.
+    ``before`` and ``after`` are the referee's (no AI) runs of that test on the original code and
+    with the fix: a behaviour that holds today and still holds passes both."""
 
     rule: _Line
     # Where it comes from: an advice id ("ADV-002"), "ticket", "code" or "history".
@@ -119,15 +125,27 @@ class LocalRule(_Model):
     holds: Literal["confirmed", "not_confirmed"]
     test_id: _Name | None = None
     reason: _Line = ""
+    before: _CaseOutcome | None = None
+    after: _CaseOutcome | None = None
 
 
 class LocalReview(_Model):
     """A second Claude Code call that reviewed the diff as a strict reviewer before the result was
-    written (A9): "concerns" lists what it found; "revised" says the fix went back once."""
+    written (A9). "concerns": problems still open after the fix went back once ("revised");
+    "not_reviewed": no review was made (no readable answer, or no time left), with the reason."""
 
-    verdict: Literal["ok", "concerns"]
+    verdict: Literal["ok", "concerns", "not_reviewed"]
     findings: list[_Line] = Field(default_factory=list, max_length=6)
     revised: bool = False
+
+
+class LocalContext(_Model):
+    """Whether Claude Code read the ticket from Azure DevOps (S4), from the tool calls it made,
+    not from what it says: "unavailable" (no access on the machine), "not_used" or "used"."""
+
+    ado: Literal["used", "not_used", "unavailable"]
+    # Azure DevOps tool name -> how many times it was called.
+    calls: dict[_Short, Annotated[int, Field(ge=0)]] = Field(default_factory=dict, max_length=20)
 
 
 class LocalFixResult(_Model):
@@ -144,53 +162,86 @@ class LocalFixResult(_Model):
     changes: list[LocalChange] = Field(default_factory=list, max_length=MAX_FILES)
     scenarios: list[_Line] = Field(default_factory=list, max_length=6)
     uncovered: list[_Line] = Field(default_factory=list, max_length=6)
-    # A9: absent from results of agents before A9, so both are optional.
+    # A9 and S4: absent from results of agents before them, so all are optional.
     rules: list[LocalRule] = Field(default_factory=list, max_length=12)
     review: LocalReview | None = None
+    context: LocalContext | None = None
     suite: LocalSuite | None = None
     machine: LocalMachine
     agent: LocalAgent
 
 
-def rule_findings(
+def quality_check(
     result: LocalFixResult, risk_advice: Sequence[tuple[str, str]], clean: Callable[[str], str]
-) -> list[str]:
-    """What the reviewer of the pull request must know about the behaviours the fix had to keep
-    (A9): a RISK advice the machine did not say it checked, a rule said to be tested by a test the
-    fix does not have, a rule found not to hold and why, and the independent review's findings.
-    Every line from the machine is cleaned (it goes on the pull request).
+) -> tuple[list[str], list[str]]:
+    """A9's gate on a fixed result: (reasons to hold it, notes for the pull request).
 
-    Found on 117024 (run 0b1a20f3): the brief warned that ineligible railcards must stay
-    disabled; Claude Code called that "another defect", and its always-true condition broke it.
+    Held, the result gets no pull request; the reasons stay on the run and the ticket. It is held
+    when the independent review is missing, not made or still has concerns; when a RISK advice of
+    the brief was not checked; and when a behaviour said to hold has no test of the fix that the
+    referee saw pass on the original code and with the fix. Notes: a rule found not to hold today
+    and why, and whether the ticket was read from Azure DevOps. A result with neither rules nor a
+    review comes from an agent before A9: it is taken as before, and said to be.
+
+    Found on 117024 (run 0b1a20f3): the brief warned that ineligible railcards must stay disabled;
+    Claude Code called that "another defect", and its always-true condition broke it. Every line
+    from the machine is cleaned: it reaches the ticket and the pull request.
     """
     if result.status != "fixed":
-        return []
-    lines: list[str] = []
-    named = {test_id for test in result.tests for test_id in test.test_ids}
+        return [], []
+    notes = _context_notes(result.context)
+    if not result.rules and result.review is None:
+        notes.append(
+            "Made by an agent before A9: the behaviours the fix keeps were not checked and the "
+            "change had no independent review."
+        )
+        return [], notes
+    holds: list[str] = []
+    review = result.review
+    if review is None:
+        holds.append("The change had no independent review.")
+    elif review.verdict == "not_reviewed":
+        why = "; ".join(clean(line) for line in review.findings if clean(line)) or "no reason"
+        holds.append(f"The change was not reviewed ({why}).")
+    elif review.verdict == "concerns":
+        found = [clean(line) or "a finding (withheld)" for line in review.findings if line.strip()]
+        after = "after the fix went back once" if review.revised else "and the fix was not revised"
+        holds.extend(f"Independent review, still open {after}: {line}" for line in found or ["?"])
     checked = {rule.source.strip().upper() for rule in result.rules}
     for advice_id, statement in risk_advice:
         if advice_id and advice_id.strip().upper() not in checked:
-            lines.append(
+            holds.append(
                 f"Not checked: the brief's risk {advice_id} ({clean(statement) or 'withheld'}) "
-                "was not said to still hold after the fix."
+                "was not said to still hold, nor shown not to apply."
             )
+    named = {test_id for test in result.tests for test_id in test.test_ids}
     for rule in result.rules:
         text = clean(rule.rule) or "a rule (its text was withheld)"
-        if rule.holds == "confirmed" and (not rule.test_id or rule.test_id not in named):
-            lines.append(
-                f"Not proven: {text} was said to still hold, but no test of the fix checks it."
-            )
-        elif rule.holds == "not_confirmed":
-            lines.append(
+        if rule.holds == "not_confirmed":
+            notes.append(
                 f"Not taken as a rule: {text} ({clean(rule.reason) or 'no reason given'})."
             )
-    if result.review is not None and result.review.verdict == "concerns":
-        lines.extend(
-            f"Independent review: {clean(finding) or 'a finding (its text was withheld)'}"
-            for finding in result.review.findings
-            if finding.strip()
-        )
-    return lines
+        elif not rule.test_id or rule.test_id not in named:
+            holds.append(
+                f"Not proven: {text} was said to still hold, but no test of the fix checks it."
+            )
+        elif rule.before != "PASS" or rule.after != "PASS":
+            holds.append(
+                f"Not proven: {text}: its test must pass on the original code and with the fix "
+                f"(before: {rule.before or 'not run'}, after: {rule.after or 'not run'})."
+            )
+    return holds, notes
+
+
+def _context_notes(context: LocalContext | None) -> list[str]:
+    if context is None:
+        return []
+    if context.ado == "unavailable":
+        return ["Claude Code fixed from the ticket text in the task: no Azure DevOps access."]
+    if context.ado == "not_used":
+        return ["Claude Code had read-only Azure DevOps access but did not read the ticket there."]
+    calls = ", ".join(f"{name} x{count}" for name, count in sorted(context.calls.items()))
+    return [f"Claude Code read the ticket from Azure DevOps ({calls or 'calls not counted'})."]
 
 
 def parse_result(raw: bytes, run_id: str, base_sha: str) -> tuple[LocalFixResult | None, str]:

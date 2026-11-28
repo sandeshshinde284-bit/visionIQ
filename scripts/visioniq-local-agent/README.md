@@ -54,8 +54,13 @@ Windows user. No administrator rights are needed.
   user's Claude Code and gcloud sign-ins. On battery too, with no time limit.
 - `start-agent.ps1` starts the agent and starts it again when it stops: after a minute, backing
   off to 10 minutes if it keeps crashing. The task itself is restarted every minute if it fails.
-- One agent runs per machine. A copy started by hand while the scheduled one runs ends at once; an
-  agent already running when the task starts is waited for, not doubled.
+- One agent per work folder (`C:\viq`): the agent holds `C:\viq\agent.lock` open while it runs, so
+  a second agent ends at once (exit code 2), also one in another Windows session or of another user
+  sharing the folder; Windows frees the lock when the agent ends, even when it is killed. In the
+  same session, an agent already running when the task starts is waited for, not doubled; when the
+  folder is in use from another session, the supervisor tries again every 10 minutes.
+- It runs as the signed-in user and stops at sign-out: this is not yet an unattended service. It
+  depends on that user's Claude Code and gcloud sign-ins (the VM, S3, would run it as a service).
 - Environment variables the agent needs (step 5's `OTEL_RESOURCE_ATTRIBUTES`) must be **user**
   environment variables (System Properties, or `setx`): the task does not see variables set only
   in a terminal.
@@ -115,10 +120,18 @@ past pull requests' descriptions and review threads.
   `wit_work_item`, `wit_work_item_attachment`, `repo_pull_request` and `repo_pull_request_thread`;
   the server's writing tools are refused by name. No other MCP server is loaded
   (`--strict-mcp-config`).
-- The token never goes into the task, the bucket, the logs, the prompt or the MCP configuration
-  file. The agent takes `ADO_READ_PAT` out of its own environment when it starts, hands it to the
-  MCP server only for the length of a Claude Code call, and `run-tests.ps1` removes it before any
-  test runs, so the tests Claude Code writes never see it.
+- The token never goes into the task, the bucket, the logs, the prompt, the MCP configuration file
+  or Claude Code's environment. The agent takes `ADO_READ_PAT` out of its own environment when it
+  starts. For each task it writes the token to `C:\viq\<run>\ado-token.dpapi`, encrypted with
+  Windows DPAPI for this user (another user or machine cannot decrypt it), and deletes it when the
+  Claude Code calls end. Claude Code starts the server through `ado-mcp.cmd`, which decrypts the
+  file (`ado-mcp-token.ps1`) and sets the token for the server process only.
+- What Claude Code could still reach: the encrypted file (useless without running PowerShell,
+  which its tool list does not allow) and the server's read tools. As a further guard,
+  `run-tests.ps1` removes any token variable before tests run.
+- Whether the ticket was really read is recorded from the tool calls Claude Code made (its stream,
+  `logs/claude.json`), not from what it says: the result's `context` is `used` (with each Azure
+  DevOps tool and how often), `not_used` or `unavailable`, and the pull request says which.
 - The task still decides the commit, the brief and the rules; the referee and the cloud checks do
   not change. On a VM (S3) the token comes from the VM's own secret instead.
 
@@ -141,12 +154,30 @@ Then a second Claude Code call reviews the diff as a strict reviewer and may not
 always-true conditions, cases the ticket does not mention, rules without a real test, a narrower
 change. If it finds problems, the fix goes back once to the same session, and is reviewed again.
 
-The result carries the rules and the review. The cloud names on the draft pull request a RISK
-advice that was not checked, a rule claimed without a test of the fix, a rule found not to hold
-and why, and the review's remaining findings. A result from an agent before this change is still
-accepted.
+For each confirmed rule the referee (no AI) records how its test ran on the original code and with
+the fix: a behaviour that held and still holds passes both.
 
-The review adds one or two shorter Claude Code calls (up to 30 turns each) to a task.
+The cloud then **holds** the fix for an engineer, with no pull request (in laptop-only mode the run
+ends and the ticket comment lists why), when:
+
+- the review is missing, could not be made (no readable answer, or no time left) or still has
+  concerns after the fix went back once;
+- a RISK advice of the brief was neither shown to still hold nor shown not to apply;
+- a behaviour said to hold has no test among the fix's tests, or its test did not pass both on the
+  original code and with the fix.
+
+A rule found not to hold today is a note on the pull request, with its reason. A result with
+neither rules nor a review comes from an agent before A9: it is still taken, and the pull request
+says it was not checked this way.
+
+Whether a test really checks the protected case (for example that an ineligible railcard stays
+disabled, not only that None works) is not something a script can prove: the prompt asks for it and
+the reviewer checks it.
+
+The review and the revision run only while the referee still has its time: more than
+`-RefereeReserveMinutes` (default 25) before the task's deadline. Otherwise the review is recorded
+as not made, and the fix is held. The review adds one or two shorter Claude Code calls (up to 30
+turns each) to a task.
 
 ## What the referee checks (no AI)
 

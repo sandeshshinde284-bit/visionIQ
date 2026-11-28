@@ -52,6 +52,9 @@ param(
     # Short on purpose: Windows' 260-character path limit and repositories with deep paths.
     [string]$WorkRoot = (Join-Path $env:SystemDrive 'viq'),
     [string]$Claude = 'claude',
+    # A9: minutes the referee needs after Claude Code (red, green and the suite twice; about 22 on
+    # KIOSK_TVM). The review and the revision run only while more than this is left.
+    [int]$RefereeReserveMinutes = 25,
     [switch]$Once,
     # A task file to work on instead of the bucket: the result is written next to it, nothing is
     # uploaded. For a dry run or a demo.
@@ -357,7 +360,10 @@ When done, write visioniq-fix.json in the repository root:
  "rules":[{"rule":"a behaviour the fix keeps","source":"ADV-002, ticket, code or history",
    "holds":"confirmed or not_confirmed","test_id":"the test proving it still holds (confirmed)",
    "reason":"where the code enforces it, or why it is not a rule today"}]}
-Every RISK advice id appears as the "source" of one rule.
+Every RISK advice id appears as the "source" of one rule. A confirmed rule's "test_id" is one of the
+test ids named in "tests" (usually in "guard_ids"): the referee runs it on the current code and
+with your fix, and it must pass both. It must check the case the rule protects (for example, that
+an option that must stay blocked is still blocked), not only the case the ticket fixes.
 One entry per test file, naming every test you added or changed. "guard_ids" lists those of them
 you expect to pass on the current code; every other test id is one you expect to fail there
 because of the defect. "direct" is true when the test checks the result the ticket reports, false
@@ -382,13 +388,16 @@ function Invoke-Task($task) {
         elseif ("$($task.knowledge.risk_band)" -eq 'HIGH') { $HighRiskModel } else { $Model }
     $turns = if ("$($task.agent.max_turns)" -match '^[0-9]{1,3}$' -and [int]$task.agent.max_turns -gt 0) { [int]$task.agent.max_turns } else { $MaxTurns }
     # S4: read-only Azure DevOps access, when this machine has the token and the ticket names its
-    # organization. The configuration file holds no token (see New-AdoMcpConfig).
+    # organization. Neither the configuration file nor Claude Code's environment holds the token:
+    # ado-mcp.cmd decrypts it for the MCP server alone (see New-AdoMcpConfig).
     $organization = Get-AdoOrganization "$($task.ticket.url)"
     $ado = [bool]($adoReadPat -and $organization)
     $mcpArgs = @('--strict-mcp-config')  # never the user's own MCP servers
+    $tokenFile = Join-Path $work 'ado-token.dpapi'
     if ($ado) {
+        Save-AdoToken $adoReadPat $tokenFile
         $mcpFile = Join-Path $work 'ado-mcp.json'
-        [IO.File]::WriteAllText($mcpFile, (New-AdoMcpConfig $organization), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($mcpFile, (New-AdoMcpConfig $organization $tokenFile (Join-Path $PSScriptRoot 'ado-mcp.cmd')), [Text.UTF8Encoding]::new($false))
         $mcpArgs += @('--mcp-config', $mcpFile)
     }
     $readTools = if ($ado) { ',' + ($AdoReadTools -join ',') } else { '' }
@@ -398,48 +407,71 @@ function Invoke-Task($task) {
     $reviewDeny = "Edit,Write,NotebookEdit,$deny"
     $summaryPath = Join-Path $fixTree 'visioniq-fix.json'
     $readSummary = { if (Test-Path $summaryPath) { try { Get-Content -Raw -Encoding UTF8 $summaryPath | ConvertFrom-Json } catch { $null } } else { $null } }
-    # One Claude Code call in the worktree; its JSON answer is kept in logs/<name>.json.
+    # A9: the review and the revision run only while the referee still has its time (found in
+    # review: they could use it up, and the suite then never ran).
+    $minutesLeft = { [Math]::Floor(([int64]$task.deadline_epoch - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) / 60) }
+    $timeForMore = { (& $minutesLeft) -gt $RefereeReserveMinutes }
+    # One Claude Code call in the worktree, kept in logs/<name>.json. The fix and its revision are
+    # streamed, so the tools Claude Code really called are counted (S4); the review is not.
+    $toolCalls = @{}
     $callClaude = {
-        param([string]$prompt, [int]$maxTurns, [string]$allowed, [string]$denied, [string]$name, [string]$resume)
-        $arguments = @('-p', '--output-format', 'json', '--max-turns', $maxTurns, '--model', $chosen,
+        param([string]$prompt, [int]$maxTurns, [string]$allowed, [string]$denied, [string]$name, [string]$resume, [bool]$stream)
+        $format = if ($stream) { @('--output-format', 'stream-json', '--verbose') } else { @('--output-format', 'json') }
+        $arguments = @('-p') + $format + @('--max-turns', $maxTurns, '--model', $chosen,
             '--permission-mode', 'acceptEdits', '--allowedTools', $allowed, '--disallowedTools', $denied) + $mcpArgs
         if ($resume) { $arguments += @('--resume', $resume) }
-        $answer = $prompt | & $Claude @arguments 2> (Join-Path $logs "$name.err")
+        $answer = @($prompt | & $Claude @arguments 2> (Join-Path $logs "$name.err"))
         $answer | Set-Content -Encoding utf8 (Join-Path $logs "$name.json")
-        try { ($answer -join "`n") | ConvertFrom-Json } catch { $null }
+        if (-not $stream) { return $(try { ($answer -join "`n") | ConvertFrom-Json } catch { $null }) }
+        $read = Read-ClaudeStream $answer
+        foreach ($tool in $read.tools.Keys) { $toolCalls[$tool] = [int]$toolCalls[$tool] + $read.tools[$tool] }
+        return $read.meta
     }
+    $notReviewed = { param([string]$why, [bool]$revisedAlready) [ordered]@{ verdict = 'not_reviewed'; findings = @(Limit $why 600); revised = $revisedAlready } }
     $review = $null
     Push-Location $fixTree
     try {
-        if ($ado) { $env:VISIONIQ_ADO_MCP_TOKEN = ConvertTo-AdoMcpToken $adoReadPat }
         Write-Step "Claude Code ($chosen, up to $turns turns, Azure DevOps $(if ($ado) { 'read-only' } else { 'off' })): investigate, test, fix"
-        $meta = & $callClaude (Get-Prompt $task $ado) $turns $fixTools $deny 'claude' ''
+        $meta = & $callClaude (Get-Prompt $task $ado) $turns $fixTools $deny 'claude' '' $true
         $summary = & $readSummary
         if ($summary -and $summary.status -ne 'not_reproduced') {
             # A9: a strict reviewer that may not edit; its problems send the fix back once.
-            Write-Step 'independent review of the change (no edits)'
-            $answer = & $callClaude (Get-ReviewPrompt $task $ado) 30 $reviewTools $reviewDeny 'claude-review' ''
-            $review = ConvertFrom-ReviewAnswer "$($answer.result)"
-            $revised = $false
-            if ($review -and $review.verdict -eq 'revise' -and $review.findings.Count -and $meta.session_id) {
-                Write-Step "review found $($review.findings.Count) problem(s): back to the fix once"
-                $null = & $callClaude (Get-RevisePrompt $review.findings) ([Math]::Min($turns, 40)) $fixTools $deny 'claude-revise' "$($meta.session_id)"
-                $revised = $true
-                $again = & $readSummary
-                if ($again) { $summary = $again }
-                $answer = & $callClaude (Get-ReviewPrompt $task $ado) 30 $reviewTools $reviewDeny 'claude-review-2' ''
-                $review = ConvertFrom-ReviewAnswer "$($answer.result)"
-            }
-            $review = if ($review) {
-                [ordered]@{ verdict = $(if ($review.verdict -eq 'ok') { 'ok' } else { 'concerns' }); findings = @($review.findings); revised = $revised }
+            if (-not (& $timeForMore)) {
+                $review = & $notReviewed "no time left for a review before the referee ($(& $minutesLeft) min left)" $false
             } else {
-                [ordered]@{ verdict = 'concerns'; findings = @('The independent review gave no readable answer, so the change was not reviewed.'); revised = $revised }
+                Write-Step 'independent review of the change (no edits)'
+                $answer = & $callClaude (Get-ReviewPrompt $task $ado) 30 $reviewTools $reviewDeny 'claude-review' '' $false
+                $first = ConvertFrom-ReviewAnswer "$($answer.result)"
+                if (-not $first) {
+                    $review = & $notReviewed 'the reviewer gave no readable answer' $false
+                } elseif ($first.verdict -eq 'ok' -or -not $first.findings.Count) {
+                    $review = [ordered]@{ verdict = 'ok'; findings = @($first.findings); revised = $false }
+                } elseif (-not $meta.session_id -or -not (& $timeForMore)) {
+                    # Not sent back: the problems stay open and the cloud holds the fix.
+                    $review = [ordered]@{ verdict = 'concerns'; findings = @($first.findings); revised = $false }
+                } else {
+                    Write-Step "review found $($first.findings.Count) problem(s): back to the fix once"
+                    $null = & $callClaude (Get-RevisePrompt $first.findings) ([Math]::Min($turns, 40)) $fixTools $deny 'claude-revise' "$($meta.session_id)" $true
+                    $again = & $readSummary
+                    if ($again) { $summary = $again }
+                    if (-not (& $timeForMore)) {
+                        $review = & $notReviewed "revised, but no time left to review the revision ($(& $minutesLeft) min left)" $true
+                    } else {
+                        Write-Step 'independent review of the revision (no edits)'
+                        $answer = & $callClaude (Get-ReviewPrompt $task $ado) 30 $reviewTools $reviewDeny 'claude-review-2' '' $false
+                        $second = ConvertFrom-ReviewAnswer "$($answer.result)"
+                        $review = if (-not $second) { & $notReviewed 'the reviewer of the revision gave no readable answer' $true }
+                            elseif ($second.verdict -eq 'ok' -or -not $second.findings.Count) { [ordered]@{ verdict = 'ok'; findings = @($second.findings); revised = $true } }
+                            else { [ordered]@{ verdict = 'concerns'; findings = @($second.findings); revised = $true } }
+                    }
+                }
             }
         }
     } finally {
-        Remove-Item -ErrorAction SilentlyContinue Env:VISIONIQ_ADO_MCP_TOKEN
+        Remove-Item -Force -ErrorAction SilentlyContinue $tokenFile
         Pop-Location
     }
+    $context = Get-AdoContext $ado $toolCalls
     Remove-Item -Force -ErrorAction SilentlyContinue $summaryPath
     $machine = @{ os = 'windows'; architecture = (Limit ("$env:PROCESSOR_ARCHITECTURE".ToLower()) 40); toolchain = @{
             dotnet = (Limit ((& dotnet --version 2>$null) -join '') 100); node = (Limit ((& node --version 2>$null) -join '') 100) } }
@@ -547,9 +579,18 @@ function Invoke-Task($task) {
     $warning = if ($unproved) { @(Limit "Expected to fail on the original code but passed, so this may not be reproduced: $($unproved -join '; ')" 600) } else { @() }
     $result.uncovered = @(@($warning) + @($summary.uncovered | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 }) | Select-Object -First 6)
     # A9: the behaviours the fix keeps and the independent review; the cloud shows gaps on the PR.
+    # Each confirmed rule with how the referee saw its test: on the original code and with the fix.
+    # A behaviour that held and still holds passes both; the cloud holds the fix otherwise.
     $rules = @(ConvertTo-ResultRules $summary.rules)
+    foreach ($rule in $rules) {
+        if ($rule.holds -eq 'confirmed' -and $rule.Contains('test_id')) {
+            $rule.before = Get-CaseOutcome $red $rule.test_id
+            $rule.after = Get-CaseOutcome $green $rule.test_id
+        }
+    }
     if ($rules.Count) { $result.rules = $rules }
     if ($review) { $result.review = $review }
+    $result.context = $context
     $result.suite = @{ outcome = $suiteOutcome; cases = $after.cases.Count
         broken = @($broken | Select-Object -First 200 | ForEach-Object { Limit $_ 300 })
         already_failing = @($already | Select-Object -First 500 | ForEach-Object { Limit $_ 300 })
@@ -580,11 +621,11 @@ if ($TaskFile) {
     return
 }
 
-# S5: one agent per machine. Two would share the work folder and the list of tasks done; a copy
-# started by hand while the scheduled one runs (or the other way round) ends here.
-$agentLock = Enter-MachineLock 'Local\VisionIQLocalAgentRun'
+# S5: one agent per work folder. Two would share it and the list of tasks done; a copy started by
+# hand while the scheduled one runs, or one in another Windows session, ends here (exit code 2).
+$agentLock = Enter-WorkRootLock $WorkRoot
 if (-not $agentLock) {
-    Write-Step 'Another VisionIQ local agent is already running on this machine; this one ends.'
+    Write-Step "Another VisionIQ local agent is already using $WorkRoot (perhaps in another Windows session); this one ends."
     exit 2
 }
 Write-Step "VisionIQ local agent: bucket $Bucket, repository $RepositoryId at $RepoPath"
