@@ -220,7 +220,8 @@ def quality_check(
     elif review.verdict == "not_reviewed":
         why = "; ".join(clean(line) for line in review.findings if clean(line)) or "no reason"
         holds.append(f"The change was not reviewed ({why}).")
-    elif review.verdict == "concerns":
+    elif review.verdict == "concerns" or any(line.strip() for line in review.findings):
+        # Found in review: "ok" with findings was accepted; listing problems is not a clean review.
         found = [clean(line) or "a finding (withheld)" for line in review.findings if line.strip()]
         after = "after the fix went back once" if review.revised else "and the fix was not revised"
         holds.extend(f"Independent review, still open {after}: {line}" for line in found or ["?"])

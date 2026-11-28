@@ -970,3 +970,12 @@ def test_a_similar_advice_id_does_not_count_as_checked(tmp_path: Path) -> None:
     result, runner = checked(tmp_path, rules=[rule], review=REVIEWED)
 
     assert laptop_only_ended(result, runner, HELD)
+
+
+def test_an_ok_review_that_lists_problems_holds_the_fix(tmp_path: Path) -> None:
+    # Found in review: "ok" with findings was accepted as a clean review.
+    review = {"verdict": "ok", "findings": ["SelectRailcard.vue:41 always true"], "revised": False}
+    result, runner = checked(tmp_path, rules=[PROVEN], review=review)
+
+    assert laptop_only_ended(result, runner, HELD)
+    assert any("always true" in line for line in result.limitations)

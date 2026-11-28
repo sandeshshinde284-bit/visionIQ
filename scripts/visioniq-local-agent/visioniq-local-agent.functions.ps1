@@ -442,8 +442,10 @@ function ConvertFrom-ReviewAnswer([string]$text) {
     $answer = try { $text.Substring($start, $end - $start + 1) | ConvertFrom-Json } catch { $null }
     if (-not $answer -or "$($answer.verdict)" -notin @('ok', 'revise')) { return $null }
     $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 } | Select-Object -First 6)
-    # Found in review: "revise" with no findings counted as a clean review.
+    # Found in review: "revise" with no findings counted as a clean review, and "ok" with findings
+    # was accepted. An answer that contradicts itself is not a clean review.
     if ("$($answer.verdict)" -eq 'revise' -and -not $findings.Count) { $findings = @('The reviewer asked for changes without naming them.') }
+    if ("$($answer.verdict)" -eq 'ok' -and $findings.Count) { return [pscustomobject]@{ verdict = 'revise'; findings = $findings } }
     return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings }
 }
 

@@ -361,6 +361,8 @@ $fenced = "Here is my review.`n``````json`n{`"verdict`":`"revise`",`"findings`":
 $review = ConvertFrom-ReviewAnswer $fenced
 Check ($review.verdict -eq 'revise' -and $review.findings.Count -eq 1) 'a review in a code fence is read'
 Check ((ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":[]}').verdict -eq 'ok') 'an ok review is read'
+$mixed = ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":["SelectRailcard.vue:41 always true"]}'
+Check ($mixed.verdict -eq 'revise' -and $mixed.findings.Count -eq 1) 'an "ok" that lists problems is not a clean review'
 foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken')) {
     Check ($null -eq (ConvertFrom-ReviewAnswer $bad)) "no review from '$bad'"
 }
