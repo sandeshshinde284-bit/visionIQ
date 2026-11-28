@@ -47,7 +47,7 @@ Note on S11-07: the card names .NET orchestration. The runs are orchestrated in 
 python -m pytest tests/intelligence/test_defect_pipeline.py tests/intelligence/test_defect_results.py tests/intelligence/test_defect_hardening.py
 ```
 
-End to end, with the demo repository (step 2C.3 of [TESTING-KICKOFF-TODAY.md](../../TESTING-KICKOFF-TODAY.md)):
+End to end, with the demo repository (step 2C.3 of TESTING-KICKOFF-TODAY.md):
 
 | Check | Expected |
 | --- | --- |

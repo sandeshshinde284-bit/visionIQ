@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VisionIQ run report</title><style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2330;--soft:#5b6575;--line:#dfe3ea;--ok:#1a7f4b;
+--okbg:#e3f4ea;--bad:#b3261e;--badbg:#fbe9e7;--wait:#8a5a00;--waitbg:#fdf1d6;--unk:#56606f;
+--unkbg:#e9ecf1;--a:#2456c6;--b:#c2410c}
+@media (prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1b2029;--ink:#e7eaf0;
+--soft:#a3adbd;--line:#2d3442;--ok:#62d394;--okbg:#17362a;--bad:#ff8a80;--badbg:#3d1d1b;
+--wait:#f0c26a;--waitbg:#3a2f14;--unk:#aab3c2;--unkbg:#2a303b;--a:#7aa2ff;--b:#ff9d6c}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin:36px 0 12px}
+h3{font-size:16px;margin:20px 0 8px}p{margin:6px 0}.soft{color:var(--soft)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;
+margin:12px 0}.banner{border-left:4px solid var(--wait)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.fig b{display:block;font-size:26px;line-height:1.2}.fig span{color:var(--soft);font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--soft);font-weight:600}.num{text-align:right;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.tag{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600;
+white-space:nowrap}.ok{color:var(--ok);background:var(--okbg)}
+.bad{color:var(--bad);background:var(--badbg)}.wait{color:var(--wait);background:var(--waitbg)}
+.unknown{color:var(--unk);background:var(--unkbg)}
+.gates{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.gate{border-radius:8px;padding:6px 9px;font-size:12px;min-width:118px}
+.gate b{display:block;font-size:12px}.gate i{font-style:normal;opacity:.85}
+code,.id{font-family:ui-monospace,Consolas,monospace;font-size:12px;word-break:break-all}
+details{margin:4px 0}summary{cursor:pointer;color:var(--soft);font-size:13px}
+.bar{height:16px;border-radius:4px;min-width:3px}.bar.a{background:var(--a)}
+.bar.b{background:var(--b)}.track{background:var(--unkbg);border-radius:4px}
+.row{display:grid;grid-template-columns:120px 1fr 150px;gap:10px;align-items:center;margin:4px 0}
+.row span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.row.wide{grid-template-columns:230px 1fr 90px}
+pre{overflow-x:auto;background:var(--unkbg);padding:10px;border-radius:8px;font-size:12px}
+ul{margin:6px 0;padding-left:20px}
+@media (max-width:640px){.row{grid-template-columns:86px 1fr 96px}.row.wide{grid-template-columns:120px 1fr 64px}h1{font-size:22px}}
+</style></head><body><main>
+<h1>VisionIQ run report</h1>
+<p class="soft">What VisionIQ found, changed and verified, from stored run data. Generated
+2026-03-09T09:00:00+00:00. Every figure opens to the run ids it was counted from.</p>
+<div class="card banner"><b>About this data.</b> EXAMPLE DATA. Every ticket, run, file and time on this page is invented to show the layout. Nothing here was read from a database.</div>
+
+<h2>Scorecard</h2>
+<div class="grid">
+  <div class="fig"><b>1</b><span>Tickets with stored runs</span></div>
+  <div class="fig"><b>2</b><span>Brief runs</span><details><summary>2 runs</summary><span class="id">11111111-0000-4000-8000-000000000001</span><br><span class="id">11111111-0000-4000-8000-000000000003</span></details></div>
+  <div class="fig"><b>2</b><span>Briefs posted on the ticket</span><details><summary>2 runs</summary><span class="id">11111111-0000-4000-8000-000000000001</span><br><span class="id">11111111-0000-4000-8000-000000000003</span></details></div>
+  <div class="fig"><b>1</b><span>Briefs written with a search down</span><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000001</span></details></div>
+  <div class="fig"><b>3</b><span>Fix runs</span><details><summary>3 runs</summary><span class="id">11111111-0000-4000-8000-000000000002</span><br><span class="id">11111111-0000-4000-8000-000000000004</span><br><span class="id">11111111-0000-4000-8000-000000000005</span></details></div>
+</div>
+<div class="card"><h3>From a fix run to a pull request</h3><div class="row wide"><span>Fix runs started</span><div class="track"><div class="bar a" style="width:100.0%"></div></div><span>3 runs</span></div><details><summary>3 runs</summary><span class="id">11111111-0000-4000-8000-000000000002</span><br><span class="id">11111111-0000-4000-8000-000000000004</span><br><span class="id">11111111-0000-4000-8000-000000000005</span></details><div class="row wide"><span>Defect reproduced by a test</span><div class="track"><div class="bar a" style="width:33.3%"></div></div><span>1 run</span></div><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000004</span></details><div class="row wide"><span>Fix verified by that test</span><div class="track"><div class="bar a" style="width:33.3%"></div></div><span>1 run</span></div><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000004</span></details><div class="row wide"><span>Draft pull request opened</span><div class="track"><div class="bar a" style="width:33.3%"></div></div><span>1 run</span></div><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000004</span></details>
+<p class="soft">Each bar counts fix runs, not tickets. A ticket run several times is counted
+each time.</p></div>
+<div class="card"><h3>How fix runs ended</h3>
+<div class="scroll"><table><tr><th>Verdict</th><th class="num">Runs</th><th>Traced to</th></tr><tr><td>BLOCKED<br><code>BLOCKED</code></td><td class="num">1</td><td><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000002</span></details></td></tr><tr><td>NO_RESULT_STORED<br><code>NO_RESULT_STORED</code></td><td class="num">1</td><td><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000005</span></details></td></tr><tr><td>VERIFIED<br><code>VERIFIED</code></td><td class="num">1</td><td><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000004</span></details></td></tr></table></div>
+<h3>Why fix runs stopped</h3>
+<div class="scroll"><table><tr><th>Reason</th><th class="num">Runs</th><th>Traced to</th></tr><tr><td>The model could not write a test that reproduces the defect<br><code>reproduction_unavailable</code></td><td class="num">1</td><td><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000002</span></details></td></tr></table></div>
+<p class="soft">A run that stops gives its reason and changes nothing. One run can give more
+than one reason.</p></div>
+<div class="card"><h3>Briefs</h3>
+<div class="scroll"><table><tr><th>State</th><th class="num">Runs</th><th>Traced to</th></tr><tr><td>PARTIAL<br><code>PARTIAL</code></td><td class="num">1</td><td><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000001</span></details></td></tr><tr><td>PUBLISHED<br><code>PUBLISHED</code></td><td class="num">1</td><td><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000003</span></details></td></tr></table></div>
+<p>Time from pickup to the brief on the ticket: median 58 s, longest 1 min 3 s (2 posted briefs).</p>
+<p>Advice ratings by engineers: accepted: 1.</p></div>
+<div class="card"><h3>Model calls</h3><div class="scroll"><table>
+<tr><th>Model</th><th class="num">Calls</th><th class="num">Failed</th>
+<th class="num">Input tokens</th><th class="num">Output tokens</th></tr>
+<tr><td><code>example:example-model-large</code></td><td class='num'>1</td><td class='num'>0</td><td class='num'>182,000</td><td class='num'>6,400</td></tr><tr><td><code>example:example-model-small</code></td><td class='num'>2</td><td class='num'>1</td><td class='num'>3,100</td><td class='num'>620</td></tr>
+</table></div><p class="soft">Token counts as recorded per call. No cost is shown: prices are
+not stored.</p></div>
+<h2>Time to a fix, beside an engineer's</h2><p class="soft">For a ticket that copies a defect an engineer already fixed, the recorded history of both is shown side by side.</p>
+<div class="card"><h3>Ticket 4711 (VisionIQ) and ticket
+4502 (fixed earlier by an engineer)</h3>
+<h3>Work started to a tested candidate fix</h3><div class="row"><span>Engineer</span><div class="track"><div class="bar b" style="width:100.00%"></div></div><span>5 h 50 min</span></div><p class="soft" style="margin:0 0 6px 130px">ticket moved to Active, to the first commit linked to the ticket</p><div class="row"><span>VisionIQ</span><div class="track"><div class="bar a" style="width:3.14%"></div></div><span>11 min 0 s</span></div><p class="soft" style="margin:0 0 6px 130px">brief run requested, to the verified fix run completed</p><h3>Work started to the fix merged</h3><div class="row"><span>Engineer</span><div class="track"><div class="bar b" style="width:100.00%"></div></div><span>2 d 6 h</span></div><p class="soft" style="margin:0 0 6px 130px">ticket moved to Active, to ticket Resolved</p><div class="row"><span>VisionIQ</span><div class="track"></div><span>not reached</span></div><p class="soft" style="margin:0 0 6px 130px">not reached: a draft pull request was opened, not merged</p><h3>Ticket waiting before analysis</h3><div class="row"><span>Engineer</span><div class="track"><div class="bar b" style="width:100.00%"></div></div><span>23 h 30 min</span></div><p class="soft" style="margin:0 0 6px 130px">ticket created, to ticket moved to Active</p><div class="row"><span>VisionIQ</span><div class="track"><div class="bar a" style="width:0.40%"></div></div><span>52 s</span></div><p class="soft" style="margin:0 0 6px 130px">ticket picked up, to the brief posted on the ticket</p>
+<p class="soft">Bars within one measure share a scale. A bar too short to see is drawn at a
+minimum width; read the figure beside it.</p>
+<h3>What this comparison does not show</h3><ul><li>Elapsed time, not effort: the engineer&#x27;s time includes nights, weekends and other work. No logged working hours are stored, so no saved-hours figure is given.</li><li>Not the same deliverable: the engineer&#x27;s change was reviewed and merged. VisionIQ&#x27;s is a candidate that passed its own tests and still needs CI and a human review.</li><li>The verified run was not the first: 1 earlier fix run(s) on this ticket are stored and did not end verified.</li><li>The pairing of the two tickets was declared by the person who generated this report. It is not a stored fact.</li></ul>
+<details><summary>The engineer's recorded timeline</summary><div class="scroll"><table>
+<tr><th>When (UTC)</th><th>Recorded event</th></tr><tr><td>2026-03-02T09:00:00+00:00</td><td>Ticket 4502 moved to New</td></tr><tr><td>2026-03-03T08:30:00+00:00</td><td>Ticket 4502 moved to Active</td></tr><tr><td>2026-03-05T15:00:00+00:00</td><td>Ticket 4502 moved to Resolved</td></tr><tr><td>2026-03-06T10:00:00+00:00</td><td>Ticket 4502 moved to Closed</td></tr><tr><td>2026-03-05T15:00:00+00:00</td><td>Pull request 880 recorded as completed</td></tr><tr><td>2026-03-03T14:20:00+00:00</td><td>Linked commit <code>a1b2c3d4e5f6</code></td></tr></table></div></details>
+<details><summary>VisionIQ's recorded run</summary><div class="scroll"><table>
+<tr><th>Verified fix run</th><td><span class="id">11111111-0000-4000-8000-000000000004</span></td></tr><tr><th>Brief run it followed</th><td><span class="id">11111111-0000-4000-8000-000000000003</span></td></tr><tr><th>Started</th><td>2026-03-09T08:00:00+00:00</td></tr><tr><th>Fix run completed</th><td>2026-03-09T08:11:00+00:00</td></tr><tr><th>Fix run duration</th><td>9 min 0 s</td></tr><tr><th>Model calls in the fix run</th><td>1 (182,000 input and 6,400 output tokens)</td></tr><tr><th>Earlier fix runs on this ticket</th><td>1<details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000002</span></details></td></tr><tr><th>Pull request opened</th><td>yes</td></tr>
+</table></div></details></div>
+
+<h2>Ticket 4711</h2>
+<p>Bug 4711: customer charged twice after a slow receipt printer</p>
+<div class="grid">
+  <div class="fig"><b>2</b><span>Brief runs</span><details><summary>2 runs</summary><span class="id">11111111-0000-4000-8000-000000000001</span><br><span class="id">11111111-0000-4000-8000-000000000003</span></details></div>
+  <div class="fig"><b>2</b><span>Briefs posted</span><details><summary>2 runs</summary><span class="id">11111111-0000-4000-8000-000000000001</span><br><span class="id">11111111-0000-4000-8000-000000000003</span></details></div>
+  <div class="fig"><b>3</b><span>Fix runs</span><details><summary>3 runs</summary><span class="id">11111111-0000-4000-8000-000000000002</span><br><span class="id">11111111-0000-4000-8000-000000000004</span><br><span class="id">11111111-0000-4000-8000-000000000005</span></details></div>
+  <div class="fig"><b>1</b><span>Defect reproduced</span><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000004</span></details></div>
+  <div class="fig"><b>1</b><span>Fix verified</span><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000004</span></details></div>
+  <div class="fig"><b>1</b><span>Pull requests opened</span><details><summary>1 run</summary><span class="id">11111111-0000-4000-8000-000000000004</span></details></div>
+</div>
+<div class="card"><h3>What it found: briefs</h3><div class="scroll"><table>
+<tr><th>Run</th><th>State</th><th>Risk</th><th class="num">Advice</th><th class="num">Evidence</th>
+<th class="num">Files predicted</th><th>Search</th><th>On the ticket</th></tr>
+<tr><td>2026-03-08T07:00:00+00:00<br><span class='id'>11111111-0000-4000-8000-000000000001</span></td><td><span class="tag wait">partial</span></td><td>INSUFFICIENT_DATA</td><td class='num'>0</td><td class='num'>5</td><td class='num'>0</td><td><span class="tag wait">search down</span></td><td><span class="tag ok">opened</span><br>1 min 3 s</td></tr><tr><td>2026-03-09T08:00:00+00:00<br><span class='id'>11111111-0000-4000-8000-000000000003</span></td><td><span class="tag ok">published</span></td><td>MODERATE</td><td class='num'>3</td><td class='num'>8</td><td class='num'>1</td><td></td><td><span class="tag ok">opened</span><br>52 s</td></tr></table></div></div>
+<h3>What it changed and verified: fix runs</h3>
+
+<div class="card"><p><span class="tag bad">blocked</span> Fix run <span class="id">11111111-0000-4000-8000-000000000002</span>
+<span class="soft">requested 2026-03-08T07:02:00+00:00, took 1 min 36 s</span></p>
+<div class="gates"><div class="gate unknown" title=""><b>Defect reproduced</b><i>unavailable</i></div><div class="gate unknown" title=""><b>Fix passes the test</b><i>not run</i></div><div class="gate unknown" title=""><b>Old tests still pass</b><i>not run</i></div><div class="gate unknown" title=""><b>Change within policy</b><i>not run</i></div><div class="gate unknown" title=""><b>Repository CI</b><i>not run</i></div><div class="gate wait" title=""><b>Human review</b><i>needs review</i></div></div>
+<ul><li>The model could not write a test that reproduces the defect <code>reproduction_unavailable</code></li></ul>
+<details><summary>Details of this run</summary>
+<h3>What it verified</h3><p class="soft">No reproduction test stored.</p>
+<p>Reproduction: <span class="tag unknown">unavailable</span> Old tests replayed:
+0 (<span class="tag unknown">not recorded</span>)</p>
+<p class="soft">No change was proposed in this run.</p>
+<p class="soft">No pull request record for this run.</p>
+<h3>Test executions</h3><div class="scroll"><table><tr><th>Id</th><th>Purpose</th><th>Code</th>
+<th>Outcome</th><th class="num">Time</th></tr>
+<tr><td colspan="5" class="soft">No test was executed.</td></tr></table></div>
+<p class="soft">Model calls: 0 (0 failed),
+0 input and 0 output tokens.
+Baseline <code><span class="soft">not recorded</span></code>.</p>
+</details></div>
+<div class="card"><p><span class="tag ok">verified</span> Fix run <span class="id">11111111-0000-4000-8000-000000000004</span>
+<span class="soft">requested 2026-03-09T08:02:00+00:00, took 9 min 0 s</span></p>
+<div class="gates"><div class="gate ok" title=""><b>Defect reproduced</b><i>passed</i><br><code>X1, X2</code></div><div class="gate ok" title=""><b>Fix passes the test</b><i>passed</i><br><code>X3</code></div><div class="gate ok" title=""><b>Old tests still pass</b><i>passed</i><br><code>X4</code></div><div class="gate unknown" title=""><b>Test suite</b><i>not run (optional)</i></div><div class="gate unknown" title=""><b>Performance</b><i>not applicable (optional)</i></div><div class="gate ok" title=""><b>Change within policy</b><i>passed</i></div><div class="gate unknown" title=""><b>Repository CI</b><i>not run</i></div><div class="gate wait" title=""><b>Human review</b><i>needs review</i></div></div>
+
+<details><summary>Details of this run</summary>
+<h3>What it verified</h3><p>Test written: <code>test_captured_payment_is_not_retried</code> in <code>tests/test_retry_policy.py</code></p><p class='soft'>It failed on the unchanged code with: AssertionError: captured payment was retried</p>
+<p>Reproduction: <span class="tag ok">reproduced</span> Old tests replayed:
+6 (<span class="tag ok">passed</span>)</p>
+<h3>What it changed</h3><p>Return False for a captured payment; retries of failed payments unchanged.</p><p class='soft'>Stated cause: should_retry ignored that the payment was already captured.</p><div class="scroll"><table><tr><th>File</th><th>Change</th><th class="num">Added</th><th class="num">Removed</th></tr><tr><td><code>src/shop/retry_policy.py</code></td><td>modified</td><td class='num'>+1</td><td class='num'>-1</td></tr></table></div><details><summary>The change</summary><pre>-        return self.attempts &lt; self.max_attempts
++        return not captured and self.attempts &lt; self.max_attempts</pre></details>
+<p>Draft pull request: <span class="tag ok">opened</span> <span class="soft"></span> </p>
+<h3>Test executions</h3><div class="scroll"><table><tr><th>Id</th><th>Purpose</th><th>Code</th>
+<th>Outcome</th><th class="num">Time</th></tr>
+<tr><td><code>X1</code></td><td>reproduction</td><td>baseline</td><td><span class="tag ok">failed as predicted</span></td><td class='num'>18 s</td></tr><tr><td><code>X2</code></td><td>reproduction</td><td>baseline</td><td><span class="tag ok">failed as predicted</span></td><td class='num'>17 s</td></tr><tr><td><code>X3</code></td><td>candidate_test</td><td>candidate</td><td><span class="tag ok">passed</span></td><td class='num'>16 s</td></tr><tr><td><code>X4</code></td><td>regression</td><td>candidate</td><td><span class="tag ok">passed</span></td><td class='num'>41 s</td></tr></table></div>
+<p class="soft">Model calls: 1 (0 failed),
+182,000 input and 6,400 output tokens.
+Baseline <code>0f1e2d3c4b5a69788796a5b4c3d2e1f001234567</code>.</p>
+</details></div><div class="card"><p><span class="tag unknown">no result stored</span> Fix run <span class="id">11111111-0000-4000-8000-000000000005</span>, requested 2026-03-09T09:00:00+00:00, run status requested. Nothing can be said about its outcome.</p></div>
+<h2>Where this report comes from</h2>
+<div class="card"><p>code only: no model produced or summarised any figure in this report.</p>
+<p>Source: data: invented example rows (app/report/example.py)</p>
+<p>Rows read: briefs 2, calls 3, feedback 1, fixes 2, original_links 1, original_pull_requests 1, original_states 4, publications 2, pull_requests 1, runs 5</p>
+<p>Fingerprint of the report data (SHA-256): <code>de8533f62d3cefb0d75a472196eb628254ed4083dcd2f862adeb617612227392</code></p>
+<p class="soft">The same data is written beside this file as report.json. This page is a
+static export. It does not replace the run history: it is one reading of it, at one moment.</p></div>
+</main></body></html>

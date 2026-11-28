@@ -39,7 +39,7 @@ Note on S11-08 and S11-09: the cards put these in .NET. They are in Python, next
 python -m pytest tests/intelligence/test_defect_pipeline.py
 ```
 
-End to end, with the demo repository (step 2C.3 of [TESTING-KICKOFF-TODAY.md](../../TESTING-KICKOFF-TODAY.md)).
+End to end, with the demo repository (step 2C.3 of TESTING-KICKOFF-TODAY.md).
 The demo's first prepared fix is the unsafe one: it fixes the reported bug and brings back old bug #101.
 
 | Check | Expected |

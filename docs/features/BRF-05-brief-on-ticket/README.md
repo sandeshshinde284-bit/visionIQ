@@ -54,9 +54,11 @@ cannot inject markup or script links into the comment.
 
 ### Writing to Azure DevOps (S04-03)
 
-`AdoCommentPublisher` is the only code in VisionIQ that writes to a source system. It can add a
-comment and nothing else: it never changes a title, field, state, assignee or an existing comment
-(§8.3). It is separate from the read-only `AdoClient` on purpose.
+`AdoCommentPublisher` is the only code in VisionIQ that writes to a source system. It adds a
+comment, or replaces the text of VisionIQ's own latest brief comment on the same work item, so a
+ticket carries one current brief instead of one per run. It never changes a title, field, state,
+assignee or anyone else's comment (§8.3): only a comment with a VisionIQ brief marker is updated, and
+Azure DevOps lets the bot change only comments the bot wrote (a refused update becomes a new comment). It is separate from the read-only `AdoClient` on purpose.
 
 | `BRIEF_PUBLISH_MODE` | Behaviour |
 | --- | --- |
@@ -118,7 +120,7 @@ Locally, in `record` mode, follow the [walkthrough](../BRIEF-ARCHITECTURE.md#how
 (steps 1 to 4) and open `brief.html`.
 
 No automated test contacts Azure DevOps. Under the read-only rule of
-[TESTING-KICKOFF-TODAY.md](../../TESTING-KICKOFF-TODAY.md), do not use `ado` mode against the real
+TESTING-KICKOFF-TODAY.md, do not use `ado` mode against the real
 organization.
 
 ### Completion evidence (when a write is approved)
@@ -139,8 +141,9 @@ a bot comment is allowed:
   (`7.1-preview.4`), the bot's permissions and how ADO renders the HTML are unverified.
 - With two API instances, a post that takes longer than its 2-minute lease could be repeated by
   the other instance. Each publication is claimed alone to keep that window small.
-- Existing comments are searched in the latest 200 only when deciding whether a retry already
-  posted.
-- A corrected brief is a new run and a new comment; the old comment is not edited or removed.
+- Existing comments are searched in the latest 200, for this run's comment (a retry) and for the
+  latest earlier brief to update.
+- A corrected brief is a new run; it replaces the text of the latest earlier brief comment, which is
+  never removed.
 - Jira is not supported (§8.3 names it as a later adapter).
 - The comment is the MVP surface. The work-item extension panel of §8.11 is not built.

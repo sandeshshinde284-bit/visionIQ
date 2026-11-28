@@ -37,7 +37,7 @@ This is **where facts enter**. Without LRN-01, subsequent graph, search and less
 ### 5. Testing
 Run the interactive `./scripts/learn-e2e.ps1` menu and select **LRN-01–07** or **individual LRN-01**. Confirm actual ADO connectivity, approved project scope, checkpoint behavior and non-zero imported evidence. Record PASS/FAIL/SKIP/BLOCKED and the run artifact; do not treat the connection check as full acceptance.
 
-**Supporting documentation:** [LRN-01 history connectors](LRN-01-HISTORY-CONNECTORS/README.md).
+**Supporting documentation:** LRN-01 history connectors.
 
 ### 6. Move to LRN-02
 After establishing that source discovery/ingestion works, bring approved Confluence page context into the evidence pipeline.
@@ -67,7 +67,7 @@ Adds **engineering context** (design and feature documentation) beside the sourc
 ### 5. Testing
 Use the same LEARN runner's LRN-02 option with an approved Confluence space/page. Verify page ingestion and exact revision identity; distinguish available content from withheld/missing content. Do **not** claim live per-user ACL tests passed. Do not create, edit or change provider pages as part of the test.
 
-**Supporting documentation:** [LRN-02 Confluence](LRN-02-CONFLUENCE/README.md) (**older security sections may be superseded**).
+**Supporting documentation:** LRN-02 Confluence (**older security sections may be superseded**).
 
 ### 6. Move to LRN-03
 ADO and Confluence supply records; LRN-03 preserves their provenance and versions in one canonical evidence store.
@@ -97,7 +97,7 @@ All later decisions must trace back to **which source record and revision** supp
 ### 5. Testing
 Choose **canonical** output (not JSONL), use a pre-approved test DB and private GCS bucket, and verify the same work item imported twice does not duplicate its logical record. Check revision changes and raw archive references. Preserve source content and never clear a shared bucket for test convenience.
 
-**Supporting documentation:** [LRN-03 versioned evidence](LRN-03-VERSIONED-EVIDENCE/README.md).
+**Supporting documentation:** LRN-03 versioned evidence.
 
 ### 6. Move to LRN-04
 Once provenance is reliable, start connecting defects to the PRs and commits that actually relate to them.
@@ -127,7 +127,7 @@ Transforms disconnected tickets and commits into **defensible engineering histor
 ### 5. Testing
 Use a known approved ticket/PR example; compare the declared source link to the persisted `evidence.ticket_fix_links` association. Test one missing/unrelated link and one revert/dispute case. Retain both the source proof and the observed outcome in the run report.
 
-**Supporting documentation:** [LRN-04 ticket-fix links](LRN-04-TICKET-FIX-LINKS/README.md).
+**Supporting documentation:** LRN-04 ticket-fix links.
 
 ### 6. Move to LRN-05
 A trustworthy link is useful only while it remains current. Next we maintain the history as sources change.
@@ -157,7 +157,7 @@ Prevents the Engineering Time Machine and search index from turning into a stale
 ### 5. Testing
 Run full/delta/replay cases with the approved source and a safe destination. Compare revision counts and checkpoints before/after; verify idempotence and explicit partial outcomes. Test webhook unit contracts separately from approved live-hook delivery.
 
-**Supporting documentation:** [LRN-05 sync and backfill](LRN-05-BACKFILL-AND-SYNC/BACKFILL-OVERVIEW.md) and [webhook behavior](LRN-05-BACKFILL-AND-SYNC/SYNC-WEBHOOKS.md).
+**Supporting documentation:** LRN-05 sync and backfill and webhook behavior.
 
 ### 6. Move to LRN-06
 We now know **which fixes happened**. Next we inspect the code those commits changed so VisionIQ understands affected files and symbols.
@@ -187,7 +187,7 @@ It connects ticket/PR history to the **actual code structure**. This is how Visi
 ### 5. Testing
 Use the read-only operator command below against the **approved local checkout**, with an exact commit and known symbol. Inspect the JSON report and then separately verify persistence into canonical graph evidence.\n\n```powershell\n$env:PYTHONPATH = 'src/VisionIQ.Intelligence'\n.\\.venv\\Scripts\\python.exe -m app.code_intelligence.verify_cli --repo '<approved-local-Git-repo>' --cache '<private-local-cache>' --repository-id '<approved-repository-id>' --head '<commit-sha>' --base '<parent-or-base-sha>' --expect-symbol '<qualified-symbol>' --output artifacts/lrn06/code-proof.json\n```\n\nFocused PR #31 CI passed **32 tests** including parser failure/last-good safety. It does not certify accuracy on the real demo repository. Without successful LRN-06 source evidence, an extended LRN-07 graph-path check may be blocked/skipped.
 
-**Supporting documentation:** [LRN-06 code intelligence](LRN-06-CODE-INTELLIGENCE/ARCHITECTURE.md) and [code-understanding guide](CODE-UNDERSTANDING-GUIDE.md).
+**Supporting documentation:** LRN-06 code intelligence and code-understanding guide.
 
 ### 6. Move to LRN-07
 Combine LRN-04 association evidence with LRN-06 code evidence into one navigable Engineering Relationship Graph.
@@ -220,7 +220,7 @@ It gives downstream retrieval and Engineering Brief workflows **structural relat
 ### 5. Testing
 Run `./scripts/learn-e2e.ps1` → **LRN-01–07** or **individual LRN-07** with canonical evidence. Verify the real PR/commit IDs, persistent current graph assertions, source/revision proof, and negative cases. The **.NET internal traversal** is bounded to three hops; the separate **local inspector** can inspect a four-hop full chain. Do not infer that synthetic passing graph tests prove full real graph coverage.
 
-**Supporting documentation:** [LRN-07 hackathon graph validation](LRN-07-RELATIONSHIP-GRAPH/lrn07-hackathon-graph-validation.md).
+**Supporting documentation:** LRN-07 hackathon graph validation.
 
 ### 6. Move to LRN-08
 The evidence and relationships are now represented in canonical storage. **LRN-08 makes approved historical evidence searchable** using keyword indexing and Gemini embeddings on Vertex AI.
@@ -309,7 +309,7 @@ The probe reports boolean keyword/vector/scope checks, hit counts and the model 
 
 LRN-09 consumes **published** keyword/vector/code-path candidates, reranks with evidence and counterevidence, returns citations, and abstains when support is weak. Full graph-neighbor and cross-project traversal are deferred. Its live end-user authorization remains deferred and must not be marked passed by the LRN-08 internal probe.
 
-**Existing detailed references:** [Search index](../PLANNED-FEATURES/LRN-08-HYBRID-RETRIEVAL/SEARCH-INDEX.md) · [Vertex configuration](../OPERATIONS-AND-INFRASTRUCTURE/VERTEX-AI-SETUP.md) · [LRN-08 Trello](https://trello.com/c/eKiuV1Pl/14-learn-lrn-08-index-history-for-search).
+**Existing detailed references:** Search index · Vertex configuration · [LRN-08 Trello](https://trello.com/c/eKiuV1Pl/14-learn-lrn-08-index-history-for-search).
 
 ---
 
@@ -335,7 +335,7 @@ The evidence-aware retrieval engine for a current defect/ticket, across approved
 Turns LRN-08 published chunks and LRN-04/06/07 evidence into a **traceable shortlist** for Engineering Brief—not a confirmed repair.
 
 ### 5. Testing
-Run focused retrieval tests and the read-only `app.knowledge.lrn09_demo` / `app.knowledge.lrn09_benchmark` commands with approved source scopes. Inspect actual cited tickets and revert warnings. [Retrieval design](../PLANNED-FEATURES/LRN-08-HYBRID-RETRIEVAL/retrieval.md) · [PR #28](https://github.com/sandeshshinde284-bit/visionIQ/pull/28).
+Run focused retrieval tests and the read-only `app.knowledge.lrn09_demo` / `app.knowledge.lrn09_benchmark` commands with approved source scopes. Inspect actual cited tickets and revert warnings. Retrieval design · [PR #28](https://github.com/sandeshshinde284-bit/visionIQ/pull/28).
 
 ### 6. Move to LRN-10
 Use defensible historical fixes to identify repeated problems—without confusing a shared file with a shared root cause.
@@ -362,7 +362,7 @@ Deterministic, evidence-qualified candidate lesson consolidation from multiple i
 Provides reusable, cited engineering cautions that can supplement LRN-09 retrieval and BRIEF.
 
 ### 5. Testing
-Focused CI passed unit and disposable PostgreSQL regression suites, including published-index qualification. On real evidence verify matching symptoms, unrelated same-file defects remaining ungrouped, candidate status, idempotence and revert. [Lesson design and limits](../PLANNED-FEATURES/LRN-10-EVIDENCE-BACKED-LESSONS/lessons.md).
+Focused CI passed unit and disposable PostgreSQL regression suites, including published-index qualification. On real evidence verify matching symptoms, unrelated same-file defects remaining ungrouped, candidate status, idempotence and revert. Lesson design and limits.
 
 ### 6. Move to LRN-11
 Prove lessons and their source material can be trusted despite revocation, reversions or outages.
@@ -388,7 +388,7 @@ Readiness and safety acceptance checks around canonical knowledge, snapshots and
 Prevents the Engineering Brief from citing untrusted, inaccessible, incomplete or superseded evidence.
 
 ### 5. Testing
-Run `test_kb_readiness_db.py` only through the **disposable PostgreSQL** test runner, inspect `kb-readiness-results.json`, then perform an approved read-only cloud acceptance. [Knowledge readiness](LRN-11-KB-READINESS/README.md).
+Run `test_kb_readiness_db.py` only through the **disposable PostgreSQL** test runner, inspect `kb-readiness-results.json`, then perform an approved read-only cloud acceptance. Knowledge readiness.
 
 ### 6. Move to LRN-12
 Keep PR histories accurate as reviews and source status evolve.
@@ -414,7 +414,7 @@ ADO PR lifecycle ingestion and reviewer evidence preservation.
 Maintains PR and reviewer facts that LRN-04/10/13 use to evaluate evolving fix evidence.
 
 ### 5. Testing
-Focused .NET CI and webhook HTTP tests passed in PR #30. Verify live events separately if choosing to deploy the dedicated host. [Secure cloud webhook runbook](../OPERATIONS-AND-INFRASTRUCTURE/LRN12-WEBHOOK-CLOUD-DEPLOYMENT.md).
+Focused .NET CI and webhook HTTP tests passed in PR #30. Verify live events separately if choosing to deploy the dedicated host. Secure cloud webhook runbook.
 
 ### 6. Move to LRN-13
 Refresh affected indexed evidence and revise lessons only when supported evidence changes.
@@ -448,7 +448,7 @@ $env:PYTHONPATH = 'src/VisionIQ.Intelligence'
 .\\.venv\\Scripts\\python.exe -m app.knowledge.lrn13_manual_cli --item-key '<64-character-canonical-PR-key>' --output artifacts/lrn13/manual-fix.json
 ```
 
-After ingesting the **actual** revert, repeat with `--output artifacts/lrn13/manual-revert.json`. Check candidate→disputed, two revisions, same original identity, no fabricated cause and zero new revisions on an unchanged third run. Never use demo production data with destructive test fixtures. [Full manual acceptance runbook](LRN-13-MANUAL-LEARNING-ACCEPTANCE.md).
+After ingesting the **actual** revert, repeat with `--output artifacts/lrn13/manual-revert.json`. Check candidate→disputed, two revisions, same original identity, no fabricated cause and zero new revisions on an unchanged third run. Never use demo production data with destructive test fixtures. Full manual acceptance runbook.
 
 ### 6. Move to integrated acceptance
 Integrate the approved BRIEF/DEFECT changes, run LRN-01–13 as one **manual** source→evidence→search→Brief→defect workflow and then verify the approved Cloud Run/Cloud SQL/GCS deployment.
@@ -458,7 +458,7 @@ Integrate the approved BRIEF/DEFECT changes, run LRN-01–13 as one **manual** s
 ## One manual hackathon acceptance path
 
 1. Verify the exact approved ADO/Git source scope and current canonical migrations/permissions (LRN-01–05).
-2. Run [LRN-06 repository verification](CODE-UNDERSTANDING-GUIDE.md) against the selected commit and inspect the JSON symbols, dependencies and diff impacts.
+2. Run LRN-06 repository verification against the selected commit and inspect the JSON symbols, dependencies and diff impacts.
 3. Confirm the LRN-07 graph chain; run LRN-08 published index checks using **real Gemini embeddings** and check LRN-09 cited results and a weak-evidence abstention.
 4. Validate a candidate LRN-10 lesson from at least two independently fixed, symptom-corroborated defects; execute the LRN-11 safety checks on an isolated database.
 5. After manual ingest of the real historical fix and revert, run LRN-13 twice and confirm revision history plus a third idempotent run.
@@ -469,5 +469,5 @@ Integrate the approved BRIEF/DEFECT changes, run LRN-01–13 as one **manual** s
 
 - **This handbook** is the single current six-section LEARN summary.
 - **Detailed story guides** remain under their story directories for operational commands, data contracts, architecture and dated evidence. Historical reports are evidence, not current acceptance claims.
-- **[LEARN index](README.md)** provides curated entry points; **[operations index](../OPERATIONS-AND-INFRASTRUCTURE/README.md)** covers cloud/manual deployment; **[review archive](../REVIEW-AND-AUDIT/README.md)** preserves the audit trail.
+- **LEARN index** provides curated entry points; **operations index** covers cloud/manual deployment; **review archive** preserves the audit trail.
 - Do not create a second LRN-01–13 summary. Do not remove source-of-truth diagrams, specs, troubleshooting guides or archived decisions merely to reduce file count.

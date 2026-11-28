@@ -31,6 +31,11 @@ cannot approve or merge.
 Python paths are under `src/VisionIQ.Intelligence/app/defect/`; API paths under
 `src/VisionIQ.Api/Features/Fixes/`.
 
+> **Enhancements (ENH-02).** The same worker, result contract and draft-pull-request delivery also
+> carry the optional starter scaffold of an enhancement (result `kind: starter`, branch
+> `visioniq/starter/…`). Nothing is run for a starter and it is never verified:
+> see [ENH-02](ENH-02-optional-starter-pr/README.md).
+
 Per story (acceptance criteria, how to test, known limits):
 [DEF-01](DEF-01-reproduce-defect/README.md) ·
 [DEF-02](DEF-02-bounded-fix/README.md) ·
@@ -38,7 +43,7 @@ Per story (acceptance criteria, how to test, known limits):
 [DEF-04](DEF-04-old-bugs-stay-fixed/README.md) ·
 [DEF-05](DEF-05-draft-pr/README.md) ·
 [DEF-06](DEF-06-honest-checks/README.md).
-Test steps for the whole phase: [TESTING-KICKOFF-TODAY.md](../TESTING-KICKOFF-TODAY.md), step 2C.
+Test steps for the whole phase: TESTING-KICKOFF-TODAY.md, step 2C.
 
 ## The flow
 
@@ -46,11 +51,16 @@ Test steps for the whole phase: [TESTING-KICKOFF-TODAY.md](../TESTING-KICKOFF-TO
  analysis.requested (mode "deep", repository, base commit SHA)        FND-05 event, as for a brief
    │  push handler: stored as pending, 204                             app/events/processing.py
    ▼
- FixWorker claims the request (lease)                                  app/defect/worker.py
+ FixWorker claims the request (5-minute lease, renewed by a heartbeat)  app/defect/worker.py
    1. policy: is this repository allowed? which runner, commands, paths, budgets     policy.py
    2. ticket text, under the run's access scope (as the brief)                       sources.py
    3. workspace: clone, both trees at exactly the base SHA                           workspace.py
    4. files to show the model: the brief's predicted scope + files the ticket names
+   4b. DEFECT_FIX_MODE=local: publish fix-tasks/<run>.json to DEFECT_FIX_TASK_BUCKET and
+       wait for Claude Code on a developer's machine (scripts/visioniq-local-agent);
+       its result goes through the same guardrails and verdict. No usable answer:
+       DEFECT_LOCAL_BACKUP=true → steps 5–16 below (the cloud fixer);
+       false → BLOCKED / local_fix_unavailable                              local_fix.py
    ── DEF-01 ───────────────────────────────────────────────────────────────────────────────
    5. model writes ONE new test file and predicts how it will fail                   generate.py
    6. execution manifest written (M1), then the test runs on the UNCHANGED baseline  runner.py
@@ -68,7 +78,8 @@ Test steps for the whole phase: [TESTING-KICKOFF-TODAY.md](../TESTING-KICKOFF-TO
   14. paired benchmark runs, baseline against candidate                              performance.py
    ── DEF-05 / DEF-06 ───────────────────────────────────────────────────────────────────────
   15. gates, each its own piece of evidence; never green before CI and review        gates.py
-  16. draft PR: branch, title, description, checks (only for a verified fix)         report.py
+  16. draft PR: branch, title, description, checks (a verified fix; FAIL or
+      INCONCLUSIVE too when the repository sets draft_pr_on_incomplete)               report.py
  one transaction: fix_runs + fix_executions + llm_calls
                   analysis_requests = completed, outbox: analysis.completed (ids only)
 
@@ -77,7 +88,7 @@ Test steps for the whole phase: [TESTING-KICKOFF-TODAY.md](../TESTING-KICKOFF-TO
            → a second run, mode "deep", same ticket revision and base SHA     FixRunStarter.cs
    after:  analysis.completed of the deep run → fix_pull_requests (pending)    InboundEvents.cs
    FixPullRequestWorker reads knowledge.fix_runs by result id
-     no pull_request in the result → skipped (not verified, blocked, in review)
+     no pull_request in the result → skipped, with a comment on the ticket saying why
      mode ado: push ONE commit on a new branch from the base SHA, check the pushed
                commit's tree equals the tested tree, open a DRAFT PR linked to the
                work item, post one status per sandbox gate    (ADO_PR_PAT)
@@ -117,7 +128,7 @@ Three choices run through all of it, the same as in the brief.
 | `PARTIAL` | `FAIL` | Reproduced, but no candidate passed every check. | `fix_budget_exhausted` with `candidate_test_failed`, `regression_failed` or `suite_failed`; `performance_regression` |
 | `PARTIAL` | `INCONCLUSIVE` | Reproduced, but a check gave no clear answer. | `candidate_test_inconclusive`, `regression_inconclusive`, `suite_inconclusive`, `performance_inconclusive`, `llm_budget_exhausted`, `llm_unavailable`, `llm_refused` |
 | `PARTIAL` | `NEEDS_REVIEW` | The proposed change needs an engineer before it may be applied or run. The diff and the rules it hit are in the result. | `fix_needs_engineer_review` |
-| `BLOCKED` | `BLOCKED` | The defect was not reproduced, so nothing was fixed. | `reproduction_unavailable`, `reproduction_not_red`, `reproduction_different_failure`, `reproduction_flaky`, `reproduction_environment_error`, `reproduction_test_not_run`, `reproduction_timeout`, `reproduction_test_invalid`, `llm_no_allowed_provider`, `repository_not_configured`, `baseline_not_pinned`, `baseline_not_found`, `repository_unavailable`, `runner_not_allowed`, `ticket_not_readable`, `scope_not_resolved`, `analysis_failed`, `deep_analysis_not_implemented` |
+| `BLOCKED` | `BLOCKED` | The defect was not reproduced, so nothing was fixed. | `reproduction_unavailable`, `reproduction_not_red`, `reproduction_different_failure`, `reproduction_flaky`, `reproduction_environment_error`, `reproduction_test_not_run`, `reproduction_timeout`, `reproduction_test_invalid`, `llm_no_allowed_provider`, `repository_not_configured`, `baseline_not_pinned`, `baseline_not_found`, `repository_unavailable`, `runner_not_allowed`, `ticket_not_readable`, `scope_not_resolved`, `analysis_failed`, `deep_analysis_not_implemented`, `local_fix_unavailable` |
 
 ### Test outcomes (design §8.6.3)
 
@@ -247,9 +258,18 @@ Everything is off by default. With nothing set, a deep request is answered `BLOC
 | `DEFECT_KEEP_WORKSPACES` | `false` | Keep the cloned trees after a run (debugging) |
 | `DEFECT_ALLOW_LOCAL_RUNNER` | `false` | Allow a policy with `"kind": "local"`. The local runner executes model-written code on this host with network access: a developer machine only. Ignored (refused) when `APP_ENV=production` |
 | `DEFECT_BOT_NAME`, `DEFECT_BOT_EMAIL` | `VisionIQ Bot`, a no-reply address | Author of the candidate commit |
-| `DEFECT_MAX_CALLS_PER_RUN`, `DEFECT_MAX_TOKENS_PER_RUN`, `DEFECT_MAX_SECONDS_PER_RUN` | `6`, `400000`, `1800` | Budget of one run. The seconds cover the test runs too |
+| `DEFECT_MAX_CALLS_PER_RUN`, `DEFECT_MAX_TOKENS_PER_RUN`, `DEFECT_MAX_SECONDS_PER_RUN` | `10`, `1500000`, `1800` | Budget of one run. The seconds cover the test runs too |
 | `DEFECT_WORKER_INTERVAL_SECONDS` | `2` | Polling interval of the worker |
 | `DEFECT_OFFLINE_SCRIPT` | none | With `LLM_MODE=offline`: prepared test and patch answers for a demo |
+| `DEFECT_FIX_MODE` | `cloud` | `local` hands the tests and the fix to Claude Code on a developer's machine through fix tasks (see [scripts/visioniq-local-agent/README.md](../../scripts/visioniq-local-agent/README.md)) |
+| `DEFECT_LOCAL_BACKUP` | `true` | With `local`: `false` makes the developer's machine the only fixer; a ticket no machine fixes ends `BLOCKED` / `local_fix_unavailable`, with a comment and no PR |
+| `DEFECT_FIX_TASK_BUCKET` | none | Bucket for `fix-tasks/`, `fix-claims/` and `fix-results/`. Unset keeps the cloud fixer |
+| `DEFECT_LOCAL_WAIT_SECONDS`, `DEFECT_LOCAL_POLL_SECONDS` | `2400`, `10` | How long a run waits for a machine's result, and how often it looks |
+| `DEFECT_LOCAL_MODEL_SIMPLE`, `_STANDARD`, `_COMPLEX` | `sonnet`, `sonnet`, `opus` | The Claude Code model a fix task asks for, by the run's complexity |
+| `DEFECT_LOCAL_MAX_TURNS` | `80` | Claude Code's turn limit for one fix task |
+
+The dev deployment (`.gitlab-ci.yml`) sets `DEFECT_FIX_MODE=local`, `DEFECT_LOCAL_BACKUP=false`,
+`DEFECT_LOCAL_WAIT_SECONDS=3600` and `DEFECT_MAX_SECONDS_PER_RUN=7200`: laptop-only fixing.
 
 The model settings are the brief's (`LLM_MODE`, `CLAUDE_ROUTE`, `LLM_CLAUDE_MAX_CLASSIFICATION`,
 …). The code tasks go to Claude only, so with `CLAUDE_ROUTE=off` (the default until decision D04)
@@ -264,10 +284,10 @@ API settings:
 | `FIX_AUTO_START` | `false` | After a defect ticket's brief, request a fix run (needs `DEFECT_PIPELINE_ENABLED` in Intelligence) |
 | `FIX_PR_INTERVAL_SECONDS` | `2` | Polling interval of the delivery worker |
 
-`.env.example` lists `DEFECT_PIPELINE_ENABLED`, `DEFECT_POLICY_FILE`, `DEFECT_OFFLINE_SCRIPT`,
-`FIX_PR_MODE`, `FIX_AUTO_START` and `ADO_PR_PAT`. Note that it sets `FIX_PR_MODE=record`, while
-the default without the variable is `off`. The other variables above are not in it; add the ones
-you need by hand.
+`.env.example` lists most of the variables above. It does not list `DEFECT_WORK_DIR`,
+`DEFECT_ARTIFACT_*`, `DEFECT_KEEP_WORKSPACES`, `DEFECT_ALLOW_LOCAL_RUNNER` or `DEFECT_BOT_*`; add
+the ones you need by hand. Note that it sets `FIX_PR_MODE=record`, while the default without the
+variable is `off`.
 
 ## Running against a real repository
 
@@ -407,7 +427,7 @@ Egress: the service reaches `dev.azure.com` over HTTPS for the clone (the archit
 Read-only checks for whoever manages the cloud project (they change nothing):
 
 ```powershell
-$p = "gbr-mts-wgh-hkt-dev"; $r = "europe-west3"
+$p = "<gcp-project>"; $r = "europe-west3"
 # Which image is deployed, and which settings and secrets it has (names only, no values)
 gcloud run services describe visioniq-intelligence --project $p --region $r --format "value(spec.template.spec.containers[0].image)"
 gcloud run services describe visioniq-intelligence --project $p --region $r --format "yaml(spec.template.spec.containers[0].env, spec.template.spec.volumes)"
@@ -420,7 +440,7 @@ for example as a one-off Cloud Run job whose command is
 `python -m app.defect.clone_check --repository <id> --base-sha <sha>`. Creating that job is a
 deployment step for the cloud manager; it writes nothing to Azure DevOps.
 
-### What a complete fix run on Cloud Run still needs
+### Running the tests on Cloud Run
 
 Cloning works in the container. **Running the tests does not**, and installing git does not
 change that:
@@ -440,12 +460,53 @@ execution to a separate, short-lived sandbox and returns its exit code, report f
 - only the exported tree as input (it has no `.git`) and the report and log as output;
 - the same time limit, and the result judged by the same code as today.
 
-A Cloud Run job or a Cloud Build private pool without an external address can provide this. It is
-not built. Until it is, a fix run in the cloud cannot get past its first test execution: with a
+### The `cloud_run_job` runner (S11-02)
+
+This is that third runner (`app/defect/cloud_runner.py`). Each execution goes to the project's
+**test room**, a Cloud Run job deployed with the project:
+
+1. The exported tree is packed and uploaded to `gs://<GCS_EVIDENCE_BUCKET>/defect-runs/<id>/`.
+2. The job is started with the recipe as its arguments, the command's time limit, and a token
+   that can only read and create objects under that folder (a Credential Access Boundary, about
+   an hour). Its own execution limit is the command's plus 300 s for start-up and transfers.
+3. In the room, `scripts/defect-sandbox/visioniq-sandbox.sh` (the image's entry point) unpacks
+   the tree, runs the command as an unprivileged user without the token, and uploads `log.txt`,
+   `output.tar.gz` (the `.visioniq-out` reports) and, last, `result.json` (exit code, timeout).
+4. The runner reads them back into the tree, the result is judged as for any other runner, and
+   the folder is deleted. A job that does not end in time is cancelled.
+
+The room runs as a service account without roles (`visioniq-runtime`), with Direct VPC egress
+tagged `visioniq-sandbox`. `scripts/defect-sandbox/network-rules.ps1` creates the two egress rules
+for that tag: HTTPS to `199.36.153.8/30` (private Google APIs; the subnet has Private Google
+Access) and nothing else. So the room has no internet, and its dependencies are baked into the
+image: `scripts/defect-sandbox/bake-dependencies.sh` runs `npm ci` per lock file and
+`dotnet restore` per solution of the target repository when CI builds the image.
+
+The runner needs nothing that names a language. A project's room is an image with its tools, its
+baked dependencies and the entry point; `scripts/defect-sandbox/Dockerfile.dotnet-node` is the one
+for .NET and Node repositories (tests through `scripts/defect-runner/run-tests.ps1`), and another
+stack gets its own Dockerfile with the same entry point. The policy names the job:
+
+```json
+"runner": { "kind": "cloud_run_job", "job": "visioniq-defect-sandbox-kiosk-tvm",
+            "region": "europe-west3", "env": { "VISIONIQ_NODE_SCRIPT": "test:unit" } }
+```
+
+The image the job runs is read from the job (CI deploys it by digest) and recorded in the
+manifest; the result's runner network is `google_apis_only`. CI (`prepare-defect-sandbox`,
+`build-defect-sandbox`, `deploy-defect-sandbox-job`) rebuilds the room when its files change, on a
+schedule, or by hand. The Intelligence service needs `GCP_PROJECT_ID` and `GCS_EVIDENCE_BUCKET`
+for this runner, and its account must be allowed to run the job; the deploying account must be
+allowed to act as the room's account and to use the subnet.
+
+Limits: tests that need other running services (a database, a browser) or Windows are not covered;
+they end as an environment error. Every execution pays a job start (tens of seconds) and an upload
+of the tree.
+
+Without this runner, a fix run in the cloud cannot get past its first test execution: with a
 `docker` runner the container cannot be started, and the run ends as `BLOCKED` with
 `reproduction_environment_error`; a `local` runner is refused outside development
-(`runner_not_allowed`). The complete flow runs where a Docker daemon exists: a developer machine,
-or a VM.
+(`runner_not_allowed`).
 
 ## How to try it locally
 
@@ -495,9 +556,9 @@ dotnet test tests/VisionIQ.Api.Tests --filter FullyQualifiedName~FixDeliveryData
 ```
 
 How to start that database, and the full pass criteria, are in
-[TESTING-KICKOFF-TODAY.md](../TESTING-KICKOFF-TODAY.md), step 2C.
+TESTING-KICKOFF-TODAY.md, step 2C.
 
-Python: six files, `tests/intelligence/test_defect_*.py`. .NET: `FixGatesTests.cs` and
+Python: the `tests/intelligence/test_defect_*.py` files. .NET: `FixGatesTests.cs` and
 `FixPullRequestTests.cs`. Both sides read the same two stored results in
 `contracts/fixes/fixtures/`, which were written by real pipeline runs.
 
@@ -505,15 +566,14 @@ Python: six files, `tests/intelligence/test_defect_*.py`. .NET: `FixGatesTests.c
 
 Every stage of a fix run and every step of the pull-request delivery writes a structured log line
 with ids, codes and counts. Ticket text, source code, the generated test, the patch, model text,
-test output and tokens are never logged. The events are listed in
-[LOGGING-AND-MONITORING.md](../OPERATIONS-AND-INFRASTRUCTURE/LOGGING-AND-MONITORING.md#fix-pipeline-events-def-01-to-def-06).
+test output and tokens are never logged.
 
 ## What is not done
 
 - **Azure DevOps for real.** `ado` mode was never run against an organization. The request
   shapes (pushes, pull requests, statuses, refs, commits; API version 7.1) follow the documented
   REST API and are tested against a fake HTTP handler only. `FIX_PR_MODE=ado` writes to a
-  repository: the read-only rule in [TESTING-KICKOFF-TODAY.md](../TESTING-KICKOFF-TODAY.md) applies.
+  repository: the read-only rule in TESTING-KICKOFF-TODAY.md applies.
 - **Native CI in the gates** (S11-10). Nothing reads the pipeline's result on the pull request,
   so `native_ci` never becomes `PASS` in VisionIQ's summary. The pull request's own checks in
   Azure DevOps show it.
@@ -532,9 +592,9 @@ test output and tokens are never logged. The events are listed in
   needs no extra package.
 - **The service container.** The Intelligence image now has `git`, and Docker Compose mounts the
   policy, so a repository can be cloned in the container (`python -m app.defect.clone_check`).
-  It still has **no test runner**: a complete fix run cannot run in Docker Compose or Cloud Run
-  yet. See [What a complete fix run on Cloud Run still needs](#what-a-complete-fix-run-on-cloud-run-still-needs)
-  (S11-02).
+  It has **no test runner** itself: on Cloud Run the tests run in the project's test-room job.
+  See [The `cloud_run_job` runner](#the-cloud_run_job-runner-s11-02) (S11-02); it has not run a
+  real repository's tests yet.
 - **The database, partly.** Not run against PostgreSQL: `FindOpenedAsync` and `MarkHeadAsync`
   for a pull request in `ado` mode, and `DeferAsync`. The history query
   (`sources.HISTORICAL_FIXES_SQL`) was run, but only against a scope with no history. Everything
@@ -561,7 +621,7 @@ each one stands. Tests named here are in `tests/intelligence/test_defect_hardeni
 | The predicted failure was matched against the whole traceback. | Matched against the failure's headline only (exception and message). |
 | A bug in the patch (`NameError`, `PermissionError`) was reported as an environment error. | Only setup and collection errors and toolchain messages count as the environment. |
 | A timeout stopped the client, not the container; output was unbounded. | The container is killed by name, or the process tree is stopped. Only the head and the tail of the output are kept. Docker also runs with a read-only root file system and, off Windows, as the service's user. |
-| A run could outlive its lease; a run that killed the process was started again without end. | No execution is started that cannot end inside `DEFECT_MAX_SECONDS_PER_RUN`, and the lease is that budget plus 15 minutes. A request claimed more than three times is answered `BLOCKED` without running. |
+| A run could outlive its lease; a run that killed the process was started again without end. | No execution is started that cannot end inside `DEFECT_MAX_SECONDS_PER_RUN`. The lease is 5 minutes, renewed every minute while the run is alive, so a run lost to a crash is claimed again within minutes (L2). A request claimed more than three times is answered `BLOCKED` without running. |
 | Deep requests stayed `pending` after the pipeline was switched off. | Answered `BLOCKED` / `deep_analysis_not_implemented` when the service starts with the pipeline off. |
 | The local runner was refused only when `APP_ENV=production`. | It needs `DEFECT_ALLOW_LOCAL_RUNNER=true` and is never allowed in production. |
 | A non-text file could be replaced unseen; a directory path crashed the run; dependency and secret gaps. | New `block` findings `file_not_text`, `path_not_a_file`, `path_case_conflict`. More dependency files by default. A secret replaced by another secret is found. The generated test is scanned. |

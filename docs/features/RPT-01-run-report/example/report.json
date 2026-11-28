@@ -1,0 +1,656 @@
+{
+  "comparisons": [
+    {
+      "benchmark_ticket": "4711",
+      "measures": [
+        {
+          "label": "Work started to a tested candidate fix",
+          "original_basis": "ticket moved to Active, to the first commit linked to the ticket",
+          "original_ms": 21000000,
+          "visioniq_basis": "brief run requested, to the verified fix run completed",
+          "visioniq_ms": 660000
+        },
+        {
+          "label": "Work started to the fix merged",
+          "original_basis": "ticket moved to Active, to ticket Resolved",
+          "original_ms": 196200000,
+          "visioniq_basis": "not reached: a draft pull request was opened, not merged",
+          "visioniq_ms": null
+        },
+        {
+          "label": "Ticket waiting before analysis",
+          "original_basis": "ticket created, to ticket moved to Active",
+          "original_ms": 84600000,
+          "visioniq_basis": "ticket picked up, to the brief posted on the ticket",
+          "visioniq_ms": 52000
+        }
+      ],
+      "notes": [
+        "Elapsed time, not effort: the engineer's time includes nights, weekends and other work. No logged working hours are stored, so no saved-hours figure is given.",
+        "Not the same deliverable: the engineer's change was reviewed and merged. VisionIQ's is a candidate that passed its own tests and still needs CI and a human review.",
+        "The verified run was not the first: 1 earlier fix run(s) on this ticket are stored and did not end verified.",
+        "The pairing of the two tickets was declared by the person who generated this report. It is not a stored fact."
+      ],
+      "original": {
+        "active_at": "2026-03-03T08:30:00+00:00",
+        "closed_at": "2026-03-06T10:00:00+00:00",
+        "commits": [
+          {
+            "authored_at": "2026-03-03T14:20:00+00:00",
+            "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+          }
+        ],
+        "created_at": "2026-03-02T09:00:00+00:00",
+        "first_commit_at": "2026-03-03T14:20:00+00:00",
+        "found": true,
+        "pull_requests": [
+          {
+            "at": "2026-03-05T15:00:00+00:00",
+            "pull_request_id": "880",
+            "status": "completed"
+          }
+        ],
+        "resolved_at": "2026-03-05T15:00:00+00:00",
+        "ticket_id": "4502",
+        "transitions": [
+          {
+            "at": "2026-03-02T09:00:00+00:00",
+            "state": "New"
+          },
+          {
+            "at": "2026-03-03T08:30:00+00:00",
+            "state": "Active"
+          },
+          {
+            "at": "2026-03-05T15:00:00+00:00",
+            "state": "Resolved"
+          },
+          {
+            "at": "2026-03-06T10:00:00+00:00",
+            "state": "Closed"
+          }
+        ]
+      },
+      "original_ticket": "4502",
+      "visioniq": {
+        "brief_run_id": "11111111-0000-4000-8000-000000000003",
+        "first_fix_run_at": "2026-03-08T07:02:00+00:00",
+        "fix_completed_at": "2026-03-09T08:11:00+00:00",
+        "fix_runs_before_the_verified_one": {
+          "run_ids": [
+            "11111111-0000-4000-8000-000000000002"
+          ],
+          "value": 1
+        },
+        "fix_total_ms": 540000,
+        "found": true,
+        "model": {
+          "calls": 1,
+          "failed_calls": 0,
+          "input_tokens": 182000,
+          "output_tokens": 6400
+        },
+        "pull_request_opened": true,
+        "started_at": "2026-03-09T08:00:00+00:00",
+        "ticket_id": "4711",
+        "time_to_brief_ms": 52000,
+        "verified_run_id": "11111111-0000-4000-8000-000000000004"
+      }
+    }
+  ],
+  "provenance": {
+    "content_sha256": "de8533f62d3cefb0d75a472196eb628254ed4083dcd2f862adeb617612227392",
+    "declared_pairs": [
+      {
+        "benchmark": "4711",
+        "original": "4502"
+      }
+    ],
+    "generated_at": "2026-03-09T09:00:00+00:00",
+    "rows_read": {
+      "briefs": 2,
+      "calls": 3,
+      "feedback": 1,
+      "fixes": 2,
+      "original_links": 1,
+      "original_pull_requests": 1,
+      "original_states": 4,
+      "publications": 2,
+      "pull_requests": 1,
+      "runs": 5
+    },
+    "source": {
+      "data": "invented example rows (app/report/example.py)"
+    },
+    "written_by": "code only: no model produced or summarised any figure in this report"
+  },
+  "schema_version": 1,
+  "scorecard": {
+    "advice_ratings": {
+      "by_disposition": {
+        "accepted": 1
+      },
+      "total": 1
+    },
+    "brief_runs": {
+      "run_ids": [
+        "11111111-0000-4000-8000-000000000001",
+        "11111111-0000-4000-8000-000000000003"
+      ],
+      "value": 2
+    },
+    "briefs_by_state": {
+      "PARTIAL": {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000001"
+        ],
+        "value": 1
+      },
+      "PUBLISHED": {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000003"
+        ],
+        "value": 1
+      }
+    },
+    "briefs_posted": {
+      "run_ids": [
+        "11111111-0000-4000-8000-000000000001",
+        "11111111-0000-4000-8000-000000000003"
+      ],
+      "value": 2
+    },
+    "briefs_with_search_down": {
+      "run_ids": [
+        "11111111-0000-4000-8000-000000000001"
+      ],
+      "value": 1
+    },
+    "fix_runs": {
+      "run_ids": [
+        "11111111-0000-4000-8000-000000000002",
+        "11111111-0000-4000-8000-000000000004",
+        "11111111-0000-4000-8000-000000000005"
+      ],
+      "value": 3
+    },
+    "fix_stop_reasons": {
+      "reproduction_unavailable": {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000002"
+        ],
+        "value": 1
+      }
+    },
+    "fixes_by_verdict": {
+      "BLOCKED": {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000002"
+        ],
+        "value": 1
+      },
+      "NO_RESULT_STORED": {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000005"
+        ],
+        "value": 1
+      },
+      "VERIFIED": {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000004"
+        ],
+        "value": 1
+      }
+    },
+    "funnel": [
+      {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000002",
+          "11111111-0000-4000-8000-000000000004",
+          "11111111-0000-4000-8000-000000000005"
+        ],
+        "step": "Fix runs started",
+        "value": 3
+      },
+      {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000004"
+        ],
+        "step": "Defect reproduced by a test",
+        "value": 1
+      },
+      {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000004"
+        ],
+        "step": "Fix verified by that test",
+        "value": 1
+      },
+      {
+        "run_ids": [
+          "11111111-0000-4000-8000-000000000004"
+        ],
+        "step": "Draft pull request opened",
+        "value": 1
+      }
+    ],
+    "models": {
+      "example:example-model-large": {
+        "calls": 1,
+        "failed_calls": 0,
+        "input_tokens": 182000,
+        "output_tokens": 6400
+      },
+      "example:example-model-small": {
+        "calls": 2,
+        "failed_calls": 1,
+        "input_tokens": 3100,
+        "output_tokens": 620
+      }
+    },
+    "tickets": 1,
+    "time_to_brief_ms": {
+      "max": 63000.0,
+      "median": 57500.0,
+      "runs": 2
+    }
+  },
+  "tickets": [
+    {
+      "brief_runs": [
+        {
+          "advice_items": 0,
+          "evidence_items": 5,
+          "model": {
+            "calls": 1,
+            "failed_calls": 1,
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "predicted_files": [],
+          "publication": {
+            "comment_id": null,
+            "mode": "record",
+            "published_at": "2026-03-08T07:01:00+00:00",
+            "reason": null,
+            "status": "published",
+            "time_to_brief_ms": 63000
+          },
+          "reason_codes": [
+            "weak_evidence"
+          ],
+          "requested_at": "2026-03-08T07:00:00+00:00",
+          "result": "STORED",
+          "risk_band": "INSUFFICIENT_DATA",
+          "run_id": "11111111-0000-4000-8000-000000000001",
+          "run_status": "completed",
+          "search_degraded": [
+            "vector search unavailable (ExampleError)"
+          ],
+          "state": "PARTIAL",
+          "total_ms": 61000
+        },
+        {
+          "advice_items": 3,
+          "evidence_items": 8,
+          "model": {
+            "calls": 1,
+            "failed_calls": 0,
+            "input_tokens": 3100,
+            "output_tokens": 620
+          },
+          "predicted_files": [
+            "src/shop/retry_policy.py"
+          ],
+          "publication": {
+            "comment_id": null,
+            "mode": "record",
+            "published_at": "2026-03-09T08:00:54+00:00",
+            "reason": null,
+            "status": "published",
+            "time_to_brief_ms": 52000
+          },
+          "reason_codes": [],
+          "requested_at": "2026-03-09T08:00:00+00:00",
+          "result": "STORED",
+          "risk_band": "MODERATE",
+          "run_id": "11111111-0000-4000-8000-000000000003",
+          "run_status": "completed",
+          "search_degraded": [],
+          "state": "PUBLISHED",
+          "total_ms": 48000
+        }
+      ],
+      "fix_runs": [
+        {
+          "base_sha": null,
+          "candidate_sha": null,
+          "completed_at": "2026-03-08T07:11:00+00:00",
+          "executions": [],
+          "failure_signature": null,
+          "fix_id": "22222222-0000-4000-8000-000000000002",
+          "gates": [
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "reproduction",
+              "required": true,
+              "status": "UNAVAILABLE"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "candidate_test",
+              "required": true,
+              "status": "NOT_RUN"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "historical_regression",
+              "required": true,
+              "status": "NOT_RUN"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "patch_policy",
+              "required": true,
+              "status": "NOT_RUN"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "native_ci",
+              "required": true,
+              "status": "NOT_RUN"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "human_review",
+              "required": true,
+              "status": "REVIEW_REQUIRED"
+            }
+          ],
+          "gates_blocking": [
+            "reproduction"
+          ],
+          "gates_overall": "NOT_GREEN",
+          "limitations": [
+            "The defect could not be reproduced from the files shown."
+          ],
+          "model": {
+            "calls": 0,
+            "failed_calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "patch": null,
+          "pull_request": null,
+          "reason_codes": [
+            "reproduction_unavailable"
+          ],
+          "regression": null,
+          "reproducibility": "UNAVAILABLE",
+          "requested_at": "2026-03-08T07:02:00+00:00",
+          "result": "STORED",
+          "run_id": "11111111-0000-4000-8000-000000000002",
+          "run_status": "completed",
+          "state": "BLOCKED",
+          "test": null,
+          "timings": {},
+          "total_ms": 96000,
+          "trace_id": "trace-a",
+          "verdict": "BLOCKED"
+        },
+        {
+          "base_sha": "0f1e2d3c4b5a69788796a5b4c3d2e1f001234567",
+          "candidate_sha": null,
+          "completed_at": "2026-03-09T08:11:00+00:00",
+          "executions": [
+            {
+              "code": "baseline",
+              "duration_ms": 18000,
+              "execution_id": "X1",
+              "failure_signature": null,
+              "outcome": "FAIL_TARGET_SIGNATURE",
+              "purpose": "reproduction",
+              "test_id": null
+            },
+            {
+              "code": "baseline",
+              "duration_ms": 17000,
+              "execution_id": "X2",
+              "failure_signature": null,
+              "outcome": "FAIL_TARGET_SIGNATURE",
+              "purpose": "reproduction",
+              "test_id": null
+            },
+            {
+              "code": "candidate",
+              "duration_ms": 16000,
+              "execution_id": "X3",
+              "failure_signature": null,
+              "outcome": "PASS",
+              "purpose": "candidate_test",
+              "test_id": null
+            },
+            {
+              "code": "candidate",
+              "duration_ms": 41000,
+              "execution_id": "X4",
+              "failure_signature": null,
+              "outcome": "PASS",
+              "purpose": "regression",
+              "test_id": null
+            }
+          ],
+          "failure_signature": "AssertionError: captured payment was retried",
+          "fix_id": "22222222-0000-4000-8000-000000000004",
+          "gates": [
+            {
+              "detail": null,
+              "execution_ids": [
+                "X1",
+                "X2"
+              ],
+              "name": "reproduction",
+              "required": true,
+              "status": "PASS"
+            },
+            {
+              "detail": null,
+              "execution_ids": [
+                "X3"
+              ],
+              "name": "candidate_test",
+              "required": true,
+              "status": "PASS"
+            },
+            {
+              "detail": null,
+              "execution_ids": [
+                "X4"
+              ],
+              "name": "historical_regression",
+              "required": true,
+              "status": "PASS"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "touched_suite",
+              "required": false,
+              "status": "NOT_RUN"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "performance",
+              "required": false,
+              "status": "NOT_APPLICABLE"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "patch_policy",
+              "required": true,
+              "status": "PASS"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "native_ci",
+              "required": true,
+              "status": "NOT_RUN"
+            },
+            {
+              "detail": null,
+              "execution_ids": [],
+              "name": "human_review",
+              "required": true,
+              "status": "REVIEW_REQUIRED"
+            }
+          ],
+          "gates_blocking": [
+            "native_ci",
+            "human_review"
+          ],
+          "gates_overall": "NOT_GREEN",
+          "limitations": [],
+          "model": {
+            "calls": 1,
+            "failed_calls": 0,
+            "input_tokens": 182000,
+            "output_tokens": 6400
+          },
+          "patch": {
+            "cause": "should_retry ignored that the payment was already captured.",
+            "diff": "-        return self.attempts < self.max_attempts\n+        return not captured and self.attempts < self.max_attempts",
+            "files": [
+              {
+                "added_lines": 1,
+                "change": "modified",
+                "path": "src/shop/retry_policy.py",
+                "removed_lines": 1
+              }
+            ],
+            "policy_status": "PASS",
+            "summary": "Return False for a captured payment; retries of failed payments unchanged."
+          },
+          "pull_request": {
+            "mode": "record",
+            "published_at": "2026-03-09T08:12:00+00:00",
+            "pull_request_id": null,
+            "reason": null,
+            "source_branch": "visioniq/fix/4711-11111111",
+            "status": "published"
+          },
+          "reason_codes": [],
+          "regression": {
+            "status": "PASS",
+            "tests": 6
+          },
+          "reproducibility": "REPRODUCED",
+          "requested_at": "2026-03-09T08:02:00+00:00",
+          "result": "STORED",
+          "run_id": "11111111-0000-4000-8000-000000000004",
+          "run_status": "completed",
+          "state": "PUBLISHED",
+          "test": {
+            "path": "tests/test_retry_policy.py",
+            "test_id": "test_captured_payment_is_not_retried"
+          },
+          "timings": {
+            "fix_ms": 95000,
+            "reproduction_ms": 210000,
+            "total_ms": 540000
+          },
+          "total_ms": 540000,
+          "trace_id": "trace-b",
+          "verdict": "VERIFIED"
+        },
+        {
+          "base_sha": null,
+          "candidate_sha": null,
+          "completed_at": null,
+          "executions": [],
+          "failure_signature": null,
+          "fix_id": null,
+          "gates": [],
+          "gates_blocking": [],
+          "gates_overall": null,
+          "limitations": [],
+          "model": {
+            "calls": 0,
+            "failed_calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "patch": null,
+          "pull_request": null,
+          "reason_codes": [],
+          "regression": null,
+          "reproducibility": null,
+          "requested_at": "2026-03-09T09:00:00+00:00",
+          "result": "NO_RESULT_STORED",
+          "run_id": "11111111-0000-4000-8000-000000000005",
+          "run_status": "requested",
+          "state": null,
+          "test": null,
+          "timings": {},
+          "total_ms": null,
+          "trace_id": "trace-c",
+          "verdict": null
+        }
+      ],
+      "kind": "defect",
+      "project_id": "Example Shop",
+      "summary": {
+        "brief_runs": {
+          "run_ids": [
+            "11111111-0000-4000-8000-000000000001",
+            "11111111-0000-4000-8000-000000000003"
+          ],
+          "value": 2
+        },
+        "briefs_posted": {
+          "run_ids": [
+            "11111111-0000-4000-8000-000000000001",
+            "11111111-0000-4000-8000-000000000003"
+          ],
+          "value": 2
+        },
+        "fix_runs": {
+          "run_ids": [
+            "11111111-0000-4000-8000-000000000002",
+            "11111111-0000-4000-8000-000000000004",
+            "11111111-0000-4000-8000-000000000005"
+          ],
+          "value": 3
+        },
+        "pull_requests_opened": {
+          "run_ids": [
+            "11111111-0000-4000-8000-000000000004"
+          ],
+          "value": 1
+        },
+        "reproduced": {
+          "run_ids": [
+            "11111111-0000-4000-8000-000000000004"
+          ],
+          "value": 1
+        },
+        "verified": {
+          "run_ids": [
+            "11111111-0000-4000-8000-000000000004"
+          ],
+          "value": 1
+        }
+      },
+      "ticket_id": "4711",
+      "title": "Bug 4711: customer charged twice after a slow receipt printer"
+    }
+  ]
+}

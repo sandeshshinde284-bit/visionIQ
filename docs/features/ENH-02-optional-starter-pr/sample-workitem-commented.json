@@ -1,0 +1,26 @@
+{
+  "id": "c0mment-0000-4000-8000-0000000000e2",
+  "eventType": "workitem.commented",
+  "publisherId": "tfs",
+  "createdDate": "2026-11-16T09:30:00Z",
+  "resource": {
+    "id": 4712,
+    "rev": 4,
+    "fields": {
+      "System.TeamProject": "Payments Core",
+      "System.WorkItemType": "User Story",
+      "System.State": "In Progress",
+      "System.History": "<div>Thanks, the guidance covers it.</div><div>visioniq starter-pr</div>",
+      "System.ChangedDate": "2026-11-16T09:29:58.12Z",
+      "System.ChangedBy": {
+        "id": "a1b2c3",
+        "uniqueName": "dev@contoso.example",
+        "displayName": "Dev"
+      }
+    }
+  },
+  "resourceVersion": "1.0",
+  "resourceContainers": {
+    "collection": { "id": "c0ffee", "baseUrl": "https://dev.azure.com/contoso/" }
+  }
+}

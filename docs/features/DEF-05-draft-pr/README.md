@@ -29,7 +29,9 @@ so that I can approve or reject it on evidence.*
 `FIX_AUTO_START=true` asks for a fix run after a defect ticket's brief (not after an enhancement's,
 a blocked brief or a fix result).
 
-Only a `VERIFIED` result has a pull request. Every other result is `skipped` / `no_draft_pull_request`.
+A `VERIFIED` result has a pull request; so does a `FAIL` or `INCONCLUSIVE` one whose patch passed the
+policy when the repository sets `draft_pr_on_incomplete`. Every other result is `skipped` /
+`no_draft_pull_request`, and the ticket gets a comment saying why.
 Before the pull request is opened, and again when a retry finds one that already exists, the
 head commit's tree is compared with the tree that was tested; a different tree ends the delivery
 as `failed`. A result without a tested tree, with a branch outside `visioniq/fix/`, or with a
@@ -50,7 +52,7 @@ ticket, repository or baseline other than the run's is refused before anything i
 dotnet test tests/VisionIQ.Api.Tests --filter FullyQualifiedName~FixPullRequestTests
 ```
 
-On a disposable PostgreSQL (step 2C.2 of [TESTING-KICKOFF-TODAY.md](../../TESTING-KICKOFF-TODAY.md)):
+On a disposable PostgreSQL (step 2C.2 of TESTING-KICKOFF-TODAY.md):
 
 ```powershell
 $env:VISIONIQ_FIX_DB_INTEGRATION = '1'

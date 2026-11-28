@@ -61,6 +61,7 @@ from app.defect.generate import (
 from app.defect.local_fix import (
     BACKUP_RESERVE_SECONDS,
     RESULT_PREFIX,
+    RISK_WARNING,
     TASK_PREFIX,
     VERDICT_RESERVE_SECONDS,
     BucketChannel,
@@ -239,6 +240,8 @@ _FAILED: tuple[Outcome, ...] = ("FAIL_TARGET_SIGNATURE", "FAIL_DIFFERENT_SIGNATU
 _ROOM_ERRORS = frozenset({LAUNCH_FAILED, SANDBOX_UNAVAILABLE, SANDBOX_FAILED})
 
 MAX_LIMITATIONS = 12
+# Of those, at most this many reasons for a held fix, so the line saying it was held always shows.
+_MAX_HOLD_LINES = 8
 MAX_DIFF_CHARS = 60_000
 MAX_LISTED_TESTS = 20
 TOOLCHAIN_TIMEOUT_SECONDS = 60.0
@@ -726,9 +729,11 @@ class _FixRun:
         self.changed_test_files: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = []
         self.uncovered_scenarios: tuple[str, ...] = ()
         # (advice id, statement) of the brief's RISK advice sent in the fix task: the behaviours the
-        # machine must say it checked still hold (A9).
+        # machine must say it checked still hold.
         self._task_risk_advice: list[tuple[str, str]] = []
-        # What the pull request must say about those behaviours and the independent review.
+        # Whether the fix-quality gate held the machine's fix: the run then ends, backup or not.
+        self._local_held = False
+        # What the pull request must say about those behaviours and the second-pass review.
         self.rule_notes: tuple[str, ...] = ()
         self._scope_ms = 0  # how long reading the brief's predicted files took (start-up, L5)
         # The whole suite on the original code, (its run, its cases): run once per run, not per
@@ -890,7 +895,9 @@ class _FixRun:
                 return answered
             # No developer machine answered, or what it sent could not be used: the cloud fixer
             # below is the backup, and the limitations say why. Without the backup, the run ends.
-            if not self.settings.local_backup:
+            # A fix held by the fix-quality gate ends the run in both modes (found in review: with
+            # the backup on, the cloud fixer, which has no such gate, replaced the held fix).
+            if not self.settings.local_backup or self._local_held:
                 self.reasons.append(LOCAL_FIX_UNAVAILABLE)
                 _log().warning("fix_local_only_ended", reason=LOCAL_FIX_UNAVAILABLE)
                 return self._finish("BLOCKED", "BLOCKED")
@@ -1124,6 +1131,25 @@ class _FixRun:
             return self._local_unused(f"The developer's machine did not produce a fix: {said}")
         return self._local_verdict(ticket, result, files, bool(history))
 
+    def _local_hold(self, holds: Sequence[str]) -> None:
+        """A machine's fix held by the fix-quality gate: no pull request, and the run ends with or
+        without the cloud backup. What happened comes first, then the reasons, so the run's
+        limitations (cut at MAX_LIMITATIONS) never lose it (found in review)."""
+        self._local_held = True
+        shown = list(holds[:_MAX_HOLD_LINES])
+        hidden = len(holds) - len(shown)
+        where = f"{RESULT_PREFIX}{self.request.run_id}/result.json"
+        self.limitations.append(
+            f"The fix from the developer's machine was held for an engineer, with no pull "
+            f"request: {len(holds)} problem(s) from the second-pass review or the behaviours it "
+            f"had to keep, listed below. The fix itself is in {where} in the fix-task bucket."
+        )
+        self.limitations.extend(shown)
+        if hidden:
+            self.limitations.append(f"And {hidden} more problem(s), in the same result file.")
+        _log().warning("fix_local_result_held", problems=len(holds))
+        return None
+
     def _local_unused(self, problem: str) -> None:
         """A machine's result that cannot be used. The cloud fixer, the backup, gets its turn
         rather than the ticket ending here; the reason stays in the run's limitations."""
@@ -1165,16 +1191,12 @@ class _FixRun:
         def refuse(detail: str) -> None:
             return self._local_unused(detail)
 
-        # A9: a fix with open review concerns, an unchecked risk or an unproven rule is held for an
+        # A fix with open review concerns, an unchecked risk or an unproven rule is held for an
         # engineer, not published as a draft that could be taken for a checked fix.
         holds, notes = quality_check(result, self._task_risk_advice, clean)
         self.rule_notes = tuple(notes)
         if holds:
-            self.limitations.extend(holds)
-            return refuse(
-                f"The machine's fix was held for an engineer: {len(holds)} problem(s) from the "
-                "independent review or the behaviours it had to keep are listed above"
-            )
+            return self._local_hold(holds)
 
         added = [test for test in result.tests if test.change == "added"]
         modified = [test for test in result.tests if test.change == "modified"]
@@ -3725,8 +3747,11 @@ class _FixRun:
             self.limitations.extend(
                 f"{report.UNCOVERED}: {scenario}" for scenario in self.uncovered_scenarios
             )
-        # A9: the behaviours the fix had to keep, and the independent review, for the reviewer.
-        self.limitations.extend(self.rule_notes)
+        # The behaviours the fix had to keep, and the second-pass review, for the reviewer.
+        # A risk the fix set aside goes first, where the reviewer reads before anything else.
+        warnings = [note for note in self.rule_notes if note.startswith(RISK_WARNING)]
+        self.limitations[0:0] = warnings
+        self.limitations.extend(note for note in self.rule_notes if note not in warnings)
         if not self.regression.historical_found:
             self.limitations.append(
                 f"{regression_rules.NOT_FOUND}: no runnable regression test linked to a past "

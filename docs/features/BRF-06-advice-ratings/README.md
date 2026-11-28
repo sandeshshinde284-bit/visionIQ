@@ -78,7 +78,7 @@ commented on**:
 3. Resource details to send: **All**. Messages and detailed messages: **None**.
 
 Creating a service hook changes the ADO project. Under the read-only rule of
-[TESTING-KICKOFF-TODAY.md](../../TESTING-KICKOFF-TODAY.md) it is not allowed against the real
+TESTING-KICKOFF-TODAY.md it is not allowed against the real
 organization; test with the sample event below.
 
 ## Code map

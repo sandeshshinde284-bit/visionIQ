@@ -19,10 +19,10 @@
 | :--- | :--- | :--- | :--- |
 | Cloud Run: `visioniq-intelligence` | `gemini-3.5-flash` on Vertex AI (`europe-west3`) | Brief draft, regression test selection | Not used |
 | Cloud Run: `visioniq-intelligence`, `visioniq-indexing-job` | `gemini-embedding-001`, 768 dimensions, on Vertex AI | Embeddings for search over redacted text | n/a |
-| Cloud Run: `visioniq-intelligence` | `claude-haiku-5-5` on the Claude API | Second opinion on the brief; simple code tasks | Not used |
-| Cloud Run: `visioniq-intelligence` | `claude-sonnet-5-5` on the Claude API | File selection, reproduction test and code fix for standard and complex cases | Not used |
+| Cloud Run: `visioniq-intelligence` | `claude-haiku-5-5` on the Claude API | Second opinion on the brief; simple code tasks | Not measured |
+| Cloud Run: `visioniq-intelligence` | `claude-sonnet-5-5` on the Claude API | File selection; reproduction test and code fix only when the cloud fixer runs (off in the dev deployment, `DEFECT_LOCAL_BACKUP=false`) | Not measured |
 | Development | AI coding assistants, Claude Code among them | Code generation and review during the build | Not measured by the team |
-| Developer's machine (phase 2, `DEFECT_FIX_MODE=local`, off by default) | Claude Code CLI under the developer's own Claude account; the model is chosen by VisionIQ per task | Reproduction tests and code fix | Not measured |
+| Developer's machine (phase 2, `DEFECT_FIX_MODE=local`: on in the dev deployment and the only fixer) | Claude Code CLI under the developer's own Claude account; the model is chosen by VisionIQ per task | Reproduction tests and code fix | Not measured |
 
 The phase 2 path is the one exception to "every model call goes through VisionIQ's gateway": the
 fix task (ticket text, the brief's advice and evidence) goes to a developer's machine, and Claude
@@ -30,8 +30,8 @@ Code sends it to a model there, without the gateway's masking, call ledger or co
 used only for data classified INTERNAL or below, and a fix made this way is never marked
 VERIFIED, since VisionIQ does not run its tests again.
 
-Prompt caching is not used yet. The test and fix calls resend the same source files, so caching
-is the first planned cost reduction.
+Claude calls cache the stable part of the prompt (the source files) across attempts with a
+`cache_control` breakpoint (app/llm/providers/claude.py). The hit rate is not measured yet.
 
 ## 2. Deterministic Pre-Processing & AST Distillation
 - **Static Analysis Tools Used:** Tree-sitter (C# symbols, imports and references), Python `ast`, `git ls-tree` scans at a pinned commit, PostgreSQL full-text search and pgvector

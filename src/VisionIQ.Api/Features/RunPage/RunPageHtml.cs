@@ -22,26 +22,34 @@ public static class RunPageHtml
 <meta name="robots" content="noindex, nofollow">
 <title>VisionIQ run</title>
 <style nonce="__NONCE__">
-:root{--bg:#f6f7f9;--card:#fff;--ink:#16202b;--soft:#5b6b7b;--line:#dfe4ea;--blue:#1f6feb;--green:#1a7f4b;--red:#c0352b;--amber:#b7791f;--glow:rgba(31,111,235,.18)}
-@media (prefers-color-scheme:dark){:root{--bg:#0e141b;--card:#161f29;--ink:#e6edf3;--soft:#93a1b0;--line:#283544;--blue:#58a6ff;--green:#3fb950;--red:#f47067;--amber:#d29922;--glow:rgba(88,166,255,.22)}}
+:root{--bg:#f6f7f9;--card:#fff;--ink:#16202b;--soft:#5b6b7b;--line:#dfe4ea;--blue:#1f6feb;--green:#1a7f4b;--red:#c0352b;--amber:#b7791f;--glow:rgba(31,111,235,.18);--okbg:rgba(26,127,75,.12);--warnbg:rgba(183,121,31,.14)}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141b;--card:#161f29;--ink:#e6edf3;--soft:#93a1b0;--line:#283544;--blue:#58a6ff;--green:#3fb950;--red:#f47067;--amber:#d29922;--glow:rgba(88,166,255,.22);--okbg:rgba(63,185,80,.16);--warnbg:rgba(210,153,34,.18)}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:1180px;margin:0 auto;padding:20px 16px 48px}
-header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:14px}
+main{max-width:1400px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:10px}
 h1{font-size:20px;margin:0}
 h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft);margin:0 0 10px}
 .sub{color:var(--soft)}
-.pill{margin-left:auto;padding:4px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-weight:600}
-.pill.live{color:var(--blue);border-color:var(--blue)}
-.pill.ok{color:var(--green);border-color:var(--green)}
-.pill.warn{color:var(--amber);border-color:var(--amber)}
+.pill{display:flex;align-items:center;gap:12px;margin-bottom:14px;padding:12px 16px;border-radius:12px;border:1px solid var(--line);border-left:8px solid var(--soft);background:var(--card);font-size:19px;font-weight:700;line-height:1.3}
+.pill .tag{flex:none;padding:2px 10px;border-radius:999px;background:var(--soft);color:var(--card);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.pill.live{color:var(--blue);border-color:var(--blue);background:linear-gradient(var(--glow),var(--glow)),var(--card)}
+.pill.live .tag{background:var(--blue)}
+.pill.ok{color:var(--green);border-color:var(--green);background:linear-gradient(var(--okbg),var(--okbg)),var(--card)}
+.pill.ok .tag{background:var(--green)}
+.pill.warn{color:var(--amber);border-color:var(--amber);background:linear-gradient(var(--warnbg),var(--warnbg)),var(--card)}
+.pill.warn .tag{background:var(--amber)}
 .banner{display:none;margin-bottom:12px;padding:8px 12px;border-radius:8px;border:1px solid var(--amber);color:var(--amber);background:var(--card);font-weight:600}
 .banner.on{display:block}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
-.pill.live::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--blue);margin-right:8px;animation:blink 1.4s ease-in-out infinite}
+.pill.live::before{content:"";flex:none;width:12px;height:12px;border-radius:50%;background:var(--blue);animation:blink 1.4s ease-in-out infinite}
 @keyframes blink{50%{opacity:.25}}
 @keyframes pulse{50%{box-shadow:0 0 0 8px var(--glow)}}
-.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:center;margin-bottom:14px}
+.cols{display:grid;grid-template-columns:minmax(290px,360px) minmax(0,1fr);gap:14px;align-items:start}
+.side,.steps{min-width:0}
+.steps{position:sticky;top:12px;display:flex;flex-direction:column;max-height:calc(100vh - 24px)}
+.steps ol{flex:1;min-height:0;overflow-y:auto;padding-right:6px}
+.top{display:grid;gap:16px;margin-bottom:14px}
 .phases{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
 .phase{padding-top:10px;border-top:6px solid var(--line);border-radius:3px;font-size:12px;color:var(--soft);text-align:center;transition:border-color .4s,color .4s}
 .phase.done{border-color:var(--green);color:var(--ink)}
@@ -69,7 +77,6 @@ h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft
 @keyframes dash{to{stroke-dashoffset:-12}}
 .edge .runner{display:none;fill:var(--blue)}
 .edge.active .runner{display:inline}
-.proof{margin-bottom:14px}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}
 .tile{position:relative;border:1px solid var(--line);border-top:5px solid var(--line);border-radius:10px;padding:12px 14px;min-height:112px;background:var(--bg)}
 .tile:not(:last-child)::after{content:"\2192";position:absolute;right:-19px;top:40%;color:var(--soft);font-size:16px}
@@ -86,9 +93,10 @@ h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft
 @keyframes flip{0%{transform:perspective(600px) rotateX(88deg);opacity:.2}100%{transform:none;opacity:1}}
 .note{color:var(--soft)}
 @media (prefers-reduced-motion:reduce){.phase.active,.pill.live::before,.node.active .halo,.edge.active path,.tile.wait .big,.tile.flip{animation:none}.edge.active .runner{display:none}.node.active .halo{opacity:.2}}
-@media (max-width:860px){.top{grid-template-columns:1fr}.tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tile::after{display:none}.phase{font-size:10px}}
+@media (max-width:1180px){.cols{grid-template-columns:1fr}.steps{position:static;max-height:none;order:2}.steps ol{overflow:visible}.side{order:1}}
+@media (max-width:860px){.pill{font-size:16px}.stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}.stat b{font-size:17px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tile::after{display:none}.phase{font-size:10px}}
 ol{list-style:none;margin:0;padding:0}
-.row{display:grid;grid-template-columns:64px 14px minmax(0,1fr);gap:10px;padding:7px 0;border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:60px 12px minmax(0,1fr);gap:8px;padding:7px 0;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
 .time{color:var(--soft);font-variant-numeric:tabular-nums;font-size:13px;padding-top:1px}
 .dot{width:10px;height:10px;border-radius:50%;margin-top:6px;background:var(--green)}
@@ -96,9 +104,10 @@ ol{list-style:none;margin:0;padding:0}
 .row.failed .dot{background:var(--red)}
 .what{font-weight:600}
 .row.minor .what{font-weight:400}
-.chip{display:inline-block;margin-left:8px;padding:0 8px;border-radius:999px;border:1px solid var(--line);color:var(--soft);font-size:11px;font-weight:400;vertical-align:1px}
+.chip{display:inline-block;margin-left:6px;white-space:nowrap;padding:0 8px;border-radius:999px;border:1px solid var(--line);color:var(--soft);font-size:11px;font-weight:400;vertical-align:1px}
 .more{color:var(--soft);font-size:13px;overflow-wrap:anywhere}
-.group{margin:14px 0 2px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft)}
+.group{display:flex;justify-content:space-between;gap:8px;margin:14px 0 2px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft)}
+.group .day{letter-spacing:0;text-transform:none}
 .group:first-child{margin-top:0}
 pre{margin:12px 0 0;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line);font:12px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
 footer{margin-top:16px;color:var(--soft);font-size:12px}
@@ -109,16 +118,19 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   <header>
     <h1>VisionIQ</h1>
     <span class="sub" id="ticket">Loading the run</span>
-    <span class="pill" id="state">Loading</span>
   </header>
+  <div class="pill" id="state" role="status"><span class="tag" id="statetag">Status</span><span id="statetext">Loading</span></div>
   <div class="banner" id="banner"></div>
+  <div class="cols">
+  <section class="card steps"><h2>What happened, step by step</h2><ol id="rows"></ol></section>
+  <div class="side">
   <section class="card top">
     <div class="phases" id="phases"></div>
     <div class="stats">
       <div class="stat"><b id="s-elapsed">-</b><span>elapsed</span></div>
-      <div class="stat"><b id="s-calls">-</b><span>model calls</span></div>
+      <div class="stat"><b id="s-calls">-</b><span>AI calls</span></div>
       <div class="stat"><b id="s-tokens">-</b><span>tokens</span></div>
-      <div class="stat"><b id="s-runs">-</b><span>sandbox runs</span></div>
+      <div class="stat"><b id="s-runs">-</b><span>test runs</span></div>
       <div class="stat"><b id="s-files">-</b><span>files changed</span></div>
     </div>
   </section>
@@ -133,11 +145,11 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       <g class="edge" id="e-developer_machine"><path d="M785,127 C845,127 840,283 900,283"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,283 900,283"/></circle></g>
       <g class="edge" id="e-pr"><path d="M295,154 V240"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M295,154 V240"/></circle></g>
       <g class="node" id="n-ticket" transform="translate(10,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Ticket</text><text class="ns" x="80" y="41">Azure DevOps</text></g>
-      <g class="node" id="n-api" transform="translate(215,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">API</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-pubsub" transform="translate(420,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Pub/Sub</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-intelligence" transform="translate(625,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Intelligence</text><text class="ns" x="80" y="41"></text></g>
+      <g class="node" id="n-api" transform="translate(215,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">VisionIQ service</text><text class="ns" x="80" y="41"></text></g>
+      <g class="node" id="n-pubsub" transform="translate(420,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Event queue</text><text class="ns" x="80" y="41"></text></g>
+      <g class="node" id="n-intelligence" transform="translate(625,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Analysis engine</text><text class="ns" x="80" y="41"></text></g>
       <g class="node" id="n-database" transform="translate(900,10)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Knowledge base</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-model" transform="translate(900,92)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Model</text><text class="ns" x="80" y="41"></text></g>
+      <g class="node" id="n-model" transform="translate(900,92)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">AI model</text><text class="ns" x="80" y="41"></text></g>
       <g class="node" id="n-sandbox" transform="translate(900,174)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Test sandbox</text><text class="ns" x="80" y="41"></text></g>
       <g class="node" id="n-developer_machine" transform="translate(900,256)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Developer machine</text><text class="ns" x="80" y="41"></text></g>
       <g class="node" id="n-pr" transform="translate(215,240)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Pull request</text><text class="ns" x="80" y="41"></text></g>
@@ -149,16 +161,17 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     <div class="tiles" id="proof"></div>
     <pre id="failure" hidden></pre>
   </section>
-  <section class="card"><h2>What happened, step by step</h2><ol id="rows"></ol></section>
+  </div>
+  </div>
   <footer id="foot">This page shows stages, counts, file names and test results. It never shows source code or the change itself; those are in the pull request.</footer>
 </main>
 <script nonce="__NONCE__">
 (function () {
   "use strict";
-  var PARTS = [["api", "API", "pickup and delivery"], ["pubsub", "Pub/Sub", "events between services"],
-    ["intelligence", "Intelligence", "runs the analysis"], ["database", "Knowledge base", "past tickets and fixes"],
-    ["model", "Model", "brief, test and fix"], ["sandbox", "Test sandbox", "runs the tests"],
-    ["developer_machine", "Developer machine", "optional local fixer"]];
+  var PARTS = [["api", "VisionIQ service", "picks up tickets, posts results"], ["pubsub", "Event queue", "passes work along"],
+    ["intelligence", "Analysis engine", "plans and checks the work"], ["database", "Knowledge base", "past tickets and fixes"],
+    ["model", "AI model", "writes the brief, test and fix"], ["sandbox", "Test sandbox", "runs the tests"],
+    ["developer_machine", "Developer machine", "writes the fix on a laptop"]];
   var PHASES = ["Pickup", "Brief", "Reproduce", "Fix", "Verify", "Pull request"];
   var base = location.pathname.replace(/\/+$/, "");
   var replay = new URLSearchParams(location.search).get("replay") === "1";
@@ -174,6 +187,12 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   function count(n, noun) { n = Number(n) || 0; return n + " " + noun + (n === 1 ? "" : "s"); }
   function secs(ms) { ms = Number(ms) || 0; return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + " s"; }
   function clock(iso) { var d = new Date(iso); return isNaN(d) ? "" : d.toLocaleTimeString([], { hour12: false }); }
+  function day(iso) { var d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }); }
+  function status(kind, tag, text) {
+    document.getElementById("state").className = "pill " + kind;
+    document.getElementById("statetag").textContent = tag;
+    document.getElementById("statetext").textContent = text;
+  }
   function list(items) { return Array.isArray(items) ? items : []; }
 
   var PURPOSE = { reproduction: "the new test on the current code", candidate: "the new test with the fix",
@@ -185,7 +204,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     var f = r.facts || {}, started = r.status === "started", failed = r.status === "failed";
     switch (r.stage) {
       case "picked_up": return "Ticket picked up" + (f.trigger === "ado_webhook" ? " (Azure DevOps notified VisionIQ)" : f.trigger === "ado_sweep" ? " (found by the periodic check)" : "");
-      case "request_sent": return r.run === "fix" ? "Fix requested from Intelligence" : "Analysis requested from Intelligence";
+      case "request_sent": return r.run === "fix" ? "Fix requested from the analysis engine" : "Analysis requested from the analysis engine";
       case "result_received": return r.run === "fix" ? "Fix result received" : "Brief result received";
       case "brief_comment_posted": return "Brief posted on the ticket" + (f.time_to_brief_ms != null ? ", " + secs(f.time_to_brief_ms) + " after pickup" : "");
       case "pull_request_opened": return "Draft pull request " + (f.pull_request || "") + " opened";
@@ -204,8 +223,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "local_task_published": return "Fix task handed to a developer machine";
       case "local_result_received": return "The developer machine answered";
       case "local_fallback_cloud": return "No usable answer from a developer machine; " + (f.backup === false ? "the cloud fixer is off, so no fix is made" : "the cloud fixer takes over");
-      case "model_call": return (started ? "Model working: " : failed ? "Model call failed: " : "Model answered: ") + words(f.task) + (f.model ? " (" + f.model + ")" : "");
-      case "sandbox_run": return started ? "Sandbox running " + (PURPOSE[f.purpose] || words(f.purpose)) : "Sandbox ran " + (PURPOSE[f.purpose] || words(f.purpose)) + ": " + (OUTCOME[f.outcome] || words(f.outcome));
+      case "model_call": return (started ? "AI model working: " : failed ? "AI model call failed: " : "AI model answered: ") + words(f.task) + (f.model ? " (" + f.model + ")" : "");
+      case "sandbox_run": return started ? "Test sandbox running " + (PURPOSE[f.purpose] || words(f.purpose)) : "Test sandbox ran " + (PURPOSE[f.purpose] || words(f.purpose)) + ": " + (OUTCOME[f.outcome] || words(f.outcome));
       case "test_checked": return failed ? "The test did not show the defect (" + (OUTCOME[f.outcome] || words(f.outcome)) + ")" : "Defect reproduced: the new test fails on the current code";
       case "not_reproduced": return "Defect not reproduced";
       case "fix_checked": return failed ? "The change was refused by the repository's rules" : "The change passed the repository's rules";
@@ -274,24 +293,29 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       if (r.stage === "local_result_received" || r.stage === "local_fallback_cloud") { waiting = null; }
       if (r.run === "fix") { attempts = Math.max(attempts, Number(r.attempt) || 1); }
     });
-    var state = document.getElementById("state");
     if (done) {
-      state.className = "pill " + (pull ? "ok" : noPull ? "warn" : "ok");
-      state.textContent = pull ? "Finished: draft pull request " + pull : noPull ? "Finished without a pull request" : "Finished";
+      status(pull || !noPull ? "ok" : "warn", "Finished", pull ? "Draft pull request " + pull + " opened" : noPull ? "No pull request was opened" : "The run is complete");
     } else if (waiting) {
       var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - Date.now()) / 60000));
-      state.className = "pill live";
-      state.textContent = "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : "");
+      status("live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : ""));
     } else {
-      state.className = "pill live";
-      state.textContent = last ? label(last) : "Waiting to start";
+      status("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start");
     }
 
+    // While the run is going, the steps follow the newest entry unless the reader has scrolled up
+    // to read an earlier one. A finished run opens at its first step.
     var list_ = document.getElementById("rows"), group = null;
+    var follow = !done && list_.scrollHeight - list_.scrollTop - list_.clientHeight < 48;
     list_.replaceChildren();
     items.forEach(function (r) {
       var name = r.run === "fix" ? "Fix" + (attempts > 1 ? ", attempt " + r.attempt : "") : "Pickup and brief";
-      if (name !== group) { group = name; list_.appendChild(el("li", "group", name)); }
+      if (name !== group) {
+        group = name;
+        var head = el("li", "group");
+        head.appendChild(el("span", null, name));
+        head.appendChild(el("span", "day", day(r.at)));
+        list_.appendChild(head);
+      }
       var li = el("li", "row " + r.status + (MINOR[r.stage] ? " minor" : ""));
       li.appendChild(el("span", "time", clock(r.at)));
       li.appendChild(el("span", "dot"));
@@ -305,6 +329,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       list_.appendChild(li);
     });
     if (!items.length) { list_.appendChild(el("li", "more", "Nothing has been recorded for this run yet.")); }
+    if (follow) { list_.scrollTop = list_.scrollHeight; }
 
     var latest = items.filter(function (r) { return r.run === "fix" && Number(r.attempt) === attempts; });
     function find(test) { var hit = null; latest.forEach(function (r) { if (test(r)) { hit = r; } }); return hit; }
@@ -421,9 +446,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
         schedule(waiting ? 15000 : 3000);
       }
     }).catch(function () {
-      var state = document.getElementById("state");
-      state.className = "pill warn";
-      state.textContent = data ? "Connection lost; trying again" : "This run cannot be shown";
+      status("warn", data ? "Offline" : "Not found", data ? "Connection lost; trying again" : "This run cannot be shown");
       if (data) { schedule(6000); }
     });
   }

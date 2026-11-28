@@ -191,33 +191,33 @@ try {
     Check ($short -match '\[cut: the change is longer\]$' -and @($short -split "`n").Count -eq 4) 'a long change is cut'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history }
 
-# S5: a bucket that cannot be read is told apart from one with no tasks.
+# A bucket that cannot be read is told apart from one with no tasks.
 Check ($null -eq (Get-ListingProblem 0 @())) 'a listing that worked is no problem'
 Check ($null -eq (Get-ListingProblem 1 @('ERROR: (gcloud.storage.ls) One or more URLs matched no objects.'))) 'no tasks is no problem'
 Check ((Get-ListingProblem 1 @('ERROR: (gcloud.storage.ls) There was a problem refreshing your current auth tokens: Reauthentication failed.')) -eq 'signed_out') 'an expired sign-in is named'
 Check ((Get-ListingProblem 1 @('ERROR: (gcloud.storage.ls) HTTPError 403: x does not have storage.objects.list access')) -eq 'no_access') 'no access is named'
 Check ((Get-ListingProblem 1 @('ERROR: connection timed out')) -eq 'unreachable') 'anything else is unreachable'
 
-# S5: a crash costs a minute; a crash loop backs off to ten.
+# A crash costs a minute; a crash loop backs off to ten.
 Check ((Get-RestartDelay 0) -eq 60 -and (Get-RestartDelay 1) -eq 60) 'the first restart waits a minute'
 Check ((Get-RestartDelay 2) -eq 120 -and (Get-RestartDelay 3) -eq 240) 'repeated crashes back off'
 Check ((Get-RestartDelay 9) -eq 600) 'the wait stops at ten minutes'
 
-# S5: the scheduled task's command line quotes every value and cannot be given extra arguments.
-$line = ConvertTo-TaskArguments 'C:\viq-agent\start-agent.ps1' ([ordered]@{ Bucket = 'b-1'; RepoPath = 'C:\KIOSK REPO\KIOSK_TVM' })
-Check ($line -eq '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\viq-agent\start-agent.ps1" -Bucket "b-1" -RepoPath "C:\KIOSK REPO\KIOSK_TVM"') 'every value is quoted'
+# The scheduled task's command line quotes every value and cannot be given extra arguments.
+$line = ConvertTo-TaskArguments 'C:\viq-agent\start-agent.ps1' ([ordered]@{ Bucket = 'b-1'; RepoPath = 'C:\MY REPO\my-repo' })
+Check ($line -eq '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\viq-agent\start-agent.ps1" -Bucket "b-1" -RepoPath "C:\MY REPO\my-repo"') 'every value is quoted'
 $line = ConvertTo-TaskArguments 'C:\a.ps1' ([ordered]@{ LogDir = 'C:\viq\logs\' })
 Check ($line.EndsWith('-LogDir "C:\viq\logs\\"')) 'a trailing backslash cannot escape the closing quote'
 
-# S5: one agent per machine; a lock left by a killed process is free again.
-$first = Enter-MachineLock 'Local\VisionIQTestLock'
+# One agent per machine; a lock left by a killed process is free again.
+$first = Enter-SessionLock 'Local\VisionIQTestLock'
 Check ($null -ne $first) 'a free lock is taken'
-$other = Start-Job { . $using:root\scripts\visioniq-local-agent\visioniq-local-agent.functions.ps1; $null -eq (Enter-MachineLock 'Local\VisionIQTestLock') }
+$other = Start-Job { . $using:root\scripts\visioniq-local-agent\visioniq-local-agent.functions.ps1; $null -eq (Enter-SessionLock 'Local\VisionIQTestLock') }
 Check ((Receive-Job $other -Wait -AutoRemoveJob) -eq $true) 'a held lock is not taken by another process'
 $first.ReleaseMutex(); $first.Dispose()
 $killed = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -Command `"`$m = New-Object System.Threading.Mutex(`$true, 'Local\VisionIQTestLock2'); Start-Sleep 30`""
 Start-Sleep -Seconds 3; Stop-Process -Id $killed.Id -Force; Start-Sleep -Milliseconds 500
-$again = Enter-MachineLock 'Local\VisionIQTestLock2'
+$again = Enter-SessionLock 'Local\VisionIQTestLock2'
 Check ($null -ne $again) 'a lock left by a killed process is taken'
 if ($again) { $again.ReleaseMutex(); $again.Dispose() }
 
@@ -227,21 +227,21 @@ foreach ($bad in @('x" -Command "calc', "x`r`n-Command calc", '')) {
     Check $refused "a value that could add arguments is refused: '$bad'"
 }
 
-# S4: read-only Azure DevOps access for Claude Code.
-Check ((Get-AdoOrganization 'https://dev.azure.com/WLMTS/Genoa%20Kiosk/_workitems/edit/117024') -eq 'WLMTS') 'the organization comes from the work item address'
-Check ((Get-AdoOrganization 'https://wlmts.visualstudio.com/p/_workitems/edit/1') -eq 'wlmts') 'an old-style address works too'
-foreach ($bad in @('', 'http://dev.azure.com/x/p', 'https://dev.azure.com/../p/', 'https://evil.example/WLMTS/p')) {
+# Read-only Azure DevOps access for Claude Code.
+Check ((Get-AdoOrganization 'https://dev.azure.com/my-org/My%20Project/_workitems/edit/4711') -eq 'my-org') 'the organization comes from the work item address'
+Check ((Get-AdoOrganization 'https://myorg.visualstudio.com/p/_workitems/edit/1') -eq 'myorg') 'an old-style address works too'
+foreach ($bad in @('', 'http://dev.azure.com/x/p', 'https://dev.azure.com/../p/', 'https://evil.example/my-org/p')) {
     Check ($null -eq (Get-AdoOrganization $bad)) "no organization from '$bad'"
 }
 $launcher = Join-Path $root 'scripts\visioniq-local-agent\ado-mcp.cmd'
-$config = New-AdoMcpConfig 'WLMTS' 'C:\viq\0b1a20f3\ado-token.dpapi' $launcher | ConvertFrom-Json
+$config = New-AdoMcpConfig 'my-org' 'C:\viq\run12345\ado-token.dpapi' $launcher | ConvertFrom-Json
 $server = $config.mcpServers.ado
 Check (@($server.args) -contains '@azure-devops/mcp@2.11.1') 'the MCP server version is pinned'
-Check (@($server.args)[1] -eq $launcher -and @($server.args)[2] -eq 'C:\viq\0b1a20f3\ado-token.dpapi') 'the server starts through the launcher, given the token file'
+Check (@($server.args)[1] -eq $launcher -and @($server.args)[2] -eq 'C:\viq\run12345\ado-token.dpapi') 'the server starts through the launcher, given the token file'
 Check (-not $server.PSObject.Properties['env'] -and ($config | ConvertTo-Json -Depth 6) -notmatch 'PERSONAL_ACCESS_TOKEN|VISIONIQ_ADO_MCP_TOKEN|abc123') 'the configuration holds no token and no token variable'
 $launcherText = Get-Content -Raw $launcher
 Check ($launcherText -match 'npx -y %3 %2 --authentication pat -d core work-items repositories') 'PAT sign-in, only the domains needed'
-foreach ($bad in @(@('x & calc', 'C:\viq\t', $launcher), @('WLMTS', 'C:\viq\a b\t', $launcher), @('WLMTS', 'C:\viq\t"&calc', $launcher))) {
+foreach ($bad in @(@('x & calc', 'C:\viq\t', $launcher), @('my-org', 'C:\viq\a b\t', $launcher), @('my-org', 'C:\viq\t"&calc', $launcher))) {
     $refused = $false; try { New-AdoMcpConfig $bad[0] $bad[1] $bad[2] | Out-Null } catch { $refused = $true }
     Check $refused "a configuration from '$($bad -join ' | ')' is refused"
 }
@@ -257,7 +257,7 @@ try {
     Check (-not (Test-Path $tokenFile)) 'the token file is gone once read, before any test can run'
     $missing = Join-Path $tokenDir 'missing.dpapi'
     $ErrorActionPreference = 'Continue'  # the expected error message is on stderr
-    $out = & cmd /c "`"$launcher`" `"$missing`" WLMTS @azure-devops/mcp@2.11.1" 2>&1 | ForEach-Object { "$_" }
+    $out = & cmd /c "`"$launcher`" `"$missing`" my-org @azure-devops/mcp@2.11.1" 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     Check ($code -eq 1 -and "$out" -match 'token could not be read' -and "$out" -notmatch 'npm|npx') 'without a readable token the launcher stops before starting the server'
@@ -265,12 +265,12 @@ try {
 $agentText = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
 Check ($agentText -notmatch '\$env:VISIONIQ_ADO_MCP_TOKEN\s*=' -and $agentText -notmatch '\$env:PERSONAL_ACCESS_TOKEN\s*=') 'Claude Code''s environment is never given the token'
 
-# S4: what Claude Code really did, from its stream: tool calls and how they ended, not its own account.
+# What Claude Code really did, from its stream: tool calls and how they ended, not its own account.
 $stream = @(
     '{"type":"system","subtype":"init"}',
-    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__ado__wit_work_item","input":{"action":"get","id":117024}},{"type":"text","text":"x"}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__ado__wit_work_item","input":{"action":"get","id":4711}},{"type":"text","text":"x"}]}}',
     '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]}}',
-    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__ado__repo_pull_request","input":{"action":"get","pullRequestId":"38439","repositoryId":"KIOSK_TVM"}},{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":"a.vue"}}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__ado__repo_pull_request","input":{"action":"get","pullRequestId":"201","repositoryId":"my-repo"}},{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":"a.vue"}}]}}',
     '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"..."},{"type":"tool_result","tool_use_id":"t3","content":"..."}]}}',
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"mcp__ado__wit_work_item","input":{"action":"get","id":"1; rm"}}]}}',
     '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t4","is_error":true,"content":"401"}]}}',
@@ -280,14 +280,14 @@ $read = Read-ClaudeStream $stream
 Check ($read.meta.session_id -eq 's-1' -and $read.meta.num_turns -eq 7) 'the final result is read from the stream'
 Check ($read.tools['mcp__ado__wit_work_item'] -eq 2 -and $read.tools['Read'] -eq 1) 'every tool call is counted'
 Check ($read.ok['mcp__ado__wit_work_item'] -eq 1 -and $read.failed['mcp__ado__wit_work_item'] -eq 1) 'calls that failed are told apart from calls that succeeded'
-Check (($read.items -join ',') -eq 'work_item:117024,pull_request:38439') 'only the ids that successful calls asked for are kept, as plain ids'
+Check (($read.items -join ',') -eq 'work_item:4711,pull_request:201') 'only the ids that successful calls asked for are kept, as plain ids'
 $used = Get-AdoContext $true $read
 Check ($used.ado -eq 'used' -and $used.calls['wit_work_item'] -eq 1 -and $used.failed['wit_work_item'] -eq 1 -and -not $used.calls.Contains('Read')) 'only Azure DevOps calls that succeeded count as reading the ticket'
 Check ((Get-AdoContext $true @{ ok = @{ Read = 3 }; failed = @{ 'mcp__ado__wit_work_item' = 2 }; items = @() }).ado -eq 'not_used') 'calls that all failed are not a ticket read'
 Check ((Get-AdoContext $false @{ ok = @{}; failed = @{}; items = @() }).ado -eq 'unavailable') 'no access is said'
 Check (@(Get-AdoItems 'Read' ([pscustomobject]@{ id = 5 })).Count -eq 0) 'a tool that is not Azure DevOps names no item'
 
-# R8: skipped tests are neither passed nor failed, and a failed test run proves nothing.
+# Skipped tests are neither passed nor failed, and a failed test run proves nothing.
 $reportDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-junit-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
 try {
@@ -313,15 +313,25 @@ Check ((Get-SuiteBreaks $base $fineButErrored @()).outcome -eq 'INCONCLUSIVE') '
 
 # The suite is compared by test method: generated arguments (AutoFixture) rename cases on every run.
 Check ((Get-CaseMethod 'Core.Tests.PedTests > MultipleInstances_HaveUniqueValues(option1: Ped { Code = "Code9f1" })') -eq 'Core.Tests.PedTests > MultipleInstances_HaveUniqueValues') 'a case''s arguments are not part of its method'
-Check ((Get-CaseMethod 'src/a.test.ts > SelectRailcard > enables Continue') -eq 'src/a.test.ts > SelectRailcard > enables Continue') 'a name with no arguments is kept'
+Check ((Get-CaseMethod 'src/a.test.ts > Screen > enables the button') -eq 'src/a.test.ts > Screen > enables the button') 'a name with no arguments is kept'
 Check ((Get-CaseMethod 'A > B > shows (child)x') -eq 'A > B > shows (child)x') 'parentheses that are not a trailing argument list are kept'
 $randomBefore = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "a1")' = $null; 'M > Unique(x: "a2")' = $null; 'M > Old' = 'old failure'; 'M > Gone(n: 1)' = $null } }
 $randomAfter = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "b7")' = $null; 'M > Unique(x: "b9")' = $null; 'M > Old' = 'old failure'; 'M > Gone(n: 2)' = $null } }
 $byMethod = Get-SuiteBreaks $randomBefore $randomAfter @()
-Check ($byMethod.outcome -eq 'PASS' -and -not @($byMethod.broken).Count -and ($byMethod.already -join '') -eq 'M > Old') 'new random case names break nothing (117024 replay: 84 false breaks)'
+Check ($byMethod.outcome -eq 'PASS' -and -not @($byMethod.broken).Count -and ($byMethod.already -join '') -eq 'M > Old') 'new random case names break nothing (seen on a replay: 84 false breaks)'
 $oneCaseFails = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "b7")' = 'expected 1'; 'M > Unique(x: "b9")' = $null; 'M > Old' = 'old failure'; 'M > Gone(n: 2)' = $null } }
 $caught = Get-SuiteBreaks $randomBefore $oneCaseFails @()
-Check ($caught.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and ($caught.broken -join '') -eq 'M > Unique') 'one newly failing case still breaks its method'
+Check ($caught.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and ($caught.broken -join '') -eq 'M > Unique(x: "b7")') 'one newly failing new case is broken, named by its case'
+# Found in review: compared only by method, a case that newly fails hid behind its method's old
+# failure, and a lost case behind another that still passed.
+$kept = @{ outcome = 'FAIL_DIFFERENT_SIGNATURE'; cases = @{ 'M > T(1)' = 'old failure'; 'M > T(2)' = $null } }
+$keptBroken = @{ outcome = 'FAIL_DIFFERENT_SIGNATURE'; cases = @{ 'M > T(1)' = 'old failure'; 'M > T(2)' = 'expected 2' } }
+$probe = Get-SuiteBreaks $kept $keptBroken @()
+Check ($probe.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and @($probe.broken) -contains 'M > T(2)') 'a case that newly fails is broken, though its method already failed'
+$two = @{ outcome = 'PASS'; cases = @{ 'M > T(1)' = $null; 'M > T(2)' = $null } }
+$oneLeft = @{ outcome = 'PASS'; cases = @{ 'M > T(1)' = $null } }
+$lost = Get-SuiteBreaks $two $oneLeft @()
+Check ($lost.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and ($lost.broken -join '') -match 'M > T \(1 case\(s\) no longer run') 'a passing case that no longer runs is broken, though its method still runs'
 $allSkipped = @{ outcome = 'PASS'; cases = @{ 'M > Unique(x: "b7")' = $SkippedCase; 'M > Unique(x: "b9")' = $SkippedCase; 'M > Old' = 'old failure'; 'M > Gone(n: 2)' = $null } }
 Check ((Get-SuiteBreaks $randomBefore $allSkipped @()).broken -join '' -match 'M > Unique \(skipped with the fix\)') 'a method whose cases are all skipped now is broken'
 
@@ -332,10 +342,10 @@ try {
     $fake = Join-Path $callDir 'fake-claude.ps1'
     Set-Content $fake '$text = @($input) -join ""; if ($args -contains "--slow") { Start-Sleep 60 }; Write-Output ("got " + $text + " | " + ($args -join " "))'
     $promptFile = Join-Path $callDir 'p.txt'; $argsFile = Join-Path $callDir 'a.json'; $outFile = Join-Path $callDir 'out.json'
-    [IO.File]::WriteAllText($promptFile, 'fix the railcard screen'); [IO.File]::WriteAllText($argsFile, (ConvertTo-Json -InputObject @('-p', '--model', 'opus')))
+    [IO.File]::WriteAllText($promptFile, 'fix the order screen'); [IO.File]::WriteAllText($argsFile, (ConvertTo-Json -InputObject @('-p', '--model', 'opus')))
     $helperArgs = ConvertTo-TaskArguments (Join-Path $root 'scripts\visioniq-local-agent\invoke-claude.ps1') ([ordered]@{ Claude = $fake; PromptFile = $promptFile; ArgsFile = $argsFile; OutFile = $outFile; ErrFile = (Join-Path $callDir 'err.txt') })
     $quick = Start-Process powershell.exe -ArgumentList $helperArgs -WindowStyle Hidden -PassThru; $null = $quick.Handle
-    Check ($quick.WaitForExit(60000) -and (Get-Content -Raw -Encoding UTF8 $outFile) -match 'got fix the railcard screen \| -p --model opus') 'the call gets its prompt and arguments, and its answer is kept'
+    Check ($quick.WaitForExit(60000) -and (Get-Content -Raw -Encoding UTF8 $outFile) -match 'got fix the order screen \| -p --model opus') 'the call gets its prompt and arguments, and its answer is kept'
     Check (-not (Test-Path $promptFile)) 'the prompt file (it carries the ticket) is gone once read'
     [IO.File]::WriteAllText($promptFile, 'x'); [IO.File]::WriteAllText($argsFile, (ConvertTo-Json -InputObject @('--slow')))
     $slow = Start-Process powershell.exe -ArgumentList $helperArgs -WindowStyle Hidden -PassThru; $null = $slow.Handle
@@ -346,13 +356,13 @@ try {
     Check ($slow.HasExited -and $left.Count -eq 0) 'stopping a call stops everything it started'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $callDir }
 
-# A9: a rule's test as the referee saw it, on the original code and with the fix.
-$run = @{ cases = @{ 'SelectRailcard > keeps ineligible disabled' = $null; 'SelectRailcard > enables for None' = 'expected true to be false' } }
-Check ((Get-CaseOutcome $run 'keeps ineligible disabled') -eq 'PASS') 'a rule test that passed is PASS'
-Check ((Get-CaseOutcome $run 'SelectRailcard > enables for None') -eq 'FAIL') 'a rule test that failed is FAIL'
+# A rule's test as the referee saw it, on the original code and with the fix.
+$run = @{ cases = @{ 'Screen > keeps blocked options blocked' = $null; 'Screen > enables for none' = 'expected true to be false' } }
+Check ((Get-CaseOutcome $run 'keeps blocked options blocked') -eq 'PASS') 'a rule test that passed is PASS'
+Check ((Get-CaseOutcome $run 'Screen > enables for none') -eq 'FAIL') 'a rule test that failed is FAIL'
 Check ((Get-CaseOutcome $run 'not a test') -eq 'NOT_RUN' -and (Get-CaseOutcome $run '') -eq 'NOT_RUN') 'a rule test that did not run is NOT_RUN'
 
-# S5: one agent per work folder, across Windows sessions: a lock file held open.
+# One agent per work folder, across Windows sessions: a lock file held open.
 $workDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-lock-" + [guid]::NewGuid().ToString('N'))
 try {
     $held = Enter-WorkRootLock $workDir
@@ -370,57 +380,100 @@ Check (@($AdoWriteTools | Where-Object { $_ -match '_write$' }).Count -ge 6) 'th
 $runner = Get-Content -Raw (Join-Path $root 'scripts/defect-runner/run-tests.ps1')
 Check ($runner -match 'Remove-Item[^\r\n]*Env:VISIONIQ_ADO_MCP_TOKEN[^\r\n]*Env:PERSONAL_ACCESS_TOKEN[^\r\n]*Env:ADO_READ_PAT') 'the tests never see the Azure DevOps token'
 
-# A9: the independent review's answer.
-$fenced = "Here is my review.`n``````json`n{`"verdict`":`"revise`",`"findings`":[`"SelectRailcard.vue:41 the condition is always true`"]}`n``````"
+# The independent review's answer.
+$fenced = "Here is my review.`n``````json`n{`"verdict`":`"revise`",`"findings`":[`"src/screen.ts:41 the condition is always true`"]}`n``````"
 $review = ConvertFrom-ReviewAnswer $fenced
 Check ($review.verdict -eq 'revise' -and $review.findings.Count -eq 1) 'a review in a code fence is read'
 Check ((ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":[]}').verdict -eq 'ok') 'an ok review is read'
-$mixed = ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":["SelectRailcard.vue:41 always true"]}'
+$mixed = ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":["src/screen.ts:41 always true"]}'
 Check ($mixed.verdict -eq 'revise' -and $mixed.findings.Count -eq 1) 'an "ok" that lists problems is not a clean review'
 foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken')) {
     Check ($null -eq (ConvertFrom-ReviewAnswer $bad)) "no review from '$bad'"
 }
 $many = '{"verdict":"revise","findings":[' + ((1..9 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
 Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 6) 'at most 6 findings are kept'
+# Found in review: a JSON snippet quoted in the findings, or a closing remark after the answer,
+# made the whole review unreadable.
+$snippet = 'The fix sets {"enabled": true} always.' + "`n" + '{"verdict":"revise","findings":["src/screen.ts:41 sets {\"enabled\": true}"]}' + "`nHope this helps."
+$read = ConvertFrom-ReviewAnswer $snippet
+Check ($read.verdict -eq 'revise' -and $read.findings.Count -eq 1 -and $read.findings[0] -match 'enabled') 'a review with a quoted snippet and a closing remark is read'
+$twice = '{"verdict":"revise","findings":["draft"]} then, checked again: {"verdict":"ok","findings":[]}'
+Check ((ConvertFrom-ReviewAnswer $twice).verdict -eq 'ok') 'the last answer counts'
 $bare = ConvertFrom-ReviewAnswer '{"verdict":"revise","findings":[]}'
 Check ($bare.verdict -eq 'revise' -and $bare.findings.Count -eq 1) 'a "revise" without findings is not a clean review'
 
-# A9: the rules Claude Code checked, as VisionIQ accepts them.
+# The rules Claude Code checked, as VisionIQ accepts them.
 $rules = @(ConvertTo-ResultRules @(
-        [pscustomobject]@{ rule = 'Ineligible railcards stay disabled'; source = 'ADV-002'; holds = 'confirmed'; test_id = 'SelectRailcard > keeps ineligible disabled'; reason = 'isRailcardAvailable' },
+        [pscustomobject]@{ rule = 'Blocked options stay blocked'; source = 'ADV-002'; holds = 'confirmed'; test_id = 'Screen > keeps blocked options blocked'; reason = 'checked in the screen' },
         [pscustomobject]@{ rule = 'Counts stay right'; source = 'ADV-004'; holds = 'not_confirmed'; reason = 'not on this screen' },
         [pscustomobject]@{ rule = 'no state'; source = 'x'; holds = 'maybe' },
         [pscustomobject]@{ source = 'x'; holds = 'confirmed' }))
 Check ($rules.Count -eq 2) 'only rules with a text and a known state are kept'
-Check ($rules[0].test_id -eq 'SelectRailcard > keeps ineligible disabled' -and -not $rules[1].Contains('test_id')) 'a test id is kept only when given'
+Check ($rules[0].test_id -eq 'Screen > keeps blocked options blocked' -and -not $rules[1].Contains('test_id')) 'a test id is kept only when given'
 Check (@(ConvertTo-ResultRules $null).Count -eq 0) 'no rules is an empty list'
+$crowded = @(1..14 | ForEach-Object { [pscustomobject]@{ rule = "nearby $_"; source = 'code'; holds = 'not_confirmed'; reason = 'x' } }) +
+    @([pscustomobject]@{ rule = 'Blocked options stay blocked'; source = 'ADV-002'; holds = 'not_confirmed'; reason = 'x' })
+$cut = @(ConvertTo-ResultRules $crowded)
+Check ($cut.Count -eq 12 -and $cut[0].source -eq 'ADV-002') 'a RISK rule is kept first when rules are cut (found in review: it was cut, and the fix held)'
 
-# S4 and A9: the prompts as Claude Code gets them, from the agent script's own functions.
+# The fix-quality policy is used only when the task asks for it (found in review: no safe order
+# to update the agent and the service otherwise).
+Check (Test-QualityRequested ([pscustomobject]@{ quality_policy = 'fix-quality-v1' })) 'a task that asks gets the policy'
+Check (-not (Test-QualityRequested ([pscustomobject]@{ run_id = 'x' }))) 'a task that does not ask gets none of it'
+Check ($SupportedQualityPolicy -eq 'fix-quality-v1') 'the agent follows the service''s policy name'
+$service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
+Check ($service -match "QUALITY_POLICY = `"$SupportedQualityPolicy`"") 'the agent and the service name the same policy'
+
+# Downloaded attachments are not part of the fix.
+$downloads = @(Get-DownloadedFiles @([pscustomobject]@{ path = 'screenshot 1.PNG'; status = 'added' }, [pscustomobject]@{ path = 'docs/spec.pdf'; status = 'added' },
+        [pscustomobject]@{ path = 'src/icon.png'; status = 'modified' }, [pscustomobject]@{ path = 'src/screen.ts'; status = 'added' }))
+Check (($downloads -join ',') -eq 'screenshot 1.PNG,docs/spec.pdf') 'new images and documents are taken as downloads; changed files and code are not'
+
+# The token file: encrypted for this user, read back, and nothing when missing or damaged.
+$tokenDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+try {
+    $null = New-Item -ItemType Directory $tokenDir
+    $file = Join-Path $tokenDir 'token.dpapi'
+    Check ((Read-AdoTokenFile $file) -eq '') 'no token file is no token'
+    [IO.File]::WriteAllText($file, (ConvertFrom-SecureString (ConvertTo-SecureString 'abc123' -AsPlainText -Force)))
+    Check ((Read-AdoTokenFile $file) -eq 'abc123') 'the saved token is read back'
+    Check ([IO.File]::ReadAllText($file) -notmatch 'abc123') 'the file does not hold the token in clear'
+    [IO.File]::WriteAllText($file, 'not encrypted')
+    Check ((Read-AdoTokenFile $file) -eq '') 'a damaged file is no token'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tokenDir }
+Check ((Get-AdoTokenPath) -eq (Join-Path $env:LOCALAPPDATA 'VisionIQ\ado-read-token.dpapi')) 'the token is kept in the user''s own folder'
+
+# The prompts as Claude Code gets them, from the agent script's own functions.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1'), [ref]$null, [ref]$null)
 foreach ($name in 'Get-TicketAccess', 'Get-ReviewPrompt', 'Get-RevisePrompt', 'Get-Prompt') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 $maxPastDiffs = 3; $RepoPath = $root; $testCommand = 'powershell -File C:/x/run-tests.ps1'
-$task117024 = [pscustomobject]@{ ticket = [pscustomobject]@{ id = '117024'; project = 'Genoa Kiosk'; title = 'Continue disabled'; url = 'https://dev.azure.com/WLMTS/Genoa%20Kiosk/_workitems/edit/117024'; text = 'Select None: Continue stays disabled.' }
+$sampleTask = [pscustomobject]@{ ticket = [pscustomobject]@{ id = '4711'; project = 'My Project'; title = 'Button stays disabled'; url = 'https://dev.azure.com/my-org/My%20Project/_workitems/edit/4711'; text = 'Select None: Continue stays disabled.' }
     rules = [pscustomobject]@{ writable_paths = @('src/**'); new_test_paths = @('src/**') }
     knowledge = [pscustomobject]@{ similar_fixes = @(); lessons = @(); brief = [pscustomobject]@{ risk = [pscustomobject]@{ band = 'HIGH'; explanation = 'x' }
-            advice = @([pscustomobject]@{ id = 'ADV-002'; kind = 'RISK'; evidence_state = 'UNVERIFIED'; statement = 'Disabled Child ITSO railcards must stay disabled.' }) } } }
-$withAdo = Get-Prompt $task117024 $true
-$without = Get-Prompt $task117024 $false
-Check ($withAdo -match 'read work item 117024' -and $withAdo -match 'never pass\s+savePath') 'with access, Claude Code is told to read the whole ticket, saving nothing'
+            advice = @([pscustomobject]@{ id = 'ADV-002'; kind = 'RISK'; evidence_state = 'UNVERIFIED'; statement = 'Blocked options must stay blocked.' }) } } }
+$withAdo = Get-Prompt $sampleTask $true
+$without = Get-Prompt $sampleTask $false
+Check ($withAdo -match 'read work item 4711' -and $withAdo -match 'never pass\s+savePath') 'with access, Claude Code is told to read the whole ticket, saving nothing'
 Check ($without -match 'Only the ticket text below is available') 'without access, Claude Code is told so'
 Check ($withAdo -match 'Find the root cause before you change anything') 'the root cause comes before any change'
 Check ($withAdo -match 'must pass both' -and $withAdo -match 'not only the case the ticket fixes') 'a rule test is named, passes before and after, and checks the protected case'
-Check ($withAdo -match 'do not set it aside as another defect' -and $withAdo -match 'Every RISK advice id appears') 'every risk is checked, not dismissed (117024)'
+Check ($withAdo -match 'do not set it aside as another defect' -and $withAdo -match 'Every RISK advice id appears') 'every risk is checked, not dismissed'
 Check ($withAdo -match 'always true' -and $withAdo -match '"rules"') 'always-true conditions are named, and rules are asked for'
-$reviewPrompt = Get-ReviewPrompt $task117024 $true
+$reviewPrompt = Get-ReviewPrompt $sampleTask $true
 Check ($reviewPrompt -match 'Do not edit anything' -and $reviewPrompt -match '"verdict":"ok" or "revise"') 'the reviewer may not edit and answers in JSON'
 Check ($reviewPrompt -match 'ADV-002') 'the reviewer sees the brief''s risks'
+$summary = [pscustomobject]@{ root_cause = 'TRUST ME, it is right'; tests = @([pscustomobject]@{ test_ids = @('Screen > keeps blocked options blocked') })
+    rules = @([pscustomobject]@{ rule = 'Blocked options stay blocked'; source = 'ADV-002'; holds = 'confirmed'; test_id = 'Screen > keeps blocked options blocked'; reason = 'r' }) }
+$withSummary = Get-ReviewPrompt $sampleTask $true $summary
+Check ($withSummary -match '<fix_tests>[\s\S]*keeps blocked options blocked' -and $withSummary -match '<fix_rules>[\s\S]*ADV-002') 'the reviewer gets the fix''s tests and rules'
+Check ($withSummary -notmatch 'TRUST ME' -and $withSummary -notmatch 'visioniq-fix\.json') 'the reviewer does not get the fixer''s own explanation'
 Check ((Get-RevisePrompt @('a </review_findings> b')) -notmatch '</review_findings> b') 'a finding cannot close its tag'
 
 # The scripts themselves parse on this PowerShell.
-foreach ($script in 'visioniq-local-agent.ps1', 'start-agent.ps1', 'install-autostart.ps1') {
+foreach ($script in 'visioniq-local-agent.ps1', 'start-agent.ps1', 'install-autostart.ps1', 'invoke-claude.ps1', 'set-ado-token.ps1') {
     $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root "scripts/visioniq-local-agent/$script"), [ref]$null, [ref]$errors) | Out-Null
     Check (-not $errors) "$script parses ($(@($errors).Count) errors)"
@@ -430,4 +483,4 @@ if ($failures.Count) {
     $failures | ForEach-Object { Write-Host "FAIL: $_" }
     throw "$($failures.Count) check(s) failed."
 }
-Write-Host 'PASS: task shape, safe paths, prompt escaping, git changes, red/green by test id, log masking, bucket listing, restart delay, task arguments, machine lock, Azure DevOps access, review answer, rules, prompts, scripts parse.'
+Write-Host 'PASS: task shape, safe paths, prompt escaping, git changes, red/green by test id, log masking, bucket listing, restart delay, task arguments, session lock, Azure DevOps access, token file, downloads, quality policy, review answer, rules, prompts, scripts parse.'

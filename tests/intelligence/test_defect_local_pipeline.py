@@ -94,9 +94,9 @@ def fixed(task: dict[str, Any], **changes: Any) -> dict[str, Any]:
             "name": "claude-code",
             "version": "2.3.0",
             "model": "claude-sonnet-5-5",
-            "quality_policy": "a9",
+            "quality_policy": "fix-quality-v1",
         },
-        # A9: a clean independent review; tests of the gate change it.
+        # A clean independent review; tests of the gate change it.
         "review": {"verdict": "ok", "findings": [], "revised": False},
     }
     value.update(changes)
@@ -804,7 +804,7 @@ def test_laptop_only_is_read_from_the_configuration(tmp_path: Path) -> None:
     assert FixSettings.from_app(Settings(_env_file=None), tmp_path).local_backup is True
 
 
-# ---- A9: the fix-quality gate --------------------------------------------------------------
+# ---- The fix-quality gate -------------------------------------------------------------------
 
 RISKY_BRIEF = {
     **BRIEF,
@@ -825,6 +825,19 @@ REVIEWED = {"verdict": "ok", "findings": [], "revised": False}
 HELD = "held for an engineer"
 
 
+def held(result: FixResult, runner: FakeRunner) -> bool:
+    """The gate held the machine's fix: the run ends BLOCKED, no cloud fix, no pull request, and
+    the first of its notes on the hold says so."""
+    return (
+        not runner.calls
+        and (result.state, result.verdict) == ("BLOCKED", "BLOCKED")
+        and result.reason_codes == ["local_fix_unavailable"]
+        and result.pull_request is None
+        and any(HELD in line and "no pull request" in line for line in result.limitations)
+        and not any("cloud fixer ran" in line for line in result.limitations)
+    )
+
+
 def checked(tmp_path: Path, **result: Any) -> tuple[FixResult, FakeRunner]:
     machine = Machine(lambda task: fixed(task, **result))
     # Laptop-only, as deployed: a held fix ends the run with no fix and no pull request.
@@ -839,15 +852,15 @@ def test_a_fix_whose_rules_are_proven_and_review_is_clean_is_taken(tmp_path: Pat
 
 
 def test_open_review_concerns_hold_the_fix(tmp_path: Path) -> None:
-    # An always-true condition the revision did not remove (117024, run 0b1a20f3).
+    # An always-true condition the revision did not remove (found in a live test).
     review = {
         "verdict": "concerns",
-        "findings": ["SelectRailcard.vue:41 always true"],
+        "findings": ["src/screen.ts:41 always true"],
         "revised": True,
     }
     result, runner = checked(tmp_path, rules=[PROVEN], review=review)
 
-    assert laptop_only_ended(result, runner, HELD)
+    assert held(result, runner)
     assert any(
         "still open after the fix went back once" in line and "always true" in line
         for line in result.limitations
@@ -859,16 +872,16 @@ def test_a_fix_with_no_review_or_no_readable_review_is_held(tmp_path: Path) -> N
     for name, review in (("none", None), ("not_made", not_made)):
         result, runner = checked(tmp_path / name, rules=[PROVEN], review=review)
 
-        assert laptop_only_ended(result, runner, HELD), name
+        assert held(result, runner), name
     assert any("no time left before the referee" in line for line in result.limitations)
 
 
 def test_a_risk_the_machine_did_not_check_holds_the_fix(tmp_path: Path) -> None:
-    # Found on 117024: the brief's warning was set aside as "another defect" and then broken.
+    # Found in a live test: the brief's warning was set aside as "another defect" and then broken.
     other = {**PROVEN, "source": "code"}
     result, runner = checked(tmp_path, rules=[other], review=REVIEWED)
 
-    assert laptop_only_ended(result, runner, HELD)
+    assert held(result, runner)
     assert any(
         line.startswith("Not checked: the brief's risk ADV-002") for line in result.limitations
     )
@@ -879,7 +892,7 @@ def test_a_rule_without_a_test_of_the_fix_holds_the_fix(tmp_path: Path) -> None:
         tmp_path, rules=[{**PROVEN, "test_id": "Other > test"}], review=REVIEWED
     )
 
-    assert laptop_only_ended(result, runner, HELD)
+    assert held(result, runner)
     assert any("no test of the fix checks it" in line for line in result.limitations)
 
 
@@ -889,7 +902,7 @@ def test_a_rule_test_that_did_not_pass_before_and_after_holds_the_fix(tmp_path: 
         rule = {**PROVEN, "before": before, "after": after}
         result, runner = checked(tmp_path / f"{before}-{after}", rules=[rule], review=REVIEWED)
 
-        assert laptop_only_ended(result, runner, HELD), (before, after)
+        assert held(result, runner), (before, after)
     assert any(
         "must pass on the original code and with the fix" in line for line in result.limitations
     )
@@ -899,28 +912,29 @@ def test_a_risk_shown_not_to_apply_is_a_note_not_a_hold(tmp_path: Path) -> None:
     rule = {**KEPT, "holds": "not_confirmed", "reason": "refunds never reach should_retry"}
     result, runner = checked(tmp_path, rules=[rule], review=REVIEWED)
 
-    assert not runner.calls
+    assert not runner.calls and result.state != "BLOCKED"
     assert any(
-        "Not taken as a rule" in line and "should_retry" in line for line in result.limitations
+        "set aside as not applying" in line and "should_retry" in line
+        for line in result.limitations
     )
 
 
-def test_a_result_from_an_agent_before_a9_is_held_not_taken(tmp_path: Path) -> None:
+def test_a_result_from_an_older_agent_is_held_not_taken(tmp_path: Path) -> None:
     # Found in review: a result shaped like an old agent's (no rules, no review) skipped the gate.
     old_agent = {"name": "claude-code", "version": "2.3.0", "model": "claude-sonnet-5-5"}
     result, runner = checked(tmp_path, agent=old_agent, review=None)
 
-    assert laptop_only_ended(result, runner, HELD)
-    assert any("does not follow the a9 quality policy" in line for line in result.limitations)
+    assert held(result, runner)
+    assert any("does not follow the fix-quality-v1 policy" in line for line in result.limitations)
 
 
-def test_every_task_asks_for_the_a9_quality_policy(tmp_path: Path) -> None:
+def test_every_task_asks_for_the_fix_quality_policy(tmp_path: Path) -> None:
     machine = Machine(fixed)
 
     local(tmp_path, machine)
 
     (task,) = machine.tasks.values()
-    assert task["quality_policy"] == "a9"
+    assert task["quality_policy"] == "fix-quality-v1"
 
 
 def test_whether_the_ticket_was_read_from_azure_devops_is_said(tmp_path: Path) -> None:
@@ -928,7 +942,7 @@ def test_whether_the_ticket_was_read_from_azure_devops_is_said(tmp_path: Path) -
         "ado": "used",
         "calls": {"wit_work_item": 3, "repo_pull_request": 1},
         "failed": {"wit_work_item_attachment": 1},
-        "items": ["work_item:117024", "pull_request:38439"],
+        "items": ["work_item:4711", "pull_request:201"],
     }
     used, _ = checked(tmp_path / "used", rules=[PROVEN], review=REVIEWED, context=context)
     unused, _ = checked(
@@ -936,7 +950,7 @@ def test_whether_the_ticket_was_read_from_azure_devops_is_said(tmp_path: Path) -
     )
 
     line = next(line for line in used.limitations if "read from Azure DevOps" in line)
-    assert "work item 117024, pull request 38439" in line
+    assert "work item 4711, pull request 201" in line
     assert "repo_pull_request x1, wit_work_item x3" in line and "1 call(s) failed" in line
     assert any("did not read the ticket there" in line for line in unused.limitations)
 
@@ -969,13 +983,47 @@ def test_a_similar_advice_id_does_not_count_as_checked(tmp_path: Path) -> None:
     rule = {**PROVEN, "source": "ADV-0021"}
     result, runner = checked(tmp_path, rules=[rule], review=REVIEWED)
 
-    assert laptop_only_ended(result, runner, HELD)
+    assert held(result, runner)
 
 
 def test_an_ok_review_that_lists_problems_holds_the_fix(tmp_path: Path) -> None:
     # Found in review: "ok" with findings was accepted as a clean review.
-    review = {"verdict": "ok", "findings": ["SelectRailcard.vue:41 always true"], "revised": False}
+    review = {"verdict": "ok", "findings": ["src/screen.ts:41 always true"], "revised": False}
     result, runner = checked(tmp_path, rules=[PROVEN], review=review)
 
-    assert laptop_only_ended(result, runner, HELD)
+    assert held(result, runner)
     assert any("always true" in line for line in result.limitations)
+
+
+def test_many_problems_keep_the_summary_and_where_the_fix_is(tmp_path: Path) -> None:
+    # Found in review: with many problems, the cap on the run's notes could cut the summary line.
+    rules = [{**PROVEN, "rule": f"Rule {n}", "test_id": f"Other > test {n}"} for n in range(12)]
+    result, runner = checked(tmp_path, rules=rules, review=REVIEWED)
+
+    assert held(result, runner)
+    summary = next(line for line in result.limitations if HELD in line)
+    assert "12 problem(s)" in summary and "/result.json" in summary
+    assert any("And 4 more problem(s)" in line for line in result.limitations)
+    assert sum("no test of the fix checks it" in line for line in result.limitations) == 8
+
+
+def test_a_held_fix_ends_the_run_also_with_the_backup_on(tmp_path: Path) -> None:
+    # Found in review: with the backup on, the cloud fixer ran in place of the held fix. The agent
+    # sends no suite for a fix whose review is not clean; it is still held, not refused.
+    review = {"verdict": "concerns", "findings": ["src/screen.ts:41 always true"], "revised": True}
+    machine = Machine(lambda task: fixed(task, rules=[PROVEN], review=review, suite=None))
+    result, runner = local(
+        tmp_path, machine, [TEST_ANSWER, SAFE_FIX], sources=FakeFixSources(brief=RISKY_BRIEF)
+    )
+
+    assert held(result, runner)
+
+
+def test_a_risk_set_aside_is_a_warning_at_the_top(tmp_path: Path) -> None:
+    # Found in review: a dismissed RISK was a note among others, easy to miss on the pull request.
+    rule = {**KEPT, "holds": "not_confirmed", "reason": "refunds never reach should_retry"}
+    result, runner = checked(tmp_path, rules=[rule], review=REVIEWED)
+
+    assert not runner.calls
+    assert result.limitations[0].startswith("Warning: the brief's risk ADV-002")
+    assert "should_retry" in result.limitations[0]

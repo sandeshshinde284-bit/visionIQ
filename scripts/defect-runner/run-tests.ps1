@@ -42,7 +42,7 @@ param(
     [switch]$Plan
 )
 $ErrorActionPreference = 'Stop'
-# S4: the tests are code a model wrote; they never see the Azure DevOps token the local agent hands
+# The tests are code a model wrote; they never see the Azure DevOps token the local agent hands
 # to its MCP server (none of these is set when the cloud runs this script).
 Remove-Item -ErrorAction SilentlyContinue Env:VISIONIQ_ADO_MCP_TOKEN, Env:PERSONAL_ACCESS_TOKEN, Env:ADO_READ_PAT
 $root = (Get-Location).Path
@@ -157,7 +157,7 @@ function Invoke-Dotnet([string]$target, [string[]]$classes, [string]$runs) {
     New-Item -ItemType Directory -Force -Path $runs | Out-Null
     # NuGetAudit off: the package vulnerability lookup is not part of the tests, and where its data
     # cannot be reached it fails the restore (NU1900, a warning repositories treat as an error).
-    # Found on the 117024 replay: no .NET project built, so no .NET test ran, and the suite said PASS.
+    # Found on a replay of a real ticket: no .NET project built, so no .NET test ran, and the suite said PASS.
     $arguments = @('test', $target, '--results-directory', $runs, '--logger', 'trx', '-p:NuGetAudit=false')
     $classes = @($classes | Where-Object { $_ })
     if ($classes) { $arguments += '--filter', (($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|') }

@@ -27,7 +27,9 @@ engineer can rate each piece by replying on the ticket.
 
 > **Enhancements (ENH-01).** A ticket the pickup policy classes as an enhancement goes through
 > this same flow and gets guidance in the eight sections of design §8.5 instead of a flat advice
-> list: see [ENH-01](ENH-01-enhancement-guidance/README.md).
+> list: see [ENH-01](ENH-01-enhancement-guidance/README.md). When asked for, and only then, the
+> guidance can be followed by a draft starter pull request:
+> see [ENH-02](ENH-02-optional-starter-pr/README.md).
 
 ```
  Azure DevOps                  VisionIQ.Api (.NET, workflow schema)                Intelligence (Python, knowledge schema)
@@ -140,7 +142,7 @@ request is answered `BLOCKED` / `analysis_pipeline_disabled` and nothing is post
 | `BRIEF_PIPELINE_ENABLED` | Intelligence | `false` | Run the analysis worker |
 | `LLM_MODE` | Intelligence | `live` | `offline` replaces every model with a deterministic stand-in. Refused when `APP_ENV=production` |
 | `EMBEDDING_PROVIDER` | Intelligence | `vertex` | `test` for a local run without Google Cloud (must match how the knowledge base was indexed) |
-| `GCP_PROJECT_ID`, `VERTEX_LOCATION`, `GEMINI_MODEL` | Intelligence | none, `europe-west1`, `gemini-2.5-flash` | Gemini on Vertex AI |
+| `GCP_PROJECT_ID`, `VERTEX_LOCATION`, `GEMINI_MODEL` | Intelligence | none, `europe-west3`, `gemini-3.5-flash` | Gemini on Vertex AI |
 | `CLAUDE_ROUTE` | Intelligence | `off` | `vertex` or `anthropic` (decision D04) |
 | `LLM_CLAUDE_MAX_CLASSIFICATION` | Intelligence | none | Highest data class Claude may receive: `PUBLIC`, `INTERNAL` or `RESTRICTED`. Unset means Claude gets nothing |
 | `LLM_DATA_CLASSIFICATION` | Intelligence | `INTERNAL` | The class of ticket and evidence text |
@@ -252,7 +254,7 @@ limited to those items; every other ticket of the organization is ignored with
 
 ## Rules for testing against real systems
 
-The read-only rule in [TESTING-KICKOFF-TODAY.md](../TESTING-KICKOFF-TODAY.md) applies in full.
+The read-only rule in TESTING-KICKOFF-TODAY.md applies in full.
 `BRIEF_PUBLISH_MODE=ado` is the only code path in VisionIQ that writes to a source system: it adds
 one comment to a work item. Do not use it against the real Azure DevOps organization while that
 rule is in force. `record` mode and the fakes in the tests cover the same code up to the HTTP call.
@@ -260,7 +262,7 @@ rule is in force. `record` mode and the fakes in the tests cover the same code u
 ## Open items
 
 - **Real models.** The Gemini and Claude providers are tested against fakes only. Run a real
-  brief and the S08-12 evaluation on labelled cases before relying on them. The default `GEMINI_MODEL` (`gemini-2.5-flash`) needs confirming for the
+  brief and the S08-12 evaluation on labelled cases before relying on them. The default `GEMINI_MODEL` (`gemini-3.5-flash`) needs confirming for the
   project and region.
 - **Decision D04** (what data may go to Claude) is unresolved, so Claude is off by default. With it
   off, a brief has no second opinion and no fallback when Gemini fails.

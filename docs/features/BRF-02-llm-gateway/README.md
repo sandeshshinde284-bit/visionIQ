@@ -32,7 +32,7 @@ injection protection, so model output is controlled and traceable.*
                    REFUSED         → no second model (llm_refused)
 ```
 
-### Routing table (S08-04, revision `routing-2026-11-10.1`)
+### Routing table (S08-04, revision `routing-2026-11-16.1`)
 
 | Task | Primary | Second provider, and when |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ injection protection, so model output is controlled and traceable.*
 | Root-cause hypotheses | Gemini | Claude when disputed or safety-critical |
 | Code fix and regression test | Claude | none (Gemini only if a benchmark justifies it) |
 | Enhancement approach | Gemini | Claude on cross-repository contracts |
+| Starter scaffold (ENH-02) | Claude | none, as for a code fix |
 | Knowledge extraction | Gemini | Claude on unresolved clusters |
 | Advice analytics | no model | SQL and verified outcomes first |
 

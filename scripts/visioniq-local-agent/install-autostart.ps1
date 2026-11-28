@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Starts the VisionIQ local agent at Windows sign-in (S5), or removes that again.
+  Starts the VisionIQ local agent at Windows sign-in, or removes that again.
 
 .DESCRIPTION
   Registers a scheduled task for the current Windows user that runs start-agent.ps1 at sign-in.
@@ -12,12 +12,12 @@
   -Uninstall removes the task and stops every VisionIQ agent running on this machine for this
   user, including one started by hand.
 
-  Environment variables the agent needs (OTEL_RESOURCE_ATTRIBUTES, ADO_READ_PAT, ...) must be set
+  Environment variables the agent needs (OTEL_RESOURCE_ATTRIBUTES, ...) must be set
   as user environment variables (System Properties, or setx), not only in a terminal: the task does
   not see a terminal's session variables.
 
 .EXAMPLE
-  .\install-autostart.ps1 -Bucket <fix-task bucket> -RepoPath C:\KIOSK_REPO\KIOSK_TVM -RepositoryId KIOSK_TVM -StartNow
+  .\install-autostart.ps1 -Bucket <fix-task bucket> -RepoPath <repository checkout> -RepositoryId <repository id> -StartNow
 
 .EXAMPLE
   .\install-autostart.ps1 -Uninstall
@@ -50,7 +50,9 @@ if ($Uninstall) {
         Where-Object { $_.CommandLine -match 'start-agent\.ps1|visioniq-local-agent\.ps1' -and $_.ProcessId -ne $PID })
     foreach ($process in $running) {
         if ($PSCmdlet.ShouldProcess("process $($process.ProcessId)", 'Stop the running agent')) {
-            Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+            # With everything it started (found in review: Stop-Process left Claude Code, the MCP
+            # server and the test runner running).
+            $null = & taskkill.exe /PID $process.ProcessId /T /F 2>&1
         }
     }
     if ($running.Count) { Write-Host "Stopped $($running.Count) agent process(es)." }
@@ -71,8 +73,10 @@ foreach ($tool in 'git', 'gcloud', 'claude') {
     }
 }
 
-if (-not [Environment]::GetEnvironmentVariable('ADO_READ_PAT', 'User')) {
-    Write-Host 'Note: ADO_READ_PAT is not set as a user environment variable, so Claude Code will fix from the ticket text only (README.md, "Reading the whole ticket").'
+if ([Environment]::GetEnvironmentVariable('ADO_READ_PAT', 'User')) {
+    Write-Warning 'ADO_READ_PAT is set as a user environment variable, where every program can read it: run set-ado-token.ps1, then remove the variable (README.md, "Reading the whole ticket").'
+} elseif (-not (Test-Path (Get-AdoTokenPath))) {
+    Write-Host 'Note: no Azure DevOps token is saved (set-ado-token.ps1), so Claude Code will fix from the ticket text only (README.md, "Reading the whole ticket").'
 }
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

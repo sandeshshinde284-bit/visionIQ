@@ -116,7 +116,7 @@ function Test-AssertionFailure([string]$message) {
     return $message -match '(?i)\b(assert\w*|expect(ed)?|should|AssertionError|to(Be|Equal|StrictEqual|Contain|Have\w*|Match\w*|Throw\w*)|but (was|got|received)|received:|actual:)\b|Assert\.'
 }
 
-# R8: the value a skipped case has in a run's cases. A skipped test is neither passed nor failed:
+# The value a skipped case has in a run's cases. A skipped test is neither passed nor failed:
 # found in review, it was read as passed, so a skipped test could count as green or as proof that
 # a behaviour still holds.
 $SkippedCase = '<skipped>'
@@ -142,7 +142,7 @@ function Read-Cases([string]$report) {
 #   PASS                    every id ran and passed, and the test run itself ended well
 #   FAIL_DIFFERENT_SIGNATURE a failure that is not a failed check
 #   INCONCLUSIVE            an id ran no case or was skipped; or every id passed but the test run
-#                           exited with an error (R8); the run's own outcome when nothing ran
+#                           exited with an error; the run's own outcome when nothing ran
 # Ids that pass on the original code are guards of behaviour that already works (seen with a real
 # result, 117024: 5 of 8 named tests failed a check, 3 guards passed, and the fix was refused).
 # Green still needs every id to pass.
@@ -216,38 +216,64 @@ function Group-CasesByMethod($cases) {
 
 # A suite's changes against the original code: newly failing cases, cases that passed before and
 # are gone with the fix (found in review: a fix that stopped a test project from building dropped
-# its cases and the suite said PASS), and cases that passed before and are skipped with the fix
-# (R8). A case skipped in both runs changes nothing. The fix's own cases ($own, exact keys from red
+# its cases and the suite said PASS), and cases that passed before and are skipped with the fix.
+# A case skipped in both runs changes nothing. The fix's own cases ($own, exact keys from red
 # and green) are judged there; a test that disappeared from one of the fix's own test classes is an
 # updated existing test, which the cloud lists for an engineer. A run that exited with an error
-# though no case failed proves nothing: the outcome is then at best INCONCLUSIVE (R8).
-# Compared by test method, not by case: a parameterized test's name carries its arguments, and
-# generated ones (AutoFixture) differ on every run. Found on the 117024 replay: 84 tests were
-# "broken" that only had new random names; by method, none was.
+# though no case failed proves nothing: the outcome is then at best INCONCLUSIVE.
+# Compared case by case; only a case whose exact name is missing from the other run is matched by
+# its test method: a parameterized test's name carries its arguments, and generated ones
+# (AutoFixture) differ on every run. Found on a replay of a real ticket: 84 tests were "broken" that
+# only had new random names. Found in review: comparing every test by method hid new breaks (one
+# case of two newly failing, a case dropped), so renamed cases are matched by count per method.
 function Get-SuiteBreaks($before, $after, [string[]]$own) {
-    $before = @{ outcome = $before.outcome; cases = (Group-CasesByMethod $before.cases) }
-    $after = @{ outcome = $after.outcome; cases = (Group-CasesByMethod $after.cases) }
-    $own = @($own | ForEach-Object { Get-CaseMethod $_ } | Select-Object -Unique)
+    $failing = { param($value) $null -ne $value -and $value -ne $SkippedCase }
     $ownClasses = @($own | ForEach-Object { ($_ -split ' > ', 2)[0] } | Select-Object -Unique)
-    $broken = @()
+    $beforeMethods = Group-CasesByMethod $before.cases
+    $afterMethods = Group-CasesByMethod $after.cases
+    $broken = New-Object System.Collections.Generic.List[string]
+    $already = New-Object System.Collections.Generic.List[string]
+    $renamedIn = @{}  # method -> cases of the fix's run whose exact name is not in the original's
     foreach ($case in $after.cases.GetEnumerator()) {
-        if ($null -eq $case.Value -or $own -contains $case.Key) { continue }
-        $had = $before.cases.ContainsKey($case.Key)
-        $was = if ($had) { $before.cases[$case.Key] } else { $null }
-        if ($case.Value -eq $SkippedCase) {
-            if ($had -and $null -eq $was) { $broken += "$($case.Key) (skipped with the fix)" }
+        if ($own -contains $case.Key) { continue }
+        if ($before.cases.ContainsKey($case.Key)) {
+            $was = $before.cases[$case.Key]
+            if ($null -eq $case.Value) { continue }
+            if ($case.Value -eq $SkippedCase) {
+                if ($null -eq $was) { $broken.Add("$($case.Key) (skipped with the fix)") }
+                continue
+            }
+            if (& $failing $was) { $already.Add($case.Key) } else { $broken.Add($case.Key) }
             continue
         }
-        if ($had -and $null -ne $was -and $was -ne $SkippedCase) { continue }  # already failing
-        $broken += $case.Key
+        $method = Get-CaseMethod $case.Key
+        $renamedIn[$method] = 1 + [int]$renamedIn[$method]
+        if ($null -eq $case.Value) { continue }
+        $known = $beforeMethods.ContainsKey($method)
+        $was = if ($known) { $beforeMethods[$method] } else { $null }
+        if ($case.Value -eq $SkippedCase) {
+            if ($known -and $null -eq $was) { $broken.Add("$method (skipped with the fix)") }
+            continue
+        }
+        if ($known -and (& $failing $was)) { $already.Add($method) } else { $broken.Add($case.Key) }
     }
+    # Cases that passed before and whose exact name is gone: renamed when the method has as many new
+    # names in the fix's run, dropped otherwise.
+    $gone = @{}
     foreach ($case in $before.cases.GetEnumerator()) {
         if ($null -ne $case.Value -or $after.cases.ContainsKey($case.Key)) { continue }
         if ($ownClasses -contains ($case.Key -split ' > ', 2)[0]) { continue }
-        $broken += "$($case.Key) (no longer runs with the fix)"
+        $method = Get-CaseMethod $case.Key
+        $gone[$method] = 1 + [int]$gone[$method]
     }
-    $failing = { param($value) $null -ne $value -and $value -ne $SkippedCase }
-    $already = @($after.cases.GetEnumerator() | Where-Object { (& $failing $_.Value) -and $before.cases.ContainsKey($_.Key) -and (& $failing $before.cases[$_.Key]) } | ForEach-Object { $_.Key })
+    foreach ($method in @($gone.Keys | Sort-Object)) {
+        $missing = $gone[$method] - [int]$renamedIn[$method]
+        if ($missing -gt 0) {
+            # The whole method, when none of its cases runs with the fix; else how many cases.
+            $broken.Add($(if (-not $afterMethods.ContainsKey($method)) { "$method (no longer runs with the fix)" } else { "$method ($missing case(s) no longer run with the fix)" }))
+        }
+    }
+    $broken = @($broken | Select-Object -Unique); $already = @($already | Select-Object -Unique)
     $outcome = if ($before.cases.Count -eq 0) { 'INCONCLUSIVE' }
         elseif ($after.cases.Count -eq 0) { 'FAIL_DIFFERENT_SIGNATURE' }
         elseif ($broken) { 'FAIL_DIFFERENT_SIGNATURE' }
@@ -292,21 +318,23 @@ function Protect-Text([string]$text) {
     return $text
 }
 
-# S5: why a listing of the bucket failed, or $null when it did not ("no tasks" is not a failure).
+# Why a listing of the bucket failed, or $null when it did not ("no tasks" is not a failure).
 # gcloud's sign-in expires (seen on 28 Nov: "Reauthentication failed"); the agent then listed an
 # "empty" bucket for ever, so a ticket waited an hour and ended with no fix and no sign of why.
 function Get-ListingProblem([int]$exitCode, [string[]]$errors) {
     if ($exitCode -eq 0) { return $null }
     $text = ($errors -join ' ')
     if ($text -match '(?i)matched no objects') { return $null }
-    if ($text -match '(?i)reauthenticat|auth tokens|gcloud auth login|credentials') { return 'signed_out' }
+    # Not the bare word "credentials": a gcloud warning carrying it was read as signed out (review).
+    if ($text -match '(?i)reauthenticat|auth tokens|gcloud auth login|no credentialed accounts') { return 'signed_out' }
     if ($text -match '(?i)\b403\b|permission|AccessDenied|does not have storage') { return 'no_access' }
     return 'unreachable'
 }
 
-# S5: takes a machine-wide lock by name, or returns $null when another process holds it. A lock left
-# by a process that was killed is free (Windows reports it as abandoned), so it is taken.
-function Enter-MachineLock([string]$name) {
+# Takes a lock by name in this Windows session ("Local\..."), or returns $null when another process
+# holds it. A lock left by a process that was killed is free (Windows reports it as abandoned), so
+# it is taken. Across sessions, the agent locks its work folder instead (Enter-WorkRootLock).
+function Enter-SessionLock([string]$name) {
     $lock = New-Object System.Threading.Mutex($false, $name)
     $taken = $false
     try { $taken = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $taken = $true }
@@ -315,14 +343,14 @@ function Enter-MachineLock([string]$name) {
     return $null
 }
 
-# S5: seconds before the agent is started again after it stopped. A run that lasted 10 minutes or
+# Seconds before the agent is started again after it stopped. A run that lasted 10 minutes or
 # more resets the count, so one crash costs a minute; a crash loop backs off to 10 minutes.
 function Get-RestartDelay([int]$quickFailures) {
     if ($quickFailures -le 1) { return 60 }
     return [Math]::Min(600, 60 * [Math]::Pow(2, $quickFailures - 1))
 }
 
-# S5: the command line the scheduled task runs. Every value is quoted; a value with a double quote
+# The command line the scheduled task runs. Every value is quoted; a value with a double quote
 # or a line break is refused, as it could end the quoting and add arguments.
 function ConvertTo-TaskArguments([string]$script, $values) {
     $parts = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$script`"")
@@ -338,7 +366,7 @@ function ConvertTo-TaskArguments([string]$script, $values) {
     return ($parts -join ' ')
 }
 
-# S4: Claude Code reads the whole ticket (comments, attachments, links, past pull requests) through
+# Claude Code reads the whole ticket (comments, attachments, links, past pull requests) through
 # Microsoft's Azure DevOps MCP server, read-only. The version is pinned: tool names change between
 # releases, and the allow-list below must match them.
 $AdoMcpPackage = '@azure-devops/mcp@2.11.1'
@@ -352,14 +380,14 @@ $AdoWriteTools = @('mcp__ado__wit_work_item_write', 'mcp__ado__wit_work_item_com
     'mcp__ado__repo_file_write', 'mcp__ado__repo_pull_request_write',
     'mcp__ado__repo_pull_request_thread_write', 'mcp__ado__repo_create_branch')
 
-# S4: the Azure DevOps organization of a work item's address, or $null.
+# The Azure DevOps organization of a work item's address, or $null.
 function Get-AdoOrganization([string]$url) {
     if ($url -match '^https://dev\.azure\.com/([A-Za-z0-9][A-Za-z0-9-]{0,49})/') { return $Matches[1] }
     if ($url -match '^https://([A-Za-z0-9][A-Za-z0-9-]{0,49})\.visualstudio\.com/') { return $Matches[1] }
     return $null
 }
 
-# S4: the MCP configuration for Claude Code. It names no token, and Claude Code's own environment
+# The MCP configuration for Claude Code. It names no token, and Claude Code's own environment
 # holds none: ado-mcp.cmd decrypts the token file (Windows DPAPI, this user only) and sets it for the
 # MCP server process alone (found in review: the token sat in Claude Code's environment).
 function New-AdoMcpConfig([string]$organization, [string]$tokenFile, [string]$launcher) {
@@ -372,14 +400,14 @@ function New-AdoMcpConfig([string]$organization, [string]$tokenFile, [string]$la
     return ([ordered]@{ mcpServers = [ordered]@{ ado = $server } } | ConvertTo-Json -Depth 6)
 }
 
-# S4: the token for the MCP server, saved encrypted for this Windows user (DPAPI) for the length of
+# The token for the MCP server, saved encrypted for this Windows user (DPAPI) for the length of
 # a Claude Code call; ado-mcp-token.ps1 reads it back.
 function Save-AdoToken([string]$pat, [string]$path) {
     $secure = ConvertTo-SecureString (ConvertTo-AdoMcpToken $pat) -AsPlainText -Force
     [IO.File]::WriteAllText($path, (ConvertFrom-SecureString $secure))
 }
 
-# S4: what the Claude Code stream says (--output-format stream-json): its final result (session,
+# What the Claude Code stream says (--output-format stream-json): its final result (session,
 # turns, cost, answer), how often each tool was called, which calls failed, and the Azure DevOps
 # work items and pull requests that calls which succeeded asked for. Tool calls and their results
 # are what Claude Code did, not what it says it did (found in review: a failed call counted as the
@@ -408,7 +436,7 @@ function Read-ClaudeStream([string[]]$lines) {
     return @{ meta = $meta; tools = $tools; ok = $ok; failed = $failed; items = @($items | Select-Object -First 30) }
 }
 
-# S4: the work items and pull requests an Azure DevOps tool call asked for, as "work_item:<id>" or
+# The work items and pull requests an Azure DevOps tool call asked for, as "work_item:<id>" or
 # "pull_request:<id>" (ids only; nothing the call returned).
 function Get-AdoItems([string]$name, $request) {
     if ($null -eq $request -or $name -notlike 'mcp__ado__*') { return @() }
@@ -418,7 +446,7 @@ function Get-AdoItems([string]$name, $request) {
         ForEach-Object { "$_" } | Where-Object { $_ -match '^\d{1,10}$' } | ForEach-Object { "${kind}:$_" } | Select-Object -Unique)
 }
 
-# S4: whether Claude Code read the ticket from Azure DevOps, from the calls it made and how they
+# Whether Claude Code read the ticket from Azure DevOps, from the calls it made and how they
 # ended: "used" only when at least one succeeded.
 function Get-AdoContext([bool]$available, $read) {
     if (-not $available) { return [ordered]@{ ado = 'unavailable'; calls = @{}; failed = @{}; items = @() } }
@@ -430,8 +458,8 @@ function Get-AdoContext([bool]$available, $read) {
         items = @(@($read.items) | Where-Object { $_ -match '^(work_item|pull_request):\d{1,10}$' } | Select-Object -First 30) }
 }
 
-# A9: how a named test ran in a referee run: PASS; FAIL; SKIPPED (R8: never a pass); NOT_RUN when
-# no case matches it; ERROR when it passed but the test run itself exited with an error (R8: its
+# How a named test ran in a referee run: PASS; FAIL; SKIPPED (never a pass); NOT_RUN when
+# no case matches it; ERROR when it passed but the test run itself exited with an error (its
 # result is not trusted).
 function Get-CaseOutcome($run, [string]$id) {
     if (-not $id) { return 'NOT_RUN' }
@@ -443,7 +471,7 @@ function Get-CaseOutcome($run, [string]$id) {
     return 'PASS'
 }
 
-# S5: one agent per work folder. A lock file held open while the agent runs: unlike a named lock in
+# One agent per work folder. A lock file held open while the agent runs: unlike a named lock in
 # a Windows session, it also stops an agent of another session or user that shares the folder, and
 # Windows releases it when the process ends, even when it is killed. $null when another holds it.
 function Enter-WorkRootLock([string]$root) {
@@ -459,19 +487,41 @@ function Enter-WorkRootLock([string]$root) {
     }
 }
 
-# S4: the server reads a PAT as base64 of "<any name>:<PAT>" (docs/GETTINGSTARTED.md, 2.11.1).
+# The server reads a PAT as base64 of "<any name>:<PAT>" (docs/GETTINGSTARTED.md, 2.11.1).
 function ConvertTo-AdoMcpToken([string]$pat) {
     return [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("visioniq:$pat"))
 }
 
-# A9: the independent reviewer's answer: the JSON object in its last message (it may come inside a
-# code fence or after a sentence), or $null when there is none.
+# The JSON objects written whole in a text, outermost only, in order: each { with its matching },
+# braces inside strings not counted.
+function Get-JsonObjects([string]$text) {
+    $objects = New-Object System.Collections.Generic.List[string]
+    $depth = 0; $start = -1; $inString = $false; $escaped = $false
+    for ($i = 0; $i -lt $text.Length; $i++) {
+        $c = $text[$i]
+        if ($inString) {
+            if ($escaped) { $escaped = $false } elseif ($c -eq '\') { $escaped = $true } elseif ($c -eq '"') { $inString = $false }
+            continue
+        }
+        if ($c -eq '"' -and $depth -gt 0) { $inString = $true }
+        elseif ($c -eq '{') { if ($depth -eq 0) { $start = $i }; $depth++ }
+        elseif ($c -eq '}' -and $depth -gt 0) { $depth--; if ($depth -eq 0) { $objects.Add($text.Substring($start, $i - $start + 1)) } }
+    }
+    return $objects
+}
+
+# The second-pass reviewer's answer: the last JSON object in its last message that has a verdict
+# (it may come inside a code fence, after a sentence, after a code snippet or before a closing
+# remark: found in review, those were read as no answer and held a good fix), or $null.
 function ConvertFrom-ReviewAnswer([string]$text) {
     if (-not $text) { return $null }
-    $start = $text.IndexOf('{'); $end = $text.LastIndexOf('}')
-    if ($start -lt 0 -or $end -le $start) { return $null }
-    $answer = try { $text.Substring($start, $end - $start + 1) | ConvertFrom-Json } catch { $null }
-    if (-not $answer -or "$($answer.verdict)" -notin @('ok', 'revise')) { return $null }
+    $answer = $null
+    $objects = @(Get-JsonObjects $text)
+    for ($i = $objects.Count - 1; $i -ge 0 -and -not $answer; $i--) {
+        $candidate = try { $objects[$i] | ConvertFrom-Json } catch { $null }
+        if ($candidate -and "$($candidate.verdict)" -in @('ok', 'revise')) { $answer = $candidate }
+    }
+    if (-not $answer) { return $null }
     $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 } | Select-Object -First 6)
     # Found in review: "revise" with no findings counted as a clean review, and "ok" with findings
     # was accepted. An answer that contradicts itself is not a clean review.
@@ -480,13 +530,51 @@ function ConvertFrom-ReviewAnswer([string]$text) {
     return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings }
 }
 
-# A9: the behaviours Claude Code checked its fix keeps, as VisionIQ accepts them (LocalRule in
-# app/defect/local_fix.py); anything else is dropped.
+# The behaviours Claude Code checked its fix keeps, as VisionIQ accepts them (LocalRule in
+# app/defect/local_fix.py); anything else is dropped. Rules about the brief's advice come first, so
+# the 12 kept never drop one (found in review: a risk named only by a 13th rule held the fix).
 function ConvertTo-ResultRules($rules) {
-    return @(@($rules) | Where-Object { $_ -and $_.rule -and "$($_.holds)" -in @('confirmed', 'not_confirmed') } |
-        Select-Object -First 12 | ForEach-Object {
+    $valid = @(@($rules) | Where-Object { $_ -and $_.rule -and "$($_.holds)" -in @('confirmed', 'not_confirmed') })
+    $advice = @($valid | Where-Object { "$($_.source)" -match '(?<![\w-])ADV-\d+' })
+    $others = @($valid | Where-Object { "$($_.source)" -notmatch '(?<![\w-])ADV-\d+' })
+    return @(@($advice) + @($others) | Select-Object -First 12 | ForEach-Object {
             $rule = [ordered]@{ rule = (Limit ([string]$_.rule) 600); source = (Limit ([string]$_.source) 100)
                 holds = "$($_.holds)"; reason = (Limit ([string]$_.reason) 600) }
             if ($_.test_id) { $rule.test_id = Limit ([string]$_.test_id) 300 }
             $rule })
+}
+
+# The fix-quality policy this agent follows: the service's QUALITY_POLICY (app/defect/local_fix.py).
+$SupportedQualityPolicy = 'fix-quality-v1'
+
+# Whether a task asks for the fix-quality policy. Only then does the agent run the second-pass
+# review and send the result fields that go with it: a service that does not ask cannot read them
+# yet (found in review: there was no safe order to update the agent and the service).
+function Test-QualityRequested($task) {
+    return -not [string]::IsNullOrWhiteSpace("$($task.quality_policy)")
+}
+
+# Where the read-only Azure DevOps token is kept for this Windows user: a file encrypted with DPAPI
+# (set-ado-token.ps1), not an environment variable that every program the user starts can read.
+function Get-AdoTokenPath {
+    return (Join-Path $env:LOCALAPPDATA 'VisionIQ\ado-read-token.dpapi')
+}
+
+# The token from that file, or '' when there is none or it cannot be decrypted.
+function Read-AdoTokenFile([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        $secure = Get-Content -Raw -LiteralPath $path | ConvertTo-SecureString
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+    } catch { return '' }
+}
+
+# Files an Azure DevOps attachment download may have left in the worktree (the MCP tool can save
+# into a folder; found in review: they would be taken as part of the fix). Only new files of these
+# kinds; a fix does not add screenshots or office documents.
+function Get-DownloadedFiles($changes) {
+    $kinds = '(?i)\.(png|jpe?g|gif|bmp|tiff?|webp|pdf|zip|7z|rar|docx?|xlsx?|pptx?|msg|eml)$'
+    return @($changes | Where-Object { $_.status -eq 'added' -and "$($_.path)" -match $kinds } | ForEach-Object { $_.path })
 }

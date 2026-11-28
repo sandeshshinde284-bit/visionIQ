@@ -5,7 +5,7 @@
 >
 > **Status:** implemented and tested with scripted and offline models and against PostgreSQL,
 > 15 November 2026. **Not yet run with a real model or posted to a real ticket** (see
-> [Not verified yet](#not-verified-yet)). ENH-02 (optional starter PR) is not part of this.
+> [Not verified yet](#not-verified-yet)). The optional starter PR is its own story: [ENH-02](../ENH-02-optional-starter-pr/README.md).
 > Overall flow: [BRIEF-ARCHITECTURE.md](../BRIEF-ARCHITECTURE.md).
 
 *As an engineer building an enhancement, I want guidance on contracts, risks and past changes,
@@ -142,4 +142,5 @@ dotnet test tests/VisionIQ.Api.Tests --filter "FullyQualifiedName~BriefCommentRe
 - The card's PROP tasks were marked *proposed, not yet approved*, and report delivery (D11) is
   open. This implements them as proposed; a change there changes this.
 - Class-level dependents for C# need the scanner to record them (LRN-06 / LRN-07).
-- ENH-02, the optional starter PR, is not started. Guidance alone completes the enhancement path.
+- The optional starter PR is [ENH-02](../ENH-02-optional-starter-pr/README.md). It is off by default;
+  guidance alone completes the enhancement path.

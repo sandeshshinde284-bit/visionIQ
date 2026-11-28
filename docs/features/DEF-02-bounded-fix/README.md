@@ -3,8 +3,8 @@
 > Story: DEF-02 on the [Trello board](https://trello.com/b/AaucJawp/defect-intelligence) ·
 > Gate G3 · Depends on DEF-01, BRF-02 · Design v1.11 §8.6.4 · Decision D04
 >
-> **Status:** implemented and tested with scripted model answers. No real model was used: the
-> code tasks are routed to Claude only, and Claude is off until decision D04.
+> **Status:** implemented and tested. The code tasks go to Claude only. Claude is off by default
+> (`CLAUDE_ROUTE=off`); the dev deployment routes them to the Claude API (`CLAUDE_ROUTE=anthropic`).
 > 11 November 2026. Overall flow: [DEFECT-ARCHITECTURE.md](../DEFECT-ARCHITECTURE.md).
 
 *As an engineer, I want a small fix in the right layer, so that I can review it quickly and trust
@@ -32,7 +32,7 @@ Note on S11-13: the card puts the iteration budget in .NET. It is in the Python 
 
 | Task | File (under `src/VisionIQ.Intelligence/app/defect/`) |
 | --- | --- |
-| S11-05 Bounded patch proposal | `generate.py` (`propose_fix`), prompt `defect.fix@v1` |
+| S11-05 Bounded patch proposal | `generate.py` (`propose_fix`), prompt `defect.fix@v7` |
 | S11-06 Layer and restriction checks | `guardrails.py`, `policy.py` |
 | S11-13 Fix iteration budget | `pipeline.py` |
 
@@ -43,7 +43,7 @@ python -m pytest tests/intelligence/test_defect_guardrails.py tests/intelligence
 python -m pytest tests/intelligence/test_defect_pipeline.py     # iteration cap, budget, stop for review
 ```
 
-End to end, with the demo repository (step 2C.3 of [TESTING-KICKOFF-TODAY.md](../../TESTING-KICKOFF-TODAY.md)):
+End to end, with the demo repository (step 2C.3 of TESTING-KICKOFF-TODAY.md):
 
 | Check | Expected |
 | --- | --- |
@@ -66,4 +66,6 @@ Still open:
 - The dependency patterns are defaults. A repository with other manifest files must add them to
   `dependency_files` in its policy.
 - Thresholds and budgets are starting values; the owning team has not reviewed them.
-- No real model was used: the code tasks need Claude and decision D04.
+- Claude is off by default (`CLAUDE_ROUTE=off`); the dev deployment turns it on. In laptop-only mode
+  (`DEFECT_FIX_MODE=local`, `DEFECT_LOCAL_BACKUP=false`) Claude Code on a developer's machine writes
+  the fix instead of this path.

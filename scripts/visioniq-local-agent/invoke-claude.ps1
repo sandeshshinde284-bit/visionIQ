@@ -7,7 +7,7 @@
 .DESCRIPTION
   The prompt and the arguments come from files the agent writes in the run's folder (not under
   logs/, which is sent to VisionIQ). The prompt file is deleted once read. Claude Code's output goes
-  to -OutFile, its errors to -ErrFile.
+  to -OutFile as it comes, its errors to -ErrFile.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Claude,
@@ -25,5 +25,9 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 $arguments = @((Get-Content -Raw -Encoding UTF8 $ArgsFile | ConvertFrom-Json) | ForEach-Object { "$_" })
 $prompt = Get-Content -Raw -Encoding UTF8 $PromptFile
 Remove-Item -Force -ErrorAction SilentlyContinue $PromptFile
-$answer = $prompt | & $Claude @arguments 2> $ErrFile
-[IO.File]::WriteAllLines($OutFile, [string[]]@($answer | ForEach-Object { "$_" }), [Text.UTF8Encoding]::new($false))
+# Written line by line as Claude Code streams (found in review: kept in memory, a call stopped at
+# its time limit left no log of what it had done).
+$writer = [IO.StreamWriter]::new($OutFile, $false, [Text.UTF8Encoding]::new($false))
+$writer.AutoFlush = $true
+try { $prompt | & $Claude @arguments 2> $ErrFile | ForEach-Object { $writer.WriteLine("$_") } }
+finally { $writer.Dispose() }

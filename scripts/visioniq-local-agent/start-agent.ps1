@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Keeps the VisionIQ local agent running (S5): starts it, writes its output to a log, and starts it
+  Keeps the VisionIQ local agent running: starts it, writes its output to a log, and starts it
   again when it stops.
 
 .DESCRIPTION
@@ -12,7 +12,7 @@
   -KeepLogDays are removed.
 
 .EXAMPLE
-  .\start-agent.ps1 -Bucket <fix-task bucket> -RepoPath C:\KIOSK_REPO\KIOSK_TVM -RepositoryId KIOSK_TVM
+  .\start-agent.ps1 -Bucket <fix-task bucket> -RepoPath <repository checkout> -RepositoryId <repository id>
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Bucket,
@@ -34,7 +34,7 @@ function Write-Supervisor([string]$text) {
 
 # One supervisor per Windows session (the agent itself locks its work folder across sessions). A lock
 # left by a supervisor that was killed (the task stopped) is free.
-$mutex = Enter-MachineLock 'Local\VisionIQLocalAgent'
+$mutex = Enter-SessionLock 'Local\VisionIQLocalAgent'
 if (-not $mutex) {
     Write-Supervisor 'another supervisor is already running on this machine; this start ends'
     exit 0

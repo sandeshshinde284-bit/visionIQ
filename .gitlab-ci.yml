@@ -57,6 +57,10 @@ variables:
   GRAPH_BATCH_SIZE: "5000"
   SERVICE_LABELS: "wl-team=ps04-t11,team=ps04-t11,pocid=ps04-t11,event=hackathon-2026,env=sandbox,app=visioniq,owner=sandesh_shinde"
   SANDBOX_JOB: "visioniq-defect-sandbox-kiosk-tvm"
+  # Run page (RUN-01): the public https address that reaches visioniq-api, with no path. It switches
+  # on the run page, the status comment and run progress together. Empty = all three off. The secret
+  # visioniq-run-page-secret must exist while this is set: the API deploy fails without it.
+  RUN_PAGE_BASE_URL: "https://visioniq.gbr.mts.wgh.hkt.dev.dev.as8677.net"
 
 stages:
   - security
@@ -270,6 +274,13 @@ deploy-visioniq-api:
     - !reference [.gcp_base, before_script]
   script:
     - echo "Deploying visioniq-api to Cloud Run under ${TEAM_SA} on port 5100..."
+    - |
+      RUN_PAGE_ENV=""
+      RUN_PAGE_SECRETS=""
+      if [ -n "${RUN_PAGE_BASE_URL:-}" ]; then
+        RUN_PAGE_ENV=",RUN_PAGE_BASE_URL=${RUN_PAGE_BASE_URL},RUN_PAGE_DAYS=14,STATUS_COMMENT_ENABLED=true"
+        RUN_PAGE_SECRETS=",RUN_PAGE_SECRET=visioniq-run-page-secret:latest"
+      fi
     - gcloud run deploy "visioniq-api"
         --image "${API_IMAGE}"
         --region "${SERVICE_REGION}"
@@ -285,8 +296,8 @@ deploy-visioniq-api:
         --memory "1Gi"
         --cpu 1
         --labels "${SERVICE_LABELS}"
-        --set-env-vars "ASPNETCORE_ENVIRONMENT=Production,DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_API_USER=visioniq_api,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,PUBSUB_PROJECT_ID=${GCP_PROJECT},EVENTS_DISPATCH_ENABLED=true,ADO_ORG_URL=${ADO_ORG_URL},ADO_PROJECTS=${ADO_PROJECTS},BRIEF_PUBLISH_MODE=ado,PICKUP_POLICY_FILE=${PICKUP_POLICY_PATH},PICKUP_ALLOWED_WORK_ITEM_IDS=${PICKUP_ALLOWED_WORK_ITEM_IDS},PICKUP_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},EVENTS_DISPATCH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},BRIEF_PUBLISH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},FIX_PR_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},PICKUP_SWEEP_INTERVAL_MINUTES=3,PICKUP_SWEEP_LOOKBACK_HOURS=72,FIX_PR_MODE=ado,FIX_AUTO_START=true,STARTER_PR_MODE=on_request,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET}"
-        --set-secrets "/app/config/pickup-policy.json=visioniq-pickup-policy:latest,PICKUP_WEBHOOK_SECRET=visioniq-pickup-webhook-secret:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,ADO_COMMENT_PAT=visioniq-ado-comment-pat:latest,ADO_PR_PAT=visioniq-ado-pr-pat:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,DB_API_PASSWORD=visioniq-db-api-password:latest,DB_PASSWORD=visioniq-db-api-password:latest"
+        --set-env-vars "ASPNETCORE_ENVIRONMENT=Production,DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_API_USER=visioniq_api,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,PUBSUB_PROJECT_ID=${GCP_PROJECT},EVENTS_DISPATCH_ENABLED=true,ADO_ORG_URL=${ADO_ORG_URL},ADO_PROJECTS=${ADO_PROJECTS},BRIEF_PUBLISH_MODE=ado,PICKUP_POLICY_FILE=${PICKUP_POLICY_PATH},PICKUP_ALLOWED_WORK_ITEM_IDS=${PICKUP_ALLOWED_WORK_ITEM_IDS},PICKUP_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},EVENTS_DISPATCH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},BRIEF_PUBLISH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},FIX_PR_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},PICKUP_SWEEP_INTERVAL_MINUTES=3,PICKUP_SWEEP_LOOKBACK_HOURS=72,FIX_PR_MODE=ado,FIX_AUTO_START=true,STARTER_PR_MODE=on_request,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET}${RUN_PAGE_ENV}"
+        --set-secrets "/app/config/pickup-policy.json=visioniq-pickup-policy:latest,PICKUP_WEBHOOK_SECRET=visioniq-pickup-webhook-secret:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,ADO_COMMENT_PAT=visioniq-ado-comment-pat:latest,ADO_PR_PAT=visioniq-ado-pr-pat:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,DB_API_PASSWORD=visioniq-db-api-password:latest,DB_PASSWORD=visioniq-db-api-password:latest${RUN_PAGE_SECRETS}"
     - gcloud run services update-traffic "visioniq-api" --to-latest --region "${SERVICE_REGION}" --project "${GCP_PROJECT}"
     - gcloud run services describe "visioniq-api" --region "${SERVICE_REGION}" --format='value(status.url)'
 
@@ -305,6 +316,9 @@ deploy-visioniq-intelligence:
     - !reference [.gcp_base, before_script]
   script:
     - echo "Deploying visioniq-intelligence to Cloud Run under ${TEAM_SA} on port 8000..."
+    - |
+      RUN_PROGRESS_ENV=""
+      if [ -n "${RUN_PAGE_BASE_URL:-}" ]; then RUN_PROGRESS_ENV=",RUN_PROGRESS_ENABLED=true"; fi
     - gcloud run deploy "visioniq-intelligence"
         --image "${INTELLIGENCE_IMAGE}"
         --region "${SERVICE_REGION}"
@@ -320,7 +334,7 @@ deploy-visioniq-intelligence:
         --memory "4Gi"
         --cpu 1
         --labels "${SERVICE_LABELS}"
-        --set-env-vars "APP_ENV=production,DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_INTELLIGENCE_USER=visioniq_intelligence,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,PUBSUB_PROJECT_ID=${GCP_PROJECT},EVENTS_DISPATCH_ENABLED=true,EVENTS_DISPATCH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},BRIEF_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},DEFECT_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},LLM_MODE=live,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET},EMBEDDING_PROVIDER=vertex,VERTEX_LOCATION=${SERVICE_REGION},GCP_PROJECT_ID=${GCP_PROJECT},ADO_ORG_URL=${ADO_ORG_URL},BRIEF_PIPELINE_ENABLED=true,DEFECT_PIPELINE_ENABLED=true,STARTER_PIPELINE_ENABLED=true,DEFECT_POLICY_FILE=${DEFECT_POLICY_PATH},GEMINI_MODEL=${GEMINI_MODEL},CLAUDE_ROUTE=anthropic,CLAUDE_MODEL=${CLAUDE_MODEL},LLM_CLAUDE_MAX_CLASSIFICATION=INTERNAL,LLM_DATA_CLASSIFICATION=INTERNAL,EMBEDDING_MODEL=${EMBEDDING_MODEL},EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION},EMBEDDING_QUERY_MAX_CHARS=${EMBEDDING_QUERY_MAX_CHARS},EMBEDDING_BATCH_SIZE=1,EMBEDDING_REQUEST_TIMEOUT=60,EMBEDDING_MAX_RETRIES=5,DEFECT_MODEL_SELECTION=by_complexity,DEFECT_MODEL_SIMPLE=claude:${CLAUDE_MODEL},DEFECT_MODEL_STANDARD=claude:${CLAUDE_DEFECT_MODEL},DEFECT_MODEL_COMPLEX=claude:${CLAUDE_DEFECT_MODEL},DEFECT_REPO_FETCH=commit,DEFECT_REPO_CACHE_DIR=/tmp/visioniq-repo-cache,DEFECT_FIX_MODE=local,DEFECT_LOCAL_BACKUP=false,DEFECT_FIX_TASK_BUCKET=${GCS_EVIDENCE_BUCKET},DEFECT_LOCAL_WAIT_SECONDS=3600,DEFECT_MAX_SECONDS_PER_RUN=7200,DEFECT_MAX_CALLS_PER_RUN=16,LLM_CALL_TIMEOUT_SECONDS=180,REPORT_BUCKET=${GCS_EVIDENCE_BUCKET}"
+        --set-env-vars "APP_ENV=production,DB_HOST=${DB_HOST},DB_PORT=${DB_PORT},DB_NAME=${DB_NAME},DB_INTELLIGENCE_USER=visioniq_intelligence,DB_SSL_MODE=require,TENANT_ID=visioniq-dev,PUBSUB_PROJECT_ID=${GCP_PROJECT},EVENTS_DISPATCH_ENABLED=true,EVENTS_DISPATCH_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},BRIEF_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},DEFECT_WORKER_INTERVAL_SECONDS=${WORKER_POLL_SECONDS},LLM_MODE=live,GCS_EVIDENCE_BUCKET=${GCS_EVIDENCE_BUCKET},EMBEDDING_PROVIDER=vertex,VERTEX_LOCATION=${SERVICE_REGION},GCP_PROJECT_ID=${GCP_PROJECT},ADO_ORG_URL=${ADO_ORG_URL},BRIEF_PIPELINE_ENABLED=true,DEFECT_PIPELINE_ENABLED=true,STARTER_PIPELINE_ENABLED=true,DEFECT_POLICY_FILE=${DEFECT_POLICY_PATH},GEMINI_MODEL=${GEMINI_MODEL},CLAUDE_ROUTE=anthropic,CLAUDE_MODEL=${CLAUDE_MODEL},LLM_CLAUDE_MAX_CLASSIFICATION=INTERNAL,LLM_DATA_CLASSIFICATION=INTERNAL,EMBEDDING_MODEL=${EMBEDDING_MODEL},EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION},EMBEDDING_QUERY_MAX_CHARS=${EMBEDDING_QUERY_MAX_CHARS},EMBEDDING_BATCH_SIZE=1,EMBEDDING_REQUEST_TIMEOUT=60,EMBEDDING_MAX_RETRIES=5,DEFECT_MODEL_SELECTION=by_complexity,DEFECT_MODEL_SIMPLE=claude:${CLAUDE_MODEL},DEFECT_MODEL_STANDARD=claude:${CLAUDE_DEFECT_MODEL},DEFECT_MODEL_COMPLEX=claude:${CLAUDE_DEFECT_MODEL},DEFECT_REPO_FETCH=commit,DEFECT_REPO_CACHE_DIR=/tmp/visioniq-repo-cache,DEFECT_FIX_MODE=local,DEFECT_LOCAL_BACKUP=false,DEFECT_FIX_TASK_BUCKET=${GCS_EVIDENCE_BUCKET},DEFECT_LOCAL_WAIT_SECONDS=3600,DEFECT_MAX_SECONDS_PER_RUN=7200,DEFECT_MAX_CALLS_PER_RUN=16,LLM_CALL_TIMEOUT_SECONDS=180,REPORT_BUCKET=${GCS_EVIDENCE_BUCKET}${RUN_PROGRESS_ENV}"
         --set-secrets "${DEFECT_POLICY_PATH}=visioniq-defect-policy-rules:latest,DB_INTELLIGENCE_PASSWORD=visioniq-db-intelligence-password:latest,DB_PASSWORD=visioniq-db-intelligence-password:latest,LOG_PSEUDONYM_KEY=visioniq-log-pseudonym-key:latest,ADO_READ_PAT=visioniq-ado-read-pat:latest,ANTHROPIC_API_KEY=visioniq-anthropic-api-key:latest"
     - gcloud run services update-traffic "visioniq-intelligence" --to-latest --region "${SERVICE_REGION}" --project "${GCP_PROJECT}"
     - gcloud run services describe "visioniq-intelligence" --region "${SERVICE_REGION}" --format='value(status.url)'

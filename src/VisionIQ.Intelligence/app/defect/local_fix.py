@@ -31,8 +31,10 @@ from app.defect.workspace import is_safe_path
 TASK_PREFIX = "fix-tasks/"
 RESULT_PREFIX = "fix-results/"
 TASK_VERSION = 1
-# A9: the fix-quality policy every task asks for; the agent says in its result that it followed it.
-QUALITY_POLICY = "a9"
+# The fix-quality policy every task asks for; the agent says in its result that it followed it.
+QUALITY_POLICY = "fix-quality-v1"
+# Starts a note the pull request shows first: a RISK of the brief that the fix set aside.
+RISK_WARNING = "Warning:"
 MAX_RESULT_BYTES = 8 * 1024 * 1024
 MAX_FILES = 40
 MAX_TESTS = 4
@@ -109,7 +111,7 @@ class LocalAgent(_Model):
     version: str = Field(default="", max_length=60)
     model: str = Field(default="", max_length=80)
     turns: int = Field(default=0, ge=0)
-    # The quality policy the agent followed (QUALITY_POLICY); empty for an agent before A9.
+    # The quality policy the agent followed (QUALITY_POLICY); empty for an older agent.
     quality_policy: _Short = ""
 
 
@@ -119,7 +121,7 @@ _CaseOutcome = Literal["PASS", "FAIL", "SKIPPED", "NOT_RUN", "ERROR"]
 
 
 class LocalRule(_Model):
-    """A behaviour the fix must leave as it is (A9), and how the machine checked it. The brief's
+    """A behaviour the fix must leave as it is, and how the machine checked it. The brief's
     RISK advice is unverified, so it is checked against the code, not taken as a requirement:
     "confirmed" names the test that proves it still holds; "not_confirmed" says why not.
     ``before`` and ``after`` are the referee's (no AI) runs of that test on the original code and
@@ -137,7 +139,7 @@ class LocalRule(_Model):
 
 class LocalReview(_Model):
     """A second Claude Code call that reviewed the diff as a strict reviewer before the result was
-    written (A9). "concerns": problems still open after the fix went back once ("revised");
+    written. "concerns": problems still open after the fix went back once ("revised");
     "not_reviewed": no review was made (no readable answer, or no time left), with the reason."""
 
     verdict: Literal["ok", "concerns", "not_reviewed"]
@@ -150,7 +152,7 @@ _AdoItem = Annotated[str, StringConstraints(pattern=r"^(work_item|pull_request):
 
 
 class LocalContext(_Model):
-    """Whether Claude Code read the ticket from Azure DevOps (S4), from the tool calls it made and
+    """Whether Claude Code read the ticket from Azure DevOps, from the tool calls it made and
     how they ended, not from what it says: "unavailable" (no access on the machine), "not_used"
     (no call succeeded) or "used" (at least one did)."""
 
@@ -158,7 +160,7 @@ class LocalContext(_Model):
     # Azure DevOps tool name -> how many calls succeeded, and how many failed.
     calls: dict[_Short, _Count] = Field(default_factory=dict, max_length=20)
     failed: dict[_Short, _Count] = Field(default_factory=dict, max_length=20)
-    # The work items and pull requests successful calls asked for ("work_item:117024"): ids only.
+    # The work items and pull requests successful calls asked for ("work_item:4711"): ids only.
     items: list[_AdoItem] = Field(default_factory=list, max_length=30)
 
 
@@ -176,7 +178,7 @@ class LocalFixResult(_Model):
     changes: list[LocalChange] = Field(default_factory=list, max_length=MAX_FILES)
     scenarios: list[_Line] = Field(default_factory=list, max_length=6)
     uncovered: list[_Line] = Field(default_factory=list, max_length=6)
-    # A9 and S4: absent from results of agents before them, so all are optional.
+    # Absent from the results of older agents, so all are optional.
     rules: list[LocalRule] = Field(default_factory=list, max_length=12)
     review: LocalReview | None = None
     context: LocalContext | None = None
@@ -188,19 +190,19 @@ class LocalFixResult(_Model):
 def quality_check(
     result: LocalFixResult, risk_advice: Sequence[tuple[str, str]], clean: Callable[[str], str]
 ) -> tuple[list[str], list[str]]:
-    """A9's gate on a fixed result: (reasons to hold it, notes for the pull request).
+    """The fix-quality gate on a fixed result: (reasons to hold it, notes for the pull request).
 
     Held, the result gets no pull request; the reasons stay on the run and the ticket. It is held
-    when the independent review is missing, not made or still has concerns; when a RISK advice of
+    when the second-pass review is missing, not made or still has concerns; when a RISK advice of
     the brief was not checked; and when a behaviour said to hold has no test of the fix that the
     referee saw pass on the original code and with the fix. Notes: a rule found not to hold today
     and why, and whether the ticket was read from Azure DevOps.
 
     Every task asks for ``QUALITY_POLICY``; a result from an agent that does not say it follows that
-    policy (an agent before A9) is held, not taken as before (found in review: a result shaped like
+    policy (an older agent) is held, not taken as before (found in review: a result shaped like
     an old agent's skipped the gate).
 
-    Found on 117024 (run 0b1a20f3): the brief warned that ineligible railcards must stay disabled;
+    Found in a live test: the brief warned that a case had to stay blocked;
     Claude Code called that "another defect", and its always-true condition broke it. Every line
     from the machine is cleaned: it reaches the ticket and the pull request.
     """
@@ -209,14 +211,14 @@ def quality_check(
     notes = _context_notes(result.context)
     if result.agent.quality_policy != QUALITY_POLICY:
         return [
-            f"The fix comes from a local agent that does not follow the {QUALITY_POLICY} quality "
-            "policy (no check of the behaviours it keeps, no independent review): update the "
+            f"The fix comes from a local agent that does not follow the {QUALITY_POLICY} policy "
+            "(no check of the behaviours it keeps, no second-pass review): update the "
             "agent from main."
         ], notes
     holds: list[str] = []
     review = result.review
     if review is None:
-        holds.append("The change had no independent review.")
+        holds.append("The change had no second-pass review.")
     elif review.verdict == "not_reviewed":
         why = "; ".join(clean(line) for line in review.findings if clean(line)) or "no reason"
         holds.append(f"The change was not reviewed ({why}).")
@@ -224,7 +226,7 @@ def quality_check(
         # Found in review: "ok" with findings was accepted; listing problems is not a clean review.
         found = [clean(line) or "a finding (withheld)" for line in review.findings if line.strip()]
         after = "after the fix went back once" if review.revised else "and the fix was not revised"
-        holds.extend(f"Independent review, still open {after}: {line}" for line in found or ["?"])
+        holds.extend(f"Second-pass review, still open {after}: {line}" for line in found or ["?"])
     sources = " ".join(rule.source for rule in result.rules)
     for advice_id, statement in risk_advice:
         # Anywhere in a source ("ADV-002", "ADV-002 (brief)", "ADV-002, code"), not only as the
@@ -236,12 +238,26 @@ def quality_check(
                 "was not said to still hold, nor shown not to apply."
             )
     named = {test_id for test in result.tests for test_id in test.test_ids}
+    risk_ids = [advice_id.strip() for advice_id, _ in risk_advice if advice_id.strip()]
     for rule in result.rules:
         text = clean(rule.rule) or "a rule (its text was withheld)"
         if rule.holds == "not_confirmed":
-            notes.append(
-                f"Not taken as a rule: {text} ({clean(rule.reason) or 'no reason given'})."
-            )
+            why = clean(rule.reason) or "no reason given"
+            dismissed = [
+                advice_id
+                for advice_id in risk_ids
+                if re.search(rf"(?<![\w-]){re.escape(advice_id)}(?![\w-])", rule.source, re.I)
+            ]
+            if dismissed:
+                # A script cannot judge the reason, so the reviewer is told first (found in review:
+                # a risk dismissed in one sentence was one limitation among many).
+                notes.insert(
+                    0,
+                    f"{RISK_WARNING} the brief's risk {', '.join(dismissed)} ({text}) was set "
+                    f"aside as not applying: {why}. Check this before merging.",
+                )
+            else:
+                notes.append(f"Not taken as a rule: {text} ({why}).")
         elif not rule.test_id or rule.test_id not in named:
             holds.append(
                 f"Not proven: {text} was said to still hold, but no test of the fix checks it."

@@ -1,5 +1,5 @@
 @echo off
-rem S4: starts Microsoft's Azure DevOps MCP server for Claude Code, read-only.
+rem Starts Microsoft's Azure DevOps MCP server for Claude Code, read-only.
 rem   ado-mcp.cmd <token file> <organization> <package@version>
 rem The token file is encrypted for this Windows user (DPAPI); the token is decrypted here and set
 rem for this process and the server only, never in Claude Code's own environment. Started by Claude
