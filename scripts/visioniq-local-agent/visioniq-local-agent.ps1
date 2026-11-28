@@ -132,7 +132,7 @@ function Send-Object([string]$name, [string]$path) {
 # The heartbeat the cloud reads (by its upload time) to tell whether an agent is listening.
 function Send-Heartbeat([string]$name) {
     $file = Join-Path $WorkRoot 'heartbeat.json'
-    [IO.File]::WriteAllText($file, (New-Heartbeat $RepositoryId 'idle' ''), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($file, (New-Heartbeat $RepositoryId 'idle' '' $agentId), [Text.UTF8Encoding]::new($false))
     try { Send-Object $name $file; return $true } catch { return $false }
 }
 
@@ -140,12 +140,12 @@ function Send-Heartbeat([string]$name) {
 function Start-BusyHeartbeat([string]$name, [string]$run) {
     $functions = Join-Path $PSScriptRoot 'visioniq-local-agent.functions.ps1'
     $file = Join-Path $WorkRoot 'heartbeat-busy.json'
-    return Start-Job -ArgumentList $functions, $file, "gs://$Bucket/$name", $RepositoryId, $run, $HeartbeatMinutes, $PID -ScriptBlock {
-        param($functions, $file, $target, $repository, $run, $minutes, $agent)
+    return Start-Job -ArgumentList $functions, $file, "gs://$Bucket/$name", $RepositoryId, $run, $HeartbeatMinutes, $PID, $agentId -ScriptBlock {
+        param($functions, $file, $target, $repository, $run, $minutes, $agent, $agentId)
         . $functions
         # Ends with the agent, so a killed agent is not reported busy.
         while (Get-Process -Id $agent -ErrorAction SilentlyContinue) {
-            [IO.File]::WriteAllText($file, (New-Heartbeat $repository 'busy' $run), [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText($file, (New-Heartbeat $repository 'busy' $run $agentId), [Text.UTF8Encoding]::new($false))
             & gcloud storage cp --quiet $file $target 2>$null | Out-Null
             Start-Sleep -Seconds (60 * $minutes)
         }
@@ -767,7 +767,8 @@ if (-not $agentLock) {
 }
 Write-Step "VisionIQ local agent: bucket $Bucket, repository $RepositoryId at $RepoPath"
 $lastWarned = [DateTime]::MinValue
-$heartbeat = Get-HeartbeatName $RepositoryId (Get-AgentId $WorkRoot)
+$heartbeat = Get-HeartbeatName $RepositoryId
+$agentId = Get-AgentId $WorkRoot
 $lastBeat = [DateTime]::MinValue
 while ($true) {
     if ($SupervisorPid -and -not (Get-Process -Id $SupervisorPid -ErrorAction SilentlyContinue)) {

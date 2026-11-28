@@ -64,7 +64,7 @@ public sealed class StatusCommentTests
 
         Assert.Equal("defect_reproduced", StatusStage.From(working).Key);
         Assert.Contains(
-            "defect shown by a failing test", StatusCommentRenderer.Render(working, StatusStage.From(working), null),
+            "A failing test now shows the defect.", StatusCommentRenderer.Render(working, StatusStage.From(working), null),
             StringComparison.Ordinal);
         Assert.Equal("pull_request:38805", StatusStage.From(opened).Key);
     }
@@ -88,9 +88,11 @@ public sealed class StatusCommentTests
         var html = StatusCommentRenderer.Render(snapshot, StatusStage.From(snapshot), page);
 
         Assert.Contains("Draft pull request opened", html, StringComparison.Ordinal);
-        Assert.Contains("draft pull request 38805 opened", html, StringComparison.Ordinal);
+        Assert.Contains("Draft pull request 38805 is open for an engineer to review.", html, StringComparison.Ordinal);
+        Assert.Contains(">▶ Track live execution</a>", html, StringComparison.Ordinal);
         Assert.Contains("href=\"" + page.AbsoluteUri + "\"", html, StringComparison.Ordinal);
-        Assert.Contains("visioniq-brief status=payments-core/4711", html, StringComparison.Ordinal);
+        Assert.Contains("<span style=\"display:none\">visioniq-brief status=payments-core/4711</span>", html, StringComparison.Ordinal);
+        Assert.StartsWith("<h3>VisionIQ | Draft pull request opened</h3>", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -111,7 +113,8 @@ public sealed class StatusCommentTests
 
         var html = StatusCommentRenderer.Render(snapshot, StatusStage.From(snapshot), null);
 
-        Assert.DoesNotContain("Fix:", html, StringComparison.Ordinal);
+        Assert.Contains("The engineering brief is posted on this ticket.</p>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("preparing a fix", html, StringComparison.Ordinal);
     }
 
     [Fact]

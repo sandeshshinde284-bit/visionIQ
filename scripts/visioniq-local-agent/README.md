@@ -74,12 +74,12 @@ Windows user. No administrator rights are needed.
   `WARNING: cannot read gs://<bucket> (signed_out): run gcloud auth login as this Windows user`.
   gcloud's sign-in expires; until it is renewed, no task is picked up.
 - While it can read the bucket, the agent writes a heartbeat every 5 minutes
-  (`fix-agents/<repository>/<agent id>.json`), saying `idle`, or `busy` while it works on a task
+  (`fix-agents/<repository>.json`), saying `idle`, or `busy` while it works on a task
   (a background job keeps it going then). When a task is handed out and no agent has checked in for
   15 minutes, the run page says so at once, the cloud stops waiting after another 15 minutes
   instead of the full wait, and the ticket comment says why. A busy agent is shown as busy. The
-  cloud's service account needs to list objects in the bucket for this (`storage.objects.list`);
-  without it, the check is skipped.
+  cloud reads this one file by name, so it needs no permission beyond what it already has. Agents
+  of the same repository on several machines share the file: the newest heartbeat wins.
 - To see why Windows stopped the task, turn on Task Scheduler's history once (administrator):
   `wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true`.
 - A laptop that sleeps pauses the agent. Keep it awake while tickets may come in, or move the agent

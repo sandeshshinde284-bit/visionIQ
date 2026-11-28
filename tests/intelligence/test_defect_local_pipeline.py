@@ -1068,8 +1068,8 @@ class Silent(Machine):
         self.seen = seen
         self.state = state
 
-    def newest(self, prefix: str):
-        return None if self.seen is None else (self.seen, f"{prefix}agent.json")
+    def written(self, name: str):
+        return self.seen
 
     def get(self, name: str) -> bytes | None:
         if name.startswith("fix-agents/"):

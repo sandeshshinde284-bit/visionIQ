@@ -31,7 +31,7 @@ from app.defect.workspace import is_safe_path
 
 TASK_PREFIX = "fix-tasks/"
 RESULT_PREFIX = "fix-results/"
-# Each running agent writes fix-agents/<repository>/<agent id>.json every few minutes.
+# Running agents write fix-agents/<repository>.json every few minutes.
 AGENT_PREFIX = "fix-agents/"
 # An agent beats every 5 minutes; silent for longer than this, it is not listening.
 MACHINE_SILENT_MINUTES = 15
@@ -471,26 +471,23 @@ class BucketChannel:
             f"{STORAGE_API}/storage/v1/b/{self._bucket}/o/{quote(name, safe='')}", timeout=30
         )
 
-    def newest(self, prefix: str) -> tuple[datetime, str] | None:
-        """The newest object under ``prefix``: when it was written, and its name."""
+    def written(self, name: str) -> datetime | None:
+        """When an object was last written (storage's clock), or None when it does not exist."""
         response = self._session.get(
-            f"{STORAGE_API}/storage/v1/b/{self._bucket}/o",
-            params={"prefix": prefix, "fields": "items(name,updated)", "maxResults": 100},
+            f"{STORAGE_API}/storage/v1/b/{self._bucket}/o/{quote(name, safe='')}",
+            params={"fields": "updated"},
             timeout=30,
         )
+        if response.status_code == 404:
+            return None
         if response.status_code != 200:
-            raise RuntimeError(f"list_http_{response.status_code}")
-        found = [
-            (datetime.fromisoformat(str(item["updated"]).replace("Z", "+00:00")), str(item["name"]))
-            for item in response.json().get("items", [])
-            if item.get("updated") and item.get("name")
-        ]
-        return max(found, default=None)
+            raise RuntimeError(f"metadata_http_{response.status_code}")
+        return datetime.fromisoformat(str(response.json()["updated"]).replace("Z", "+00:00"))
 
 
-def agent_prefix(repository_id: str) -> str:
-    """Where the agents for one repository write their heartbeat (the agent uses the same rule)."""
-    return f"{AGENT_PREFIX}{re.sub(r'[^A-Za-z0-9._-]', '_', repository_id)}/"
+def agent_heartbeat(repository_id: str) -> str:
+    """The heartbeat of the agents for one repository (the agent uses the same rule)."""
+    return f"{AGENT_PREFIX}{re.sub(r'[^A-Za-z0-9._-]', '_', repository_id)}.json"
 
 
 def wait_for_result(

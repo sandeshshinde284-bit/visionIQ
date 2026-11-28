@@ -588,15 +588,15 @@ function Get-AgentId([string]$workRoot) {
 }
 
 # The heartbeat's content: idle, or busy with a task (the cloud reads "state").
-function New-Heartbeat([string]$repositoryId, [string]$state, [string]$run) {
-    $beat = [ordered]@{ repository_id = $repositoryId; state = $state; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
+function New-Heartbeat([string]$repositoryId, [string]$state, [string]$run, [string]$agentId = '') {
+    $beat = [ordered]@{ repository_id = $repositoryId; agent_id = $agentId; state = $state; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
     if ($run) { $beat.run_id = $run }
     return ($beat | ConvertTo-Json -Compress)
 }
 
-# Same rule as agent_prefix in app/defect/local_fix.py.
-function Get-HeartbeatName([string]$repositoryId, [string]$agentId) {
-    return "fix-agents/$($repositoryId -replace '[^A-Za-z0-9._-]', '_')/$agentId.json"
+# One heartbeat per repository, read by name (same rule as agent_heartbeat in app/defect/local_fix.py).
+function Get-HeartbeatName([string]$repositoryId) {
+    return "fix-agents/$($repositoryId -replace '[^A-Za-z0-9._-]', '_').json"
 }
 
 # Same as MAX_FINDING_CHARS in app/defect/local_fix.py.

@@ -42,8 +42,8 @@ public static class FixNoPullRequestComment
     {
         ArgumentNullException.ThrowIfNull(fix);
         var html = new StringBuilder();
-        html.Append("<div><b>VisionIQ fix</b> &middot; No pull request &middot; ")
-            .Append(Encode(Label(fix))).Append("</div>");
+        html.Append("<h3>VisionIQ | No pull request &middot; ")
+            .Append(Encode(Label(fix))).Append("</h3>");
         html.Append("<p>").Append(Encode(Headline(fix))).Append("</p>");
         var reasons = (fix.ReasonCodes ?? []).Distinct(StringComparer.Ordinal)
             .Select(code => Reasons.TryGetValue(code, out var said) ? said : code.Replace('_', ' '))
@@ -79,8 +79,8 @@ public static class FixNoPullRequestComment
         }
 
         html.Append("<p><small>The run's full report is in the VisionIQ report for this ticket. Run <code>")
-            .Append(runId.ToString("D")).Append("</code> &middot; ").Append(Encode(Marker(runId)))
-            .Append("</small></p>");
+            .Append(runId.ToString("D")).Append("</code></small></p><span style=\"display:none\">").Append(Encode(Marker(runId)))
+            .Append("</span>");
         return html.ToString();
     }
 

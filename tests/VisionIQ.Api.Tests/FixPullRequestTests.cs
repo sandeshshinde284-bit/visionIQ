@@ -101,7 +101,7 @@ public sealed class FixPullRequestTests
         Assert.Contains("No pull request", post.Html, StringComparison.Ordinal);
         Assert.Contains("no test that reproduces the defect could be written", post.Html, StringComparison.Ordinal);
         Assert.Contains("&lt;b&gt;new code&lt;/b&gt;", post.Html, StringComparison.Ordinal); // never markup
-        Assert.Contains(post.Marker, post.Html, StringComparison.Ordinal);
+        Assert.Contains("<span style=\"display:none\">" + post.Marker + "</span>", post.Html, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -98,45 +98,17 @@ public static class StatusCommentRenderer
         ArgumentNullException.ThrowIfNull(stage);
         var defect = string.Equals(snapshot.TicketKind, "defect", StringComparison.Ordinal);
         var html = new StringBuilder();
-        html.Append("<div><b>VisionIQ</b> &middot; ").Append(Encode(Headline(stage))).Append("</div>");
-        html.Append("<ul>");
-        Step(html, "Ticket picked up", Done);
-        Step(html, "Brief: risks, advice and evidence", stage.Kind switch
-        {
-            StatusStage.Started => Working,
-            StatusStage.BriefFailed => "could not be posted",
-            StatusStage.BriefFinished => "finished; nothing was posted",
-            _ => "posted on this ticket",
-        });
-        if (defect || snapshot.FixRunId is not null)
-        {
-            Step(html, "Fix: a test that shows the defect, then a change that makes it pass", stage.Kind switch
-            {
-                StatusStage.Started or StatusStage.BriefPosted => "next",
-                StatusStage.BriefFailed or StatusStage.BriefFinished => "not started",
-                StatusStage.FixFinished => "finished; no pull request was prepared",
-                StatusStage.FixRunning => Working,
-                StatusStage.DefectReproduced => "defect shown by a failing test; writing the change",
-                StatusStage.PullRequest => stage.Detail is null
-                    ? "draft pull request opened"
-                    : "draft pull request " + stage.Detail + " opened",
-                StatusStage.PullRequestFailed => "prepared, but the pull request could not be opened",
-                _ => "ended without a pull request; the reason is in VisionIQ's fix comment on this ticket",
-            });
-        }
-
-        html.Append("</ul>");
+        html.Append("<h3>VisionIQ | ").Append(Encode(Headline(stage))).Append("</h3>");
+        html.Append("<p>").Append(Encode(Sentence(stage, defect || snapshot.FixRunId is not null))).Append("</p>");
         if (runPage is not null)
         {
-            html.Append("<p><a href=\"").Append(Encode(runPage.AbsoluteUri)).Append("\">Follow this run step by step</a></p>");
+            html.Append("<p><a href=\"").Append(Encode(runPage.AbsoluteUri)).Append("\">▶ Track live execution</a></p>");
         }
 
-        html.Append("<p><small>").Append(Encode(Marker(snapshot.ProjectId, snapshot.TicketId))).Append("</small></p>");
+        // Kept for VisionIQ to find the comment again, hidden from readers.
+        html.Append("<span style=\"display:none\">").Append(Encode(Marker(snapshot.ProjectId, snapshot.TicketId))).Append("</span>");
         return html.ToString();
     }
-
-    private const string Done = "done";
-    private const string Working = "in progress";
 
     private static string Headline(StatusStage stage) =>
         stage.Kind switch
@@ -153,8 +125,26 @@ public static class StatusCommentRenderer
             _ => "Finished without a pull request",
         };
 
-    private static void Step(StringBuilder html, string what, string state) =>
-        html.Append("<li>").Append(Encode(what)).Append(": <b>").Append(Encode(state)).Append("</b></li>");
+    // What is happening now, in one sentence.
+    private static string Sentence(StatusStage stage, bool fixes) =>
+        stage.Kind switch
+        {
+            StatusStage.Started => "VisionIQ has picked up this " + (fixes ? "defect" : "ticket") +
+                " and started investigating the reported behaviour, relevant engineering history and source code.",
+            StatusStage.BriefPosted => fixes
+                ? "The engineering brief is posted on this ticket. VisionIQ is now preparing a fix: a test that shows the defect, then a change that makes it pass."
+                : "The engineering brief is posted on this ticket.",
+            StatusStage.BriefFailed => "VisionIQ could not post the engineering brief for this ticket.",
+            StatusStage.FixRunning => "VisionIQ is working on a fix: a test that shows the defect, then a change that makes it pass.",
+            StatusStage.DefectReproduced => "A failing test now shows the defect. VisionIQ is writing the change that makes it pass.",
+            StatusStage.PullRequest => stage.Detail is null
+                ? "A draft pull request is open for an engineer to review."
+                : "Draft pull request " + stage.Detail + " is open for an engineer to review.",
+            StatusStage.PullRequestFailed => "A fix was prepared, but the pull request could not be opened.",
+            StatusStage.FixFinished => "The fix run finished without preparing a pull request.",
+            StatusStage.BriefFinished => "The analysis finished without posting a brief.",
+            _ => "The fix run ended without a pull request; the reason is in VisionIQ's fix comment on this ticket.",
+        };
 
     private static string Encode(string? text) => WebUtility.HtmlEncode(text ?? string.Empty);
 }

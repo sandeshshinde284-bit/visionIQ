@@ -68,7 +68,7 @@ from app.defect.local_fix import (
     BucketChannel,
     LocalFixResult,
     LocalRun,
-    agent_prefix,
+    agent_heartbeat,
     brief_knowledge,
     build_task,
     parse_result,
@@ -921,13 +921,13 @@ class _FixRun:
     def _machine_state(self, channel: Any, repository_id: str) -> tuple[str, int | None]:
         """Whether an agent for this repository is listening: ("idle" | "busy", None),
         ("silent", minutes since it last checked in), ("never", None), or ("unknown", None)."""
+        name = agent_heartbeat(repository_id)
         try:
-            newest = channel.newest(agent_prefix(repository_id))
+            seen = channel.written(name)
         except Exception:
             return "unknown", None
-        if newest is None:
+        if seen is None:
             return "never", None
-        seen, name = newest
         minutes = int((datetime.now(UTC) - seen).total_seconds() // 60)
         if minutes > MACHINE_SILENT_MINUTES:
             return "silent", minutes

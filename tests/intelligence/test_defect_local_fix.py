@@ -8,7 +8,7 @@ from typing import Any
 from app.defect.guardrails import hides_tests
 from app.defect.local_fix import (
     BucketChannel,
-    agent_prefix,
+    agent_heartbeat,
     brief_knowledge,
     build_task,
     parse_result,
@@ -241,23 +241,25 @@ def test_an_assertion_made_always_true_is_refused() -> None:
     )[0]
 
 
-def test_the_newest_heartbeat_is_read_from_the_storage_listing() -> None:
-    class Listing:
+def test_the_heartbeat_time_is_read_by_name() -> None:
+    class Metadata:
         def get(self, url: str, **kwargs: Any) -> Any:
-            self.params = kwargs["params"]
-            items = [
-                {"name": "fix-agents/KIOSK_repo/a.json", "updated": "2026-11-28T15:00:00.000Z"},
-                {"name": "fix-agents/KIOSK_repo/b.json", "updated": "2026-11-28T15:05:16.9Z"},
-            ]
-            return type("R", (), {"status_code": 200, "json": lambda self: {"items": items}})()
+            self.url, self.params = url, kwargs["params"]
+            body = {"updated": "2026-11-28T15:05:16.9Z"}
+            return type("R", (), {"status_code": 200, "json": lambda self: body})()
 
-    session = Listing()
-    newest = BucketChannel("bucket", session).newest(agent_prefix("KIOSK repo"))
+    session = Metadata()
+    written = BucketChannel("bucket", session).written(agent_heartbeat("KIOSK repo"))
 
-    assert session.params["prefix"] == "fix-agents/KIOSK_repo/"
-    assert newest is not None
-    assert newest[0].isoformat().startswith("2026-11-28T15:05:16")
-    assert newest[1] == "fix-agents/KIOSK_repo/b.json"
+    assert session.url.endswith("/o/fix-agents%2FKIOSK_repo.json")
+    assert session.params == {"fields": "updated"}
+    assert written is not None and written.isoformat().startswith("2026-11-28T15:05:16")
+
+
+def test_a_missing_heartbeat_is_none() -> None:
+    session = Session()  # answers 404
+
+    assert BucketChannel("bucket", session).written(agent_heartbeat("r")) is None
 
 
 def test_the_wait_ends_when_told_to_stop() -> None:

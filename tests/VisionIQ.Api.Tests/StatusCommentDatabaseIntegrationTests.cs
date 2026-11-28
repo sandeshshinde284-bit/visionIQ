@@ -56,7 +56,7 @@ public sealed class StatusCommentDatabaseIntegrationTests
         await reconciler.ReconcileAsync();
         var final = await ReadAsync(api, briefRun);
         Assert.Equal(("pull_request:38805", "record", "recorded", 0), (final.Stage, final.Mode, final.CommentId, final.Attempts));
-        Assert.Contains("draft pull request 38805 opened", final.Body, StringComparison.Ordinal);
+        Assert.Contains("Draft pull request 38805 is open", final.Body, StringComparison.Ordinal);
         Assert.Contains(StatusCommentRenderer.Marker("payments-core", ticket), final.Body, StringComparison.Ordinal);
 
         // Nothing changed: the comment is not written again, and the fix run has no comment of its own.
