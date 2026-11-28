@@ -1,6 +1,6 @@
 @echo off
 rem Starts Microsoft's Azure DevOps MCP server for Claude Code, read-only.
-rem   ado-mcp.cmd <token file> <organization> <package@version>
+rem   ado-mcp.cmd <token file> <organization> <package@version> <comment marker>
 rem The token file is encrypted for this Windows user (DPAPI); the token is decrypted here and set
 rem for this process and the server only, never in Claude Code's own environment. Started by Claude
 rem Code from the configuration visioniq-local-agent.ps1 writes (New-AdoMcpConfig).
@@ -13,4 +13,5 @@ if not defined PERSONAL_ACCESS_TOKEN (
   echo VisionIQ: the Azure DevOps token could not be read. 1>&2
   exit /b 1
 )
-npx -y %3 %2 --authentication pat -d core work-items repositories
+rem VisionIQ's own comments (marker %4) are removed from what the server returns.
+node "%~dp0ado-mcp-filter.js" "%~4" -- npx -y %3 %2 --authentication pat -d core work-items repositories

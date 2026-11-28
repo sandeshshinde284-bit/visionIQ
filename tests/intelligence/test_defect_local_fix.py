@@ -245,11 +245,37 @@ def test_the_newest_heartbeat_is_read_from_the_storage_listing() -> None:
     class Listing:
         def get(self, url: str, **kwargs: Any) -> Any:
             self.params = kwargs["params"]
-            items = [{"updated": "2026-11-28T15:00:00.000Z"}, {"updated": "2026-11-28T15:05:16.9Z"}]
+            items = [
+                {"name": "fix-agents/KIOSK_repo/a.json", "updated": "2026-11-28T15:00:00.000Z"},
+                {"name": "fix-agents/KIOSK_repo/b.json", "updated": "2026-11-28T15:05:16.9Z"},
+            ]
             return type("R", (), {"status_code": 200, "json": lambda self: {"items": items}})()
 
     session = Listing()
     newest = BucketChannel("bucket", session).newest(agent_prefix("KIOSK repo"))
 
     assert session.params["prefix"] == "fix-agents/KIOSK_repo/"
-    assert newest is not None and newest.isoformat().startswith("2026-11-28T15:05:16")
+    assert newest is not None
+    assert newest[0].isoformat().startswith("2026-11-28T15:05:16")
+    assert newest[1] == "fix-agents/KIOSK_repo/b.json"
+
+
+def test_the_wait_ends_when_told_to_stop() -> None:
+    from app.defect.local_fix import wait_for_result
+
+    class Empty:
+        def get(self, name: str) -> None:
+            return None
+
+    clock = {"now": 0.0}
+    found = wait_for_result(
+        Empty(),  # type: ignore[arg-type]
+        "r",
+        3600,
+        10,
+        lambda: clock["now"],
+        lambda seconds: clock.update(now=clock["now"] + seconds),
+        lambda: clock["now"] >= 900,
+    )
+
+    assert found is None and clock["now"] == 900

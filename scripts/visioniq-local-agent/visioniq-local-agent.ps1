@@ -132,9 +132,24 @@ function Send-Object([string]$name, [string]$path) {
 # The heartbeat the cloud reads (by its upload time) to tell whether an agent is listening.
 function Send-Heartbeat([string]$name) {
     $file = Join-Path $WorkRoot 'heartbeat.json'
-    $beat = [ordered]@{ repository_id = $RepositoryId; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
-    [IO.File]::WriteAllText($file, ($beat | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($file, (New-Heartbeat $RepositoryId 'idle' ''), [Text.UTF8Encoding]::new($false))
     try { Send-Object $name $file; return $true } catch { return $false }
+}
+
+# While a task runs the main loop does not poll, so a background job keeps the heartbeat going.
+function Start-BusyHeartbeat([string]$name, [string]$run) {
+    $functions = Join-Path $PSScriptRoot 'visioniq-local-agent.functions.ps1'
+    $file = Join-Path $WorkRoot 'heartbeat-busy.json'
+    return Start-Job -ArgumentList $functions, $file, "gs://$Bucket/$name", $RepositoryId, $run, $HeartbeatMinutes, $PID -ScriptBlock {
+        param($functions, $file, $target, $repository, $run, $minutes, $agent)
+        . $functions
+        # Ends with the agent, so a killed agent is not reported busy.
+        while (Get-Process -Id $agent -ErrorAction SilentlyContinue) {
+            [IO.File]::WriteAllText($file, (New-Heartbeat $repository 'busy' $run), [Text.UTF8Encoding]::new($false))
+            & gcloud storage cp --quiet $file $target 2>$null | Out-Null
+            Start-Sleep -Seconds (60 * $minutes)
+        }
+    }
 }
 
 # Claims a task for this machine: the claim object is created only if none exists yet, so of two
@@ -183,6 +198,8 @@ function Send-Result([string]$run) {
 
 # Run tests with run-tests.ps1 in a tree; returns @{ outcome; signature; cases; ms; log }.
 function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$logs) {
+    # The runner's stderr lines are captured, never raised as errors.
+    $ErrorActionPreference = 'Continue'
     $report = Join-Path $logs "$label.xml"
     $log = Join-Path $logs "$label.log"
     # A report left by an earlier try of this run must not be read as this one's.
@@ -787,6 +804,7 @@ while ($true) {
         [IO.File]::WriteAllText((Join-Path $work 'task.json'), $raw, [Text.UTF8Encoding]::new($false))
         $file = Join-Path $work 'result.json'
         if (-not ($claim -eq 'mine' -and (Test-Path $file))) {
+            $busy = Start-BusyHeartbeat $heartbeat $task.run_id
             try {
                 $result = Invoke-Task $task
             } catch {
@@ -795,6 +813,8 @@ while ($true) {
                     detail = "The local agent failed: $($_.Exception.GetType().Name)."
                     machine = @{ os = 'windows'; architecture = (Limit ("$env:PROCESSOR_ARCHITECTURE".ToLower()) 40) }; agent = @{ name = 'claude-code' } }
             }
+            Stop-Job $busy -ErrorAction SilentlyContinue; Remove-Job $busy -Force -ErrorAction SilentlyContinue
+            $lastBeat = [DateTime]::MinValue  # idle again at the next poll
             New-Item -ItemType Directory -Force -Path $work | Out-Null
             [IO.File]::WriteAllText($file, (ConvertTo-ResultJson $result))
             Remove-Worktree (Join-Path $work 'fix')

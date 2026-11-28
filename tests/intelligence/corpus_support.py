@@ -46,6 +46,8 @@ class Corpus:
         uri = f"mem://{item}/{revision}"
         self.archive[uri] = body
         meta = {"kind": kind, "workItemType": record.get("workItemType")}
+        if "status" in record:
+            meta["status"] = record["status"]
         with psycopg.connect(conninfo("API")) as conn:
             conn.execute(
                 "INSERT INTO evidence.source_items (item_key, provider, source_instance, "

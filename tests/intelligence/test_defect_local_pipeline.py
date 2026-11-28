@@ -1061,14 +1061,20 @@ def test_a_long_review_finding_reaches_the_hold_whole(tmp_path: Path) -> None:
 
 
 class Silent(Machine):
-    """A bucket whose agents last checked in at ``seen`` (None: never)."""
+    """A bucket whose agents last checked in at ``seen`` (None: never), idle or busy."""
 
-    def __init__(self, seen) -> None:
+    def __init__(self, seen, state: str = "idle") -> None:
         super().__init__(None, delay=99)
         self.seen = seen
+        self.state = state
 
     def newest(self, prefix: str):
-        return self.seen
+        return None if self.seen is None else (self.seen, f"{prefix}agent.json")
+
+    def get(self, name: str) -> bytes | None:
+        if name.startswith("fix-agents/"):
+            return json.dumps({"state": self.state}).encode()
+        return super().get(name)
 
 
 def test_a_task_no_agent_is_listening_for_says_so(tmp_path: Path, monkeypatch) -> None:
@@ -1096,3 +1102,31 @@ def test_a_listening_agent_adds_nothing(tmp_path: Path) -> None:
     result, _ = local(tmp_path, Silent(datetime.now(UTC)), [TEST_ANSWER, SAFE_FIX])
 
     assert not any("checked in" in line for line in result.limitations)
+
+
+def test_a_busy_agent_is_shown_as_busy(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    stages: list[str] = []
+    monkeypatch.setattr(
+        progress, "record", lambda stage, part, status="done", **facts: stages.append(stage)
+    )
+    local(tmp_path, Silent(datetime.now(UTC), "busy"), [TEST_ANSWER, SAFE_FIX])
+
+    assert "machine_busy" in stages and "no_machine_listening" not in stages
+
+
+def test_the_wait_ends_early_when_no_agent_checks_in(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    old = datetime.now(UTC) - timedelta(minutes=42)
+    result, _ = local(
+        tmp_path,
+        Silent(old),
+        [TEST_ANSWER, SAFE_FIX],
+        local_wait_seconds=3600,
+        max_seconds=7200,
+    )
+
+    assert any("stopped waiting" in line for line in result.limitations)
+    assert result.timings.fix_ms < 3600 * 1000

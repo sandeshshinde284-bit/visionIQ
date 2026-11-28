@@ -119,6 +119,14 @@ try {
     $text = [IO.File]::ReadAllText($log)
     Check ($text -notmatch 's3cr3tPAT|abc123def|eyJhbGciOi') 'credentials are masked in logs'
     Check ($text -match 'ok line') 'other log lines stay'
+    # A UTF-16 log, as "*>" writes in Windows PowerShell, with and without a byte order mark.
+    $utf16Secret = 'pw' + 'Utf16Secret'
+    foreach ($bom in $true, $false) {
+        [IO.File]::WriteAllText($log, "token=$utf16Secret`nok line`n", [Text.UnicodeEncoding]::new($false, $bom))
+        Protect-Log $log
+        $bytes = [IO.File]::ReadAllBytes($log)
+        Check ([Text.Encoding]::UTF8.GetString($bytes) -notmatch $utf16Secret -and $bytes -notcontains 0) "a UTF-16 log is masked and saved as UTF-8 (byte order mark: $bom)"
+    }
     [IO.File]::WriteAllText($log, ('x' * 100))
     Protect-Log $log 10
     Check ([IO.File]::ReadAllText($log).StartsWith('xxxxxxxxxx') -and [IO.File]::ReadAllText($log).Length -lt 60) 'a long log is cut'
@@ -423,6 +431,36 @@ try {
     $first = Get-AgentId $idDir
     Check ($first -match '^[0-9a-f]{32}$' -and (Get-AgentId $idDir) -eq $first) 'the agent id is kept across restarts'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $idDir }
+$beat = New-Heartbeat 'repo' 'busy' 'run-1' | ConvertFrom-Json
+Check ($beat.state -eq 'busy' -and $beat.run_id -eq 'run-1' -and $beat.checked_at) 'a busy heartbeat names its task'
+Check ((New-Heartbeat 'repo' 'idle' '' | ConvertFrom-Json).state -eq 'idle') 'an idle heartbeat says so'
+Check ($agentScript -match 'Start-BusyHeartbeat \$heartbeat \$task\.run_id' -and $agentScript -match 'while \(Get-Process -Id \$agent') 'the heartbeat goes on during a task and ends with the agent'
+
+# VisionIQ's own comments are removed from what the Azure DevOps server returns.
+Check ((New-AdoMcpConfig 'my-org' 'C:\viq\run\token.dpapi' 'C:\x\ado-mcp.cmd' | ConvertFrom-Json).mcpServers.ado.args[-1] -eq $VisionIqCommentMarker) 'the server is started with the comment marker'
+$launcher = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/ado-mcp.cmd')
+Check ($launcher -match 'node "%~dp0ado-mcp-filter\.js" "%~4" -- npx') 'the server runs behind the filter'
+$fakeDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+try {
+    $null = New-Item -ItemType Directory $fakeDir
+    $fakeServer = Join-Path $fakeDir 'server.js'
+    Set-Content -Path $fakeServer -Encoding UTF8 -Value @'
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const req = JSON.parse(line);
+  const body = { comments: [{ id: 1, text: 'Seen again on the Child card.' }, { id: 2, text: 'risk list: PR 52 <small>visioniq-brief run=x</small>' }],
+    fields: { 'System.History': 'brief <small>visioniq-brief run=x</small>', 'System.Title': 'Continue disabled' } };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { content: [{ type: 'text', text: JSON.stringify(body) }] } }) + '\n');
+});
+'@
+    # Fed from a file: Windows PowerShell puts a byte order mark on what it pipes to a program.
+    $request = Join-Path $fakeDir 'request.txt'
+    [IO.File]::WriteAllText($request, '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wit_work_item"}}' + "`n")
+    $filter = Join-Path $root 'scripts/visioniq-local-agent/ado-mcp-filter.js'
+    $answer = & cmd /c "node `"$filter`" $VisionIqCommentMarker -- node `"$fakeServer`" < `"$request`""
+    $body = (($answer | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json)
+    Check (@($body.comments).Count -eq 1 -and $body.comments[0].id -eq 1) 'a comment from VisionIQ is removed, others stay'
+    Check ($body.fields.'System.History' -notmatch 'risk list|visioniq-brief' -and $body.fields.'System.Title' -eq 'Continue disabled') 'a field holding the marker is blanked, others stay'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $fakeDir }
 Check ($agentScript -match 'Bash\(git show:\*\),Bash\(git log:\*\),Bash\(git blame:\*\),Bash\(\$\(\$testCommand\):\*\)' -and
     $agentScript -match '\$reviewDeny = "Edit,Write,NotebookEdit') 'the reviewer may read history and run the tests, never edit'
 # Found in review: a JSON snippet quoted in the findings, or a closing remark after the answer,
@@ -512,6 +550,36 @@ try {
 $revise = Get-RevisePrompt @('src/screen.ts:41 always true; check the option instead') 1
 Check ($revise -match 'make that change' -and $revise -match 'always true' -and $revise -match 'cannot fail') 'the revision makes the proposed change and hides nothing'
 Check ((Get-RevisePrompt @('f') 2) -match 'review round 2') 'a second round says the findings remain'
+
+# A red log with a fake token, through the real test-run capture and the masking before upload.
+$definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-Tests' }, $true)
+. ([scriptblock]::Create($definition.Extent.Text))
+$runDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-red-" + [guid]::NewGuid().ToString('N'))
+$savedRunTests = $runTests
+try {
+    $tree = Join-Path $runDir 'red'; $logs = Join-Path $runDir 'logs'
+    $null = New-Item -ItemType Directory -Force $tree, $logs
+    $runTests = Join-Path $runDir 'fake-run-tests.ps1'
+    Set-Content -Path $runTests -Encoding UTF8 -Value @'
+param($Mode, $TestPaths, $Report)
+Write-Output "GITHUB_TOKEN=$env:VIQ_FAKE_TOKEN"
+[Console]::Error.WriteLine("Authorization: Bearer $env:VIQ_FAKE_TOKEN")
+Set-Content -Path $Report -Value '<testsuites><testsuite><testcase classname="Screen" name="shows it"><failure message="expected true"/></testcase></testsuite></testsuites>'
+exit 1
+'@
+    $env:VIQ_FAKE_TOKEN = 'fake' + 'Token' + ('9' * 12)
+    $red = Invoke-Tests $tree @('screen.test.ts') 'red' $logs
+    $redLog = Join-Path $logs 'red.log'
+    $raw = [IO.File]::ReadAllBytes($redLog)
+    Check ($raw -notcontains 0 -and [Text.Encoding]::UTF8.GetString($raw) -match 'GITHUB_TOKEN=') 'the red log is written as UTF-8 text'
+    Check ($red.outcome -eq 'FAIL_DIFFERENT_SIGNATURE') 'the red run is read from its report'
+    Protect-Log $redLog
+    Check ([IO.File]::ReadAllText($redLog) -notmatch $env:VIQ_FAKE_TOKEN) 'a token in the red log is masked before upload'
+} finally {
+    $runTests = $savedRunTests
+    Remove-Item Env:VIQ_FAKE_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $runDir
+}
 $withAdo = Get-Prompt $sampleTask $true
 $without = Get-Prompt $sampleTask $false
 Check ($withAdo -match 'read work item 4711' -and $withAdo -match 'never pass\s+savePath') 'with access, Claude Code is told to read the whole ticket, saving nothing'

@@ -106,7 +106,8 @@ LIMIT 1
 # The match is on the full path (case and a leading slash aside), not on the file name: a fix in
 # another repository that touched a file called utils.py is not history of this area.
 _PATH = "lower(ltrim(replace(p.path, chr(92), '/'), '/'))"
-# Each fix once (a pull request has a link per commit), most recent first, explicit links preferred.
+# Each fix once (a pull request has a link per commit), most recent first, explicit links preferred;
+# a fix reverted on any of its links is left out.
 HISTORICAL_FIXES_SQL = f"""
 SELECT ticket_id, fix_kind, fix_id, source_classification, paths,
        CASE WHEN fix_kind = 'commit' THEN ARRAY[fix_id] ELSE ARRAY(
@@ -123,7 +124,13 @@ FROM (
            cs.source_instance, cs.project_id, cs.repository_id
     {_FIX_JOIN}
       AND t.item_key <> %(self)s
-      AND jsonb_array_length(l.revert_commit_shas) = 0
+      AND NOT EXISTS (
+          SELECT 1 FROM evidence.ticket_fix_links AS rev
+          WHERE rev.source_instance = cs.source_instance AND rev.project_id = cs.project_id
+            AND rev.repository_id = cs.repository_id
+            AND jsonb_array_length(rev.revert_commit_shas) > 0
+            AND ((cs.fix_kind = 'pull_request' AND rev.pull_request_id = cs.fix_id)
+              OR (cs.fix_kind = 'commit' AND lower(rev.commit_sha) = cs.fix_id)))
       AND EXISTS (SELECT 1 FROM unnest(cs.paths) AS p(path) WHERE {_PATH} = ANY(%(files)s))
     ORDER BY cs.fix_kind, cs.fix_id, updated DESC, l.source_classification = 'explicit' DESC
 ) AS fixes

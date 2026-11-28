@@ -301,10 +301,24 @@ function Protect-Log([string]$path, [int]$maxBytes = 5MB) {
     if (-not (Test-Path -LiteralPath $path)) { return }
     $bytes = [IO.File]::ReadAllBytes($path)
     $cut = $bytes.Length -gt $maxBytes
-    $text = [Text.Encoding]::UTF8.GetString($bytes, 0, [Math]::Min($bytes.Length, $maxBytes))
+    $text = ConvertFrom-LogBytes $bytes $maxBytes
     $text = Protect-Text $text
     if ($cut) { $text += "`n[cut: the log was longer]" }
     [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
+}
+
+# A log's text in its own encoding: read as UTF-8, a UTF-16 log hides every credential from masking.
+function ConvertFrom-LogBytes([byte[]]$bytes, [int]$maxBytes) {
+    $count = [Math]::Min($bytes.Length, $maxBytes)
+    if ($count -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { return [Text.Encoding]::Unicode.GetString($bytes, 2, ($count - 2) -band -2) }
+    if ($count -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { return [Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, ($count - 2) -band -2) }
+    if ($count -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { return [Text.Encoding]::UTF8.GetString($bytes, 3, $count - 3) }
+    # UTF-16 without a byte order mark: most odd bytes are zero in Latin text.
+    $sample = [Math]::Min($count, 4096) -band -2
+    $zeros = 0
+    for ($i = 1; $i -lt $sample; $i += 2) { if ($bytes[$i] -eq 0) { $zeros++ } }
+    if ($sample -ge 4 -and $zeros -gt ($sample / 4)) { return [Text.Encoding]::Unicode.GetString($bytes, 0, $count -band -2) }
+    return [Text.Encoding]::UTF8.GetString($bytes, 0, $count)
 }
 
 # Credentials masked in text. Found in review: GITHUB_TOKEN=, DB_PASSWORD=, "password": "x", a token
@@ -408,7 +422,7 @@ function New-AdoMcpConfig([string]$organization, [string]$tokenFile, [string]$la
         if (-not $path -or $path -match '[\s"&|<>^%]') { throw "Not a path the MCP launcher can take: $path" }
     }
     $server = [ordered]@{ type = 'stdio'; command = 'cmd'
-        args = @('/c', $launcher, $tokenFile, $organization, $AdoMcpPackage) }
+        args = @('/c', $launcher, $tokenFile, $organization, $AdoMcpPackage, $VisionIqCommentMarker) }
     return ([ordered]@{ mcpServers = [ordered]@{ ado = $server } } | ConvertTo-Json -Depth 6)
 }
 
@@ -571,6 +585,13 @@ function Get-AgentId([string]$workRoot) {
         [IO.File]::WriteAllText($file, $id)
     }
     return $id
+}
+
+# The heartbeat's content: idle, or busy with a task (the cloud reads "state").
+function New-Heartbeat([string]$repositoryId, [string]$state, [string]$run) {
+    $beat = [ordered]@{ repository_id = $repositoryId; state = $state; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
+    if ($run) { $beat.run_id = $run }
+    return ($beat | ConvertTo-Json -Compress)
 }
 
 # Same rule as agent_prefix in app/defect/local_fix.py.

@@ -737,6 +737,7 @@ class _FixRun:
         self._task_risk_advice: list[tuple[str, str]] = []
         # Whether the fix-quality gate held the machine's fix: the run then ends, backup or not.
         self._local_held = False
+        self._gave_up = False
         # What the pull request must say about those behaviours and the second-pass review.
         self.rule_notes: tuple[str, ...] = ()
         self._scope_ms = 0  # how long reading the brief's predicted files took (start-up, L5)
@@ -917,18 +918,40 @@ class _FixRun:
         self.fix_ms += int((self.clock() - step) * 1000)
         return self._finish("PUBLISHED" if verdict == "VERIFIED" else "PARTIAL", verdict)
 
-    def _machine_silence(self, channel: Any, repository_id: str) -> int | None:
-        """Minutes since an agent for this repository last checked in, when that is longer than
-        MACHINE_SILENT_MINUTES; -1 when none ever did; None when one is listening or it cannot
-        be told."""
+    def _machine_state(self, channel: Any, repository_id: str) -> tuple[str, int | None]:
+        """Whether an agent for this repository is listening: ("idle" | "busy", None),
+        ("silent", minutes since it last checked in), ("never", None), or ("unknown", None)."""
         try:
-            seen = channel.newest(agent_prefix(repository_id))
+            newest = channel.newest(agent_prefix(repository_id))
         except Exception:
-            return None
-        if seen is None:
-            return -1
+            return "unknown", None
+        if newest is None:
+            return "never", None
+        seen, name = newest
         minutes = int((datetime.now(UTC) - seen).total_seconds() // 60)
-        return minutes if minutes > MACHINE_SILENT_MINUTES else None
+        if minutes > MACHINE_SILENT_MINUTES:
+            return "silent", minutes
+        try:
+            beat = json.loads(channel.get(name) or b"{}")
+        except Exception:
+            beat = {}
+        return ("busy" if beat.get("state") == "busy" else "idle"), None
+
+    def _stop_waiting(self, channel: Any, repository_id: str, since: float) -> Callable[[], bool]:
+        """Ends the wait early once no agent has checked in for MACHINE_SILENT_MINUTES since the
+        task was handed out; checked every few minutes."""
+        checked = {"at": since}
+
+        def stop() -> bool:
+            now = self.clock()
+            if now - since < MACHINE_SILENT_MINUTES * 60 or now - checked["at"] < 300:
+                return False
+            checked["at"] = now
+            state, _ = self._machine_state(channel, repository_id)
+            self._gave_up = state in ("silent", "never")
+            return self._gave_up
+
+        return stop
 
     def _in_base_code(self, fixes: Sequence[HistoricalFix]) -> list[HistoricalFix]:
         """Past fixes in the base commit's history (history is read from every branch). Kept
@@ -1102,7 +1125,8 @@ class _FixRun:
                 error=redact(str(error)[:_ERROR_MESSAGE_LIMIT]).text,
             )
             return None
-        silent = self._machine_silence(channel, repo.repository_id)
+        state, minutes = self._machine_state(channel, repo.repository_id)
+        silent = (minutes or 0) if state == "silent" else -1 if state == "never" else None
         progress.record(
             "local_task_published",
             "developer_machine",
@@ -1118,6 +1142,8 @@ class _FixRun:
                 silent_minutes=silent if silent >= 0 else None,
             )
             _log().warning("fix_no_machine_listening", silent_minutes=silent)
+        elif state == "busy":
+            progress.record("machine_busy", "developer_machine", "started")
         _log().info(
             "fix_task_published",
             task=task_name,
@@ -1128,7 +1154,13 @@ class _FixRun:
         )
         waiting = self.clock()
         raw = wait_for_result(
-            channel, result_name, wait, self.settings.local_poll_seconds, self.clock, self.sleep
+            channel,
+            result_name,
+            wait,
+            self.settings.local_poll_seconds,
+            self.clock,
+            self.sleep,
+            self._stop_waiting(channel, repo.repository_id, waiting),
         )
         self.fix_ms = int((self.clock() - waiting) * 1000)
         # Answered or not, the task is done here: a machine that lists tasks later, or a second
@@ -1136,10 +1168,16 @@ class _FixRun:
         with contextlib.suppress(Exception):
             channel.delete(task_name)
         if raw is None:
-            self.limitations.append(
-                f"No developer machine took the fix within {int(wait // 60)} minutes, so "
-                f"{self._instead}."
-            )
+            if self._gave_up:
+                self.limitations.append(
+                    f"No developer machine checked in for {MACHINE_SILENT_MINUTES} minutes after "
+                    f"the task was handed out, so VisionIQ stopped waiting and {self._instead}."
+                )
+            else:
+                self.limitations.append(
+                    f"No developer machine took the fix within {int(wait // 60)} minutes, so "
+                    f"{self._instead}."
+                )
             if silent is not None:
                 when = (
                     "had ever checked in"

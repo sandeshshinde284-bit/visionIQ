@@ -471,21 +471,21 @@ class BucketChannel:
             f"{STORAGE_API}/storage/v1/b/{self._bucket}/o/{quote(name, safe='')}", timeout=30
         )
 
-    def newest(self, prefix: str) -> datetime | None:
-        """When the newest object under ``prefix`` was written (storage's clock), or None."""
+    def newest(self, prefix: str) -> tuple[datetime, str] | None:
+        """The newest object under ``prefix``: when it was written, and its name."""
         response = self._session.get(
             f"{STORAGE_API}/storage/v1/b/{self._bucket}/o",
-            params={"prefix": prefix, "fields": "items(updated)", "maxResults": 100},
+            params={"prefix": prefix, "fields": "items(name,updated)", "maxResults": 100},
             timeout=30,
         )
         if response.status_code != 200:
             raise RuntimeError(f"list_http_{response.status_code}")
-        times = [
-            datetime.fromisoformat(str(item["updated"]).replace("Z", "+00:00"))
+        found = [
+            (datetime.fromisoformat(str(item["updated"]).replace("Z", "+00:00")), str(item["name"]))
             for item in response.json().get("items", [])
-            if item.get("updated")
+            if item.get("updated") and item.get("name")
         ]
-        return max(times, default=None)
+        return max(found, default=None)
 
 
 def agent_prefix(repository_id: str) -> str:
@@ -500,6 +500,7 @@ def wait_for_result(
     poll_seconds: float,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    stop: Callable[[], bool] | None = None,
 ) -> bytes | None:
     """The result object once it exists, or None when ``seconds`` pass without one. A failed
     read is retried at the next poll: a passing storage fault never ends the wait. Found in
@@ -512,7 +513,7 @@ def wait_for_result(
             found = None
         if found is not None:
             return found
-        if clock() + poll_seconds > deadline:
+        if clock() + poll_seconds > deadline or (stop is not None and stop()):
             return None
         sleep(poll_seconds)
 

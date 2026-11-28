@@ -74,10 +74,12 @@ Windows user. No administrator rights are needed.
   `WARNING: cannot read gs://<bucket> (signed_out): run gcloud auth login as this Windows user`.
   gcloud's sign-in expires; until it is renewed, no task is picked up.
 - While it can read the bucket, the agent writes a heartbeat every 5 minutes
-  (`fix-agents/<repository>/<agent id>.json`). When a task is handed out and no agent has checked
-  in for 15 minutes, the run page says so at once, and the ticket comment says why if the wait
-  ends. The cloud's service account needs to list objects in the bucket for this
-  (`storage.objects.list`); without it, the check is skipped.
+  (`fix-agents/<repository>/<agent id>.json`), saying `idle`, or `busy` while it works on a task
+  (a background job keeps it going then). When a task is handed out and no agent has checked in for
+  15 minutes, the run page says so at once, the cloud stops waiting after another 15 minutes
+  instead of the full wait, and the ticket comment says why. A busy agent is shown as busy. The
+  cloud's service account needs to list objects in the bucket for this (`storage.objects.list`);
+  without it, the check is skipped.
 - To see why Windows stopped the task, turn on Task Scheduler's history once (administrator):
   `wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true`.
 - A laptop that sleeps pauses the agent. Keep it awake while tickets may come in, or move the agent
@@ -125,7 +127,8 @@ past fixes are only fixes that are in the code being fixed: one merged after the
 or only on another branch, is left out by the cloud and again by the agent (`git merge-base
 --is-ancestor`), since for a defect that fix solved it would be the answer. Each fix is listed once.
 Comments VisionIQ itself posted on the ticket (they carry the `visioniq-brief` marker) are not
-evidence, and Claude Code is told so.
+evidence: `ado-mcp-filter.js` runs the server and removes them, and any field holding the marker,
+before Claude Code sees the answer. Claude Code is also told so.
 
 With
 a token saved by `set-ado-token.ps1`, Claude Code can also read, through Microsoft's Azure DevOps MCP server

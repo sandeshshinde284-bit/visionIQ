@@ -240,6 +240,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "fix_checked": return failed ? "The change was refused by the repository's rules" : "The change passed the repository's rules";
       case "fix_committed": return "Change committed to a branch";
       case "fix_tested": return (failed ? "The new test still fails with the change" : "The new test passes with the change") + (onMachine(r) ? ", on the developer machine" : "");
+      case "machine_busy": return "The developer machine is busy with another fix; this one is next";
       case "no_machine_listening": return "No developer machine is listening: " + silence(r);
       case "fix_held": return "Fix held for an engineer: the second-pass review found " + count(f.problems, "problem") + "; no pull request";
       case "regression_checked": return "Related tests: " + words(f.outcome);
@@ -297,11 +298,12 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       activeModel = current.stage === "model_call" ? (current.facts || {}).model : null;
     }
 
-    var pull = null, noPull = false, heldFix = false, silent = null, waiting = null, attempts = 1;
+    var pull = null, noPull = false, heldFix = false, silent = null, busy = false, waiting = null, attempts = 1;
     items.forEach(function (r) {
       if (r.stage === "pull_request_opened") { pull = (r.facts || {}).pull_request || "opened"; }
       if (r.stage === "fix_held") { heldFix = true; }
       if (r.stage === "no_machine_listening") { silent = r; }
+      if (r.stage === "machine_busy") { busy = true; }
       if (r.stage === "no_pull_request") { noPull = true; }
       if (r.stage === "local_task_published" && r.status === "started") { waiting = r; }
       if (r.stage === "local_result_received" || r.stage === "local_fallback_cloud") { waiting = null; }
@@ -312,7 +314,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     } else if (waiting) {
       var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - Date.now()) / 60000));
       status(silent ? "warn" : "live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : "") +
-        (silent ? "; " + silence(silent) : ""));
+        (silent ? "; " + silence(silent) : busy ? "; it is busy with another fix and starts this one next" : ""));
     } else {
       status("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start");
     }

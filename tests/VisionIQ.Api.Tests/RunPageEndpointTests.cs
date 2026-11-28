@@ -54,6 +54,7 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
         Assert.Contains("Checked on the developer machine by the referee (no AI).", html, StringComparison.Ordinal);
         Assert.Contains("case \"no_machine_listening\"", html, StringComparison.Ordinal);
         Assert.Contains("is the agent running and signed in to gcloud?", html, StringComparison.Ordinal);
+        Assert.Contains("case \"machine_busy\"", html, StringComparison.Ordinal);
     }
 
     [Fact]

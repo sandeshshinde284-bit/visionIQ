@@ -117,3 +117,42 @@ def test_a_commit_of_an_abandoned_pull_request_is_not_a_past_fix() -> None:
 
     assert _past_fixes(corpus) == []
     assert _risk_fixes(corpus) == []
+
+
+def test_a_fix_reverted_on_any_of_its_links_is_not_a_past_fix() -> None:
+    corpus = Corpus()
+    _bug(corpus, 701)
+    corpus.fix("701", "801", FILES)
+    with psycopg.connect(conninfo("API")) as conn:
+        conn.execute(
+            "INSERT INTO evidence.ticket_fix_links (association_key, source_instance, "
+            "project_id, ticket_id, repository_id, pull_request_id, commit_sha, "
+            "source_classification, revert_commit_shas) VALUES (%s, %s, 'Payments', '701', "
+            "'repo-1', '801', %s, 'explicit', %s)",
+            (
+                hashlib.sha256(f"{corpus.org}|701|revert".encode()).hexdigest(),
+                corpus.org,
+                "e" * 40,
+                '["' + "f" * 40 + '"]',
+            ),
+        )
+
+    assert _past_fixes(corpus) == []
+
+
+def test_the_index_check_finds_nothing_left_after_indexing() -> None:
+    from app.knowledge import snapshots
+    from app.knowledge.embeddings import HashingEmbedder
+    from app.knowledge.index_check import check
+
+    corpus = Corpus()
+    sha = "a1" * 20
+    corpus.add("commit", {"id": sha, "commitId": sha, "comment": "[VisionIQ draft] #9 Fix"})
+    corpus.add("pull_request", {"id": 9, "title": "t", "description": "d", "status": "abandoned"})
+    snapshots.refresh(conninfo("INTELLIGENCE"), corpus.read, HashingEmbedder())
+
+    assert check(conninfo("INTELLIGENCE")) == {
+        "draft_commits": 0,
+        "abandoned_pull_requests": 0,
+        "older_chunker_entries": 0,
+    }
