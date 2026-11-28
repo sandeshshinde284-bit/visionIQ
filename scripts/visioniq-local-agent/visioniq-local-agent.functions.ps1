@@ -116,12 +116,33 @@ function Test-AssertionFailure([string]$message) {
     return $message -match '(?i)\b(assert\w*|expect(ed)?|should|AssertionError|to(Be|Equal|StrictEqual|Contain|Have\w*|Match\w*|Throw\w*)|but (was|got|received)|received:|actual:)\b|Assert\.'
 }
 
+# R8: the value a skipped case has in a run's cases. A skipped test is neither passed nor failed:
+# found in review, it was read as passed, so a skipped test could count as green or as proof that
+# a behaviour still holds.
+$SkippedCase = '<skipped>'
+
+# The cases of a JUnit report (as run-tests.ps1 writes it): name => $null (passed), the failure
+# message, or $SkippedCase.
+function Read-Cases([string]$report) {
+    $cases = @{}
+    if (-not (Test-Path $report)) { return $cases }
+    [xml]$xml = Get-Content -Raw -Encoding UTF8 $report
+    foreach ($case in $xml.SelectNodes('//testcase')) {
+        $key = "$($case.classname) > $($case.name)"
+        $failure = $case.SelectSingleNode('failure|error')
+        $cases[$key] = if ($failure) { [string]$failure.GetAttribute('message') }
+            elseif ($case.SelectSingleNode('skipped')) { $SkippedCase } else { $null }
+    }
+    return $cases
+}
+
 # What one referee run proved for a set of test ids, and the exact cases that are those ids (only
 # the fix's test files run in red and green, so a short id cannot reach another file's test):
 #   FAIL_TARGET_SIGNATURE   every id ran, at least one failed a check and the others passed
-#   PASS                    every id ran and passed
+#   PASS                    every id ran and passed, and the test run itself ended well
 #   FAIL_DIFFERENT_SIGNATURE a failure that is not a failed check
-#   INCONCLUSIVE            an id ran no case; the run's own outcome when nothing ran at all
+#   INCONCLUSIVE            an id ran no case or was skipped; or every id passed but the test run
+#                           exited with an error (R8); the run's own outcome when nothing ran
 # Ids that pass on the original code are guards of behaviour that already works (seen with a real
 # result, 117024: 5 of 8 named tests failed a check, 3 guards passed, and the fix was refused).
 # Green still needs every id to pass.
@@ -132,10 +153,18 @@ function Get-IdsOutcome($run, [string[]]$ids) {
         $found = @(Find-TestCases $run.cases $id)
         if (-not $found) { return @{ outcome = 'INCONCLUSIVE'; signature = "No test ran for: $(Limit $id 200)"; keys = $keys } }
         $keys += @($found | ForEach-Object { $_.Key })
+        if (@($found | Where-Object { $_.Value -eq $SkippedCase })) {
+            return @{ outcome = 'INCONCLUSIVE'; signature = "Skipped, so not run: $(Limit $id 200)"; keys = $keys }
+        }
         $failed = @($found | Where-Object { $null -ne $_.Value })
         if ($failed) { $failing += $failed[0] } else { $passing++ }
     }
-    if ($passing -eq $ids.Count) { return @{ outcome = 'PASS'; signature = $null; keys = $keys } }
+    if ($passing -eq $ids.Count) {
+        if ($run.outcome -eq 'ENVIRONMENT_ERROR') {
+            return @{ outcome = 'INCONCLUSIVE'; signature = 'The named tests passed, but the test run exited with an error.'; keys = $keys }
+        }
+        return @{ outcome = 'PASS'; signature = $null; keys = $keys }
+    }
     $other = @($failing | Where-Object { -not (Test-AssertionFailure $_.Value) })
     if ($other) {
         return @{ outcome = 'FAIL_DIFFERENT_SIGNATURE'; signature = (Limit "$($other[0].Key): $($other[0].Value)" 2000); keys = $keys }
@@ -160,17 +189,25 @@ function Get-UnprovedBugTests($run, [string[]]$ids, $guards) {
     return $unproved
 }
 
-# A suite's changes against the original code: newly failing cases, and cases that passed before
-# and are gone with the fix (found in review: a fix that stopped a test project from building
-# dropped its cases and the suite said PASS). The fix's own cases ($own, exact keys from red and
-# green) are judged there; a test that disappeared from one of the fix's own test classes is an
-# updated existing test, which the cloud lists for an engineer.
+# A suite's changes against the original code: newly failing cases, cases that passed before and
+# are gone with the fix (found in review: a fix that stopped a test project from building dropped
+# its cases and the suite said PASS), and cases that passed before and are skipped with the fix
+# (R8). A case skipped in both runs changes nothing. The fix's own cases ($own, exact keys from red
+# and green) are judged there; a test that disappeared from one of the fix's own test classes is an
+# updated existing test, which the cloud lists for an engineer. A run that exited with an error
+# though no case failed proves nothing: the outcome is then at best INCONCLUSIVE (R8).
 function Get-SuiteBreaks($before, $after, [string[]]$own) {
     $ownClasses = @($own | ForEach-Object { ($_ -split ' > ', 2)[0] } | Select-Object -Unique)
     $broken = @()
     foreach ($case in $after.cases.GetEnumerator()) {
         if ($null -eq $case.Value -or $own -contains $case.Key) { continue }
-        if ($before.cases.ContainsKey($case.Key) -and $null -ne $before.cases[$case.Key]) { continue }
+        $had = $before.cases.ContainsKey($case.Key)
+        $was = if ($had) { $before.cases[$case.Key] } else { $null }
+        if ($case.Value -eq $SkippedCase) {
+            if ($had -and $null -eq $was) { $broken += "$($case.Key) (skipped with the fix)" }
+            continue
+        }
+        if ($had -and $null -ne $was -and $was -ne $SkippedCase) { continue }  # already failing
         $broken += $case.Key
     }
     foreach ($case in $before.cases.GetEnumerator()) {
@@ -178,10 +215,13 @@ function Get-SuiteBreaks($before, $after, [string[]]$own) {
         if ($ownClasses -contains ($case.Key -split ' > ', 2)[0]) { continue }
         $broken += "$($case.Key) (no longer runs with the fix)"
     }
-    $already = @($after.cases.GetEnumerator() | Where-Object { $null -ne $_.Value -and $before.cases.ContainsKey($_.Key) -and $null -ne $before.cases[$_.Key] } | ForEach-Object { $_.Key })
+    $failing = { param($value) $null -ne $value -and $value -ne $SkippedCase }
+    $already = @($after.cases.GetEnumerator() | Where-Object { (& $failing $_.Value) -and $before.cases.ContainsKey($_.Key) -and (& $failing $before.cases[$_.Key]) } | ForEach-Object { $_.Key })
     $outcome = if ($before.cases.Count -eq 0) { 'INCONCLUSIVE' }
         elseif ($after.cases.Count -eq 0) { 'FAIL_DIFFERENT_SIGNATURE' }
-        elseif ($broken) { 'FAIL_DIFFERENT_SIGNATURE' } else { 'PASS' }
+        elseif ($broken) { 'FAIL_DIFFERENT_SIGNATURE' }
+        elseif ($before.outcome -eq 'ENVIRONMENT_ERROR' -or $after.outcome -eq 'ENVIRONMENT_ERROR') { 'INCONCLUSIVE' }
+        else { 'PASS' }
     if ($after.cases.Count -eq 0 -and $before.cases.Count -gt 0) { $broken = @('no test of the suite ran with the fix') }
     return @{ outcome = $outcome; broken = $broken; already = $already }
 }
@@ -309,40 +349,66 @@ function Save-AdoToken([string]$pat, [string]$path) {
 }
 
 # S4: what the Claude Code stream says (--output-format stream-json): its final result (session,
-# turns, cost, answer) and how often each tool was called. Tool calls are what Claude Code did,
-# not what it says it did.
+# turns, cost, answer), how often each tool was called, which calls failed, and the Azure DevOps
+# work items and pull requests that calls which succeeded asked for. Tool calls and their results
+# are what Claude Code did, not what it says it did (found in review: a failed call counted as the
+# ticket read).
 function Read-ClaudeStream([string[]]$lines) {
-    $meta = $null; $tools = @{}
+    $meta = $null; $tools = @{}; $ok = @{}; $failed = @{}; $calls = @{}; $items = New-Object System.Collections.Generic.List[string]
     foreach ($line in $lines) {
         if (-not $line -or $line[0] -ne '{') { continue }
         $event = try { $line | ConvertFrom-Json } catch { $null }
         if (-not $event) { continue }
         if ($event.type -eq 'result') { $meta = $event }
-        if ($event.type -eq 'assistant') {
-            foreach ($block in @($event.message.content)) {
-                if ($block.type -eq 'tool_use' -and $block.name) { $tools["$($block.name)"] = 1 + [int]$tools["$($block.name)"] }
+        foreach ($block in @($event.message.content)) {
+            if ($event.type -eq 'assistant' -and $block.type -eq 'tool_use' -and $block.name) {
+                $name = "$($block.name)"
+                $tools[$name] = 1 + [int]$tools[$name]
+                if ($block.id) { $calls["$($block.id)"] = $block }
+            }
+            if ($event.type -eq 'user' -and $block.type -eq 'tool_result' -and $calls.ContainsKey("$($block.tool_use_id)")) {
+                $call = $calls["$($block.tool_use_id)"]; $name = "$($call.name)"
+                if ($block.is_error -eq $true) { $failed[$name] = 1 + [int]$failed[$name]; continue }
+                $ok[$name] = 1 + [int]$ok[$name]
+                foreach ($item in @(Get-AdoItems $name $call.input)) { if (-not $items.Contains($item)) { $items.Add($item) } }
             }
         }
     }
-    return @{ meta = $meta; tools = $tools }
+    return @{ meta = $meta; tools = $tools; ok = $ok; failed = $failed; items = @($items | Select-Object -First 30) }
 }
 
-# S4: whether Claude Code read the ticket from Azure DevOps, from the tool calls it made.
-function Get-AdoContext([bool]$available, $tools) {
-    if (-not $available) { return [ordered]@{ ado = 'unavailable'; calls = @{} } }
-    $calls = [ordered]@{}
-    foreach ($name in @($tools.Keys | Sort-Object)) {
-        if ($name -like 'mcp__ado__*') { $calls[(Limit ($name -replace '^mcp__ado__', '') 100)] = [int]$tools[$name] }
-    }
-    return [ordered]@{ ado = $(if ($calls.Count) { 'used' } else { 'not_used' }); calls = $calls }
+# S4: the work items and pull requests an Azure DevOps tool call asked for, as "work_item:<id>" or
+# "pull_request:<id>" (ids only; nothing the call returned).
+function Get-AdoItems([string]$name, $request) {
+    if ($null -eq $request -or $name -notlike 'mcp__ado__*') { return @() }
+    $kind = if ($name -like 'mcp__ado__repo_pull_request*') { 'pull_request' } else { 'work_item' }
+    $keys = if ($kind -eq 'pull_request') { '^(pullRequestId|pullRequestIds|id)$' } else { '^(id|ids|workItemId|workItemIds)$' }
+    return @($request.PSObject.Properties | Where-Object { $_.Name -match $keys } | ForEach-Object { @($_.Value) } |
+        ForEach-Object { "$_" } | Where-Object { $_ -match '^\d{1,10}$' } | ForEach-Object { "${kind}:$_" } | Select-Object -Unique)
 }
 
-# A9: how a named test ran in a referee run: PASS, FAIL, or NOT_RUN when no case matches it.
+# S4: whether Claude Code read the ticket from Azure DevOps, from the calls it made and how they
+# ended: "used" only when at least one succeeded.
+function Get-AdoContext([bool]$available, $read) {
+    if (-not $available) { return [ordered]@{ ado = 'unavailable'; calls = @{}; failed = @{}; items = @() } }
+    $pick = { param($counts) $out = [ordered]@{}
+        foreach ($name in @($counts.Keys | Sort-Object)) { if ($name -like 'mcp__ado__*') { $out[(Limit ($name -replace '^mcp__ado__', '') 100)] = [int]$counts[$name] } }
+        $out }
+    $calls = & $pick $read.ok; $failed = & $pick $read.failed
+    return [ordered]@{ ado = $(if ($calls.Count) { 'used' } else { 'not_used' }); calls = $calls; failed = $failed
+        items = @(@($read.items) | Where-Object { $_ -match '^(work_item|pull_request):\d{1,10}$' } | Select-Object -First 30) }
+}
+
+# A9: how a named test ran in a referee run: PASS; FAIL; SKIPPED (R8: never a pass); NOT_RUN when
+# no case matches it; ERROR when it passed but the test run itself exited with an error (R8: its
+# result is not trusted).
 function Get-CaseOutcome($run, [string]$id) {
     if (-not $id) { return 'NOT_RUN' }
     $found = @(Find-TestCases $run.cases $id)
     if (-not $found) { return 'NOT_RUN' }
+    if (@($found | Where-Object { $_.Value -eq $SkippedCase })) { return 'SKIPPED' }
     if (@($found | Where-Object { $null -ne $_.Value })) { return 'FAIL' }
+    if ($run.outcome -eq 'ENVIRONMENT_ERROR') { return 'ERROR' }
     return 'PASS'
 }
 
@@ -353,6 +419,10 @@ function Enter-WorkRootLock([string]$root) {
     New-Item -ItemType Directory -Force -Path $root | Out-Null
     try {
         return [IO.File]::Open((Join-Path $root 'agent.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch [System.UnauthorizedAccessException] {
+        # Not "in use": this user may not write there (a folder another user created). Said as it
+        # is, rather than waited on for ever.
+        throw "This Windows user cannot write to $root; give it access, or start the agent with another -WorkRoot."
     } catch {
         return $null
     }
@@ -372,6 +442,8 @@ function ConvertFrom-ReviewAnswer([string]$text) {
     $answer = try { $text.Substring($start, $end - $start + 1) | ConvertFrom-Json } catch { $null }
     if (-not $answer -or "$($answer.verdict)" -notin @('ok', 'revise')) { return $null }
     $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 } | Select-Object -First 6)
+    # Found in review: "revise" with no findings counted as a clean review.
+    if ("$($answer.verdict)" -eq 'revise' -and -not $findings.Count) { $findings = @('The reviewer asked for changes without naming them.') }
     return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings }
 }
 

@@ -90,7 +90,14 @@ def fixed(task: dict[str, Any], **changes: Any) -> dict[str, Any]:
         "changes": [{"path": SOURCE, "content": SAFE}],
         "suite": {"outcome": "PASS", "cases": 12},
         "machine": {"os": "windows", "architecture": "x86_64", "toolchain": {"python": "3.14"}},
-        "agent": {"name": "claude-code", "version": "2.3.0", "model": "claude-sonnet-5-5"},
+        "agent": {
+            "name": "claude-code",
+            "version": "2.3.0",
+            "model": "claude-sonnet-5-5",
+            "quality_policy": "a9",
+        },
+        # A9: a clean independent review; tests of the gate change it.
+        "review": {"verdict": "ok", "findings": [], "revised": False},
     }
     value.update(changes)
     return value
@@ -898,19 +905,68 @@ def test_a_risk_shown_not_to_apply_is_a_note_not_a_hold(tmp_path: Path) -> None:
     )
 
 
-def test_a_result_from_an_agent_before_a9_is_taken_and_labelled(tmp_path: Path) -> None:
-    result, runner = checked(tmp_path)
+def test_a_result_from_an_agent_before_a9_is_held_not_taken(tmp_path: Path) -> None:
+    # Found in review: a result shaped like an old agent's (no rules, no review) skipped the gate.
+    old_agent = {"name": "claude-code", "version": "2.3.0", "model": "claude-sonnet-5-5"}
+    result, runner = checked(tmp_path, agent=old_agent, review=None)
 
-    assert not runner.calls and result.state != "BLOCKED"
-    assert any(line.startswith("Made by an agent before A9") for line in result.limitations)
+    assert laptop_only_ended(result, runner, HELD)
+    assert any("does not follow the a9 quality policy" in line for line in result.limitations)
+
+
+def test_every_task_asks_for_the_a9_quality_policy(tmp_path: Path) -> None:
+    machine = Machine(fixed)
+
+    local(tmp_path, machine)
+
+    (task,) = machine.tasks.values()
+    assert task["quality_policy"] == "a9"
 
 
 def test_whether_the_ticket_was_read_from_azure_devops_is_said(tmp_path: Path) -> None:
-    context = {"ado": "used", "calls": {"wit_work_item": 3, "repo_pull_request": 1}}
+    context = {
+        "ado": "used",
+        "calls": {"wit_work_item": 3, "repo_pull_request": 1},
+        "failed": {"wit_work_item_attachment": 1},
+        "items": ["work_item:117024", "pull_request:38439"],
+    }
     used, _ = checked(tmp_path / "used", rules=[PROVEN], review=REVIEWED, context=context)
     unused, _ = checked(
         tmp_path / "unused", rules=[PROVEN], review=REVIEWED, context={"ado": "not_used"}
     )
 
-    assert any("repo_pull_request x1, wit_work_item x3" in line for line in used.limitations)
+    line = next(line for line in used.limitations if "read from Azure DevOps" in line)
+    assert "work item 117024, pull request 38439" in line
+    assert "repo_pull_request x1, wit_work_item x3" in line and "1 call(s) failed" in line
     assert any("did not read the ticket there" in line for line in unused.limitations)
+
+
+def test_azure_devops_calls_that_all_failed_are_not_a_ticket_read(tmp_path: Path) -> None:
+    # Found in review: a failed call counted as the ticket read.
+    context = {"ado": "not_used", "failed": {"wit_work_item": 2}}
+    result, _ = checked(tmp_path, rules=[PROVEN], review=REVIEWED, context=context)
+
+    assert any("all 2 call(s) failed" in line for line in result.limitations)
+
+
+def test_an_azure_devops_item_that_is_not_an_id_is_refused(tmp_path: Path) -> None:
+    context = {"ado": "used", "calls": {"wit_work_item": 1}, "items": ["work_item:1; rm -rf"]}
+    result, _ = checked(tmp_path, rules=[PROVEN], review=REVIEWED, context=context)
+
+    assert any("could not be read" in line for line in result.limitations)
+
+
+def test_a_risk_named_inside_a_longer_source_counts_as_checked(tmp_path: Path) -> None:
+    # Found in review: "ADV-002 (brief)" did not match "ADV-002", and a correct fix was held.
+    rule = {**PROVEN, "source": "ADV-002 (brief), code"}
+    result, runner = checked(tmp_path, rules=[rule], review=REVIEWED)
+
+    assert not runner.calls and result.state != "BLOCKED"
+    assert not any(line.startswith("Not checked") for line in result.limitations)
+
+
+def test_a_similar_advice_id_does_not_count_as_checked(tmp_path: Path) -> None:
+    rule = {**PROVEN, "source": "ADV-0021"}
+    result, runner = checked(tmp_path, rules=[rule], review=REVIEWED)
+
+    assert laptop_only_ended(result, runner, HELD)

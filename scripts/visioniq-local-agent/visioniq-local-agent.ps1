@@ -157,18 +157,6 @@ function Send-Result([string]$run) {
     }
 }
 
-# The cases of a JUnit report (as run-tests.ps1 writes it): name => failure message or $null.
-function Read-Cases([string]$report) {
-    $cases = @{}
-    if (-not (Test-Path $report)) { return $cases }
-    [xml]$xml = Get-Content -Raw -Encoding UTF8 $report
-    foreach ($case in $xml.SelectNodes('//testcase')) {
-        $key = "$($case.classname) > $($case.name)"
-        $failure = $case.SelectSingleNode('failure|error')
-        $cases[$key] = if ($failure) { [string]$failure.GetAttribute('message') } else { $null }
-    }
-    return $cases
-}
 
 # Run tests with run-tests.ps1 in a tree; returns @{ outcome; signature; cases; ms; log }.
 function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$logs) {
@@ -190,7 +178,8 @@ function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$
         $code = $LASTEXITCODE
     } finally { Pop-Location }
     $cases = Read-Cases $report
-    $failed = @($cases.GetEnumerator() | Where-Object { $null -ne $_.Value })
+    # Skipped cases are neither passed nor failed (R8).
+    $failed = @($cases.GetEnumerator() | Where-Object { $null -ne $_.Value -and $_.Value -ne $SkippedCase })
     $outcome = if ($cases.Count -eq 0) { 'ENVIRONMENT_ERROR' } elseif ($failed) { 'FAIL_DIFFERENT_SIGNATURE' } elseif ($code -ne 0) { 'ENVIRONMENT_ERROR' } else { 'PASS' }
     return @{ outcome = $outcome; cases = $cases; ms = [int]$watch.ElapsedMilliseconds; log = $log }
 }
@@ -395,7 +384,6 @@ function Invoke-Task($task) {
     $mcpArgs = @('--strict-mcp-config')  # never the user's own MCP servers
     $tokenFile = Join-Path $work 'ado-token.dpapi'
     if ($ado) {
-        Save-AdoToken $adoReadPat $tokenFile
         $mcpFile = Join-Path $work 'ado-mcp.json'
         [IO.File]::WriteAllText($mcpFile, (New-AdoMcpConfig $organization $tokenFile (Join-Path $PSScriptRoot 'ado-mcp.cmd')), [Text.UTF8Encoding]::new($false))
         $mcpArgs += @('--mcp-config', $mcpFile)
@@ -413,18 +401,42 @@ function Invoke-Task($task) {
     $timeForMore = { (& $minutesLeft) -gt $RefereeReserveMinutes }
     # One Claude Code call in the worktree, kept in logs/<name>.json. The fix and its revision are
     # streamed, so the tools Claude Code really called are counted (S4); the review is not.
-    $toolCalls = @{}
+    $adoRead = @{ ok = @{}; failed = @{}; items = @() }  # the fix and revision calls, merged
+    $callState = @{ timedOut = $false }  # whether the last call ran out of time
     $callClaude = {
         param([string]$prompt, [int]$maxTurns, [string]$allowed, [string]$denied, [string]$name, [string]$resume, [bool]$stream)
         $format = if ($stream) { @('--output-format', 'stream-json', '--verbose') } else { @('--output-format', 'json') }
         $arguments = @('-p') + $format + @('--max-turns', $maxTurns, '--model', $chosen,
             '--permission-mode', 'acceptEdits', '--allowedTools', $allowed, '--disallowedTools', $denied) + $mcpArgs
         if ($resume) { $arguments += @('--resume', $resume) }
-        $answer = @($prompt | & $Claude @arguments 2> (Join-Path $logs "$name.err"))
-        $answer | Set-Content -Encoding utf8 (Join-Path $logs "$name.json")
+        # A hard limit: the call is stopped, with everything it started, when it would eat into the
+        # referee's time (found in review: the reserve was only checked before a call began).
+        $seconds = [int64]$task.deadline_epoch - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 60 * $RefereeReserveMinutes
+        if ($seconds -lt 60) { $callState.timedOut = $true; Write-Step "Claude Code call '$name' not started: no time left before the referee"; return $null }
+        # The MCP server's helper deletes the token file as soon as it has read it: written again
+        # for each call, it exists only while the server starts.
+        if ($ado) { Save-AdoToken $adoReadPat $tokenFile }
+        $out = Join-Path $logs "$name.json"
+        $promptFile = Join-Path $work "$name.prompt.txt"; $argsFile = Join-Path $work "$name.args.json"
+        [IO.File]::WriteAllText($promptFile, $prompt, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($argsFile, (ConvertTo-Json -InputObject @($arguments | ForEach-Object { "$_" })), [Text.UTF8Encoding]::new($false))
+        Remove-Item -Force -ErrorAction SilentlyContinue $out
+        $helper = ConvertTo-TaskArguments (Join-Path $PSScriptRoot 'invoke-claude.ps1') ([ordered]@{
+                Claude = $Claude; PromptFile = $promptFile; ArgsFile = $argsFile; OutFile = $out; ErrFile = (Join-Path $logs "$name.err") })
+        $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+            -ArgumentList $helper -WorkingDirectory $fixTree -WindowStyle Hidden -PassThru
+        $null = $process.Handle
+        $callState.timedOut = -not $process.WaitForExit([int]([Math]::Min($seconds, 86400) * 1000))
+        if ($callState.timedOut) {
+            & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+            Write-Step "Claude Code call '$name' stopped: its time ran out ($([Math]::Floor($seconds / 60)) min)"
+        }
+        Remove-Item -Force -ErrorAction SilentlyContinue $promptFile, $argsFile
+        $answer = if (Test-Path $out) { @(Get-Content -Encoding UTF8 $out) } else { @() }
         if (-not $stream) { return $(try { ($answer -join "`n") | ConvertFrom-Json } catch { $null }) }
         $read = Read-ClaudeStream $answer
-        foreach ($tool in $read.tools.Keys) { $toolCalls[$tool] = [int]$toolCalls[$tool] + $read.tools[$tool] }
+        foreach ($kind in 'ok', 'failed') { foreach ($tool in $read[$kind].Keys) { $adoRead[$kind][$tool] = [int]$adoRead[$kind][$tool] + $read[$kind][$tool] } }
+        $adoRead.items = @(@($adoRead.items) + @($read.items) | Select-Object -Unique)
         return $read.meta
     }
     $notReviewed = { param([string]$why, [bool]$revisedAlready) [ordered]@{ verdict = 'not_reviewed'; findings = @(Limit $why 600); revised = $revisedAlready } }
@@ -433,7 +445,9 @@ function Invoke-Task($task) {
     try {
         Write-Step "Claude Code ($chosen, up to $turns turns, Azure DevOps $(if ($ado) { 'read-only' } else { 'off' })): investigate, test, fix"
         $meta = & $callClaude (Get-Prompt $task $ado) $turns $fixTools $deny 'claude' '' $true
-        $summary = & $readSummary
+        $fixTimedOut = $callState.timedOut
+        # A fix stopped half-way is not taken, even if it left a summary behind.
+        $summary = if ($fixTimedOut) { $null } else { & $readSummary }
         if ($summary -and $summary.status -ne 'not_reproduced') {
             # A9: a strict reviewer that may not edit; its problems send the fix back once.
             if (-not (& $timeForMore)) {
@@ -443,7 +457,7 @@ function Invoke-Task($task) {
                 $answer = & $callClaude (Get-ReviewPrompt $task $ado) 30 $reviewTools $reviewDeny 'claude-review' '' $false
                 $first = ConvertFrom-ReviewAnswer "$($answer.result)"
                 if (-not $first) {
-                    $review = & $notReviewed 'the reviewer gave no readable answer' $false
+                    $review = & $notReviewed $(if ($callState.timedOut) { 'the review ran out of time before the referee' } else { 'the reviewer gave no readable answer' }) $false
                 } elseif ($first.verdict -eq 'ok' -or -not $first.findings.Count) {
                     $review = [ordered]@{ verdict = 'ok'; findings = @($first.findings); revised = $false }
                 } elseif (-not $meta.session_id -or -not (& $timeForMore)) {
@@ -460,7 +474,7 @@ function Invoke-Task($task) {
                         Write-Step 'independent review of the revision (no edits)'
                         $answer = & $callClaude (Get-ReviewPrompt $task $ado) 30 $reviewTools $reviewDeny 'claude-review-2' '' $false
                         $second = ConvertFrom-ReviewAnswer "$($answer.result)"
-                        $review = if (-not $second) { & $notReviewed 'the reviewer of the revision gave no readable answer' $true }
+                        $review = if (-not $second) { & $notReviewed $(if ($callState.timedOut) { 'the review of the revision ran out of time before the referee' } else { 'the reviewer of the revision gave no readable answer' }) $true }
                             elseif ($second.verdict -eq 'ok' -or -not $second.findings.Count) { [ordered]@{ verdict = 'ok'; findings = @($second.findings); revised = $true } }
                             else { [ordered]@{ verdict = 'concerns'; findings = @($second.findings); revised = $true } }
                     }
@@ -471,17 +485,21 @@ function Invoke-Task($task) {
         Remove-Item -Force -ErrorAction SilentlyContinue $tokenFile
         Pop-Location
     }
-    $context = Get-AdoContext $ado $toolCalls
+    $context = Get-AdoContext $ado $adoRead
     Remove-Item -Force -ErrorAction SilentlyContinue $summaryPath
     $machine = @{ os = 'windows'; architecture = (Limit ("$env:PROCESSOR_ARCHITECTURE".ToLower()) 40); toolchain = @{
             dotnet = (Limit ((& dotnet --version 2>$null) -join '') 100); node = (Limit ((& node --version 2>$null) -join '') 100) } }
-    $agent = @{ name = 'claude-code'; version = (Limit ((& $Claude --version 2>$null) -join '').Trim() 60); model = (Limit "$(@($meta.modelUsage.PSObject.Properties.Name) -join ',')" 80); turns = [int]($meta.num_turns) }
+    $agent = @{ name = 'claude-code'; version = (Limit ((& $Claude --version 2>$null) -join '').Trim() 60); model = (Limit "$(@($meta.modelUsage.PSObject.Properties.Name) -join ',')" 80); turns = [int]($meta.num_turns)
+        # A9: the fix-quality policy this agent follows; the cloud holds results without it.
+        quality_policy = 'a9' }
     $result = [ordered]@{ task_version = 1; run_id = $run; base_sha = $task.base_sha; machine = $machine; agent = $agent }
     $fail = { param($detail) $result.status = 'failed'; $result.detail = (Limit $detail 2000); $result }
 
     if (-not $summary -or $summary.status -eq 'not_reproduced') {
         $result.status = if ($summary) { 'not_reproduced' } else { 'failed' }
-        $result.detail = if ($summary) { Limit ([string]$summary.detail) 2000 } else { 'Claude Code ended without a summary.' }
+        $result.detail = if ($summary) { Limit ([string]$summary.detail) 2000 }
+            elseif ($fixTimedOut) { 'Claude Code ran out of time before the referee''s reserve (-RefereeReserveMinutes) and was stopped.' }
+            else { 'Claude Code ended without a summary.' }
         return $result
     }
     # One entry per file: Claude Code may name a file once per test it added there ("./" dropped).

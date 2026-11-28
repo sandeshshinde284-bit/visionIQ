@@ -17,6 +17,7 @@ and the service, not the machine, pushes the branch.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal
@@ -30,6 +31,8 @@ from app.defect.workspace import is_safe_path
 TASK_PREFIX = "fix-tasks/"
 RESULT_PREFIX = "fix-results/"
 TASK_VERSION = 1
+# A9: the fix-quality policy every task asks for; the agent says in its result that it followed it.
+QUALITY_POLICY = "a9"
 MAX_RESULT_BYTES = 8 * 1024 * 1024
 MAX_FILES = 40
 MAX_TESTS = 4
@@ -106,10 +109,13 @@ class LocalAgent(_Model):
     version: str = Field(default="", max_length=60)
     model: str = Field(default="", max_length=80)
     turns: int = Field(default=0, ge=0)
+    # The quality policy the agent followed (QUALITY_POLICY); empty for an agent before A9.
+    quality_policy: _Short = ""
 
 
-# How a test case ran on the machine: passed, failed, or not found in the run.
-_CaseOutcome = Literal["PASS", "FAIL", "NOT_RUN"]
+# How a test case ran on the machine: passed, failed, skipped, not found in the run, or passed in a
+# test run that exited with an error (not trusted).
+_CaseOutcome = Literal["PASS", "FAIL", "SKIPPED", "NOT_RUN", "ERROR"]
 
 
 class LocalRule(_Model):
@@ -139,13 +145,21 @@ class LocalReview(_Model):
     revised: bool = False
 
 
+_Count = Annotated[int, Field(ge=0)]
+_AdoItem = Annotated[str, StringConstraints(pattern=r"^(work_item|pull_request):\d{1,10}$")]
+
+
 class LocalContext(_Model):
-    """Whether Claude Code read the ticket from Azure DevOps (S4), from the tool calls it made,
-    not from what it says: "unavailable" (no access on the machine), "not_used" or "used"."""
+    """Whether Claude Code read the ticket from Azure DevOps (S4), from the tool calls it made and
+    how they ended, not from what it says: "unavailable" (no access on the machine), "not_used"
+    (no call succeeded) or "used" (at least one did)."""
 
     ado: Literal["used", "not_used", "unavailable"]
-    # Azure DevOps tool name -> how many times it was called.
-    calls: dict[_Short, Annotated[int, Field(ge=0)]] = Field(default_factory=dict, max_length=20)
+    # Azure DevOps tool name -> how many calls succeeded, and how many failed.
+    calls: dict[_Short, _Count] = Field(default_factory=dict, max_length=20)
+    failed: dict[_Short, _Count] = Field(default_factory=dict, max_length=20)
+    # The work items and pull requests successful calls asked for ("work_item:117024"): ids only.
+    items: list[_AdoItem] = Field(default_factory=list, max_length=30)
 
 
 class LocalFixResult(_Model):
@@ -180,8 +194,11 @@ def quality_check(
     when the independent review is missing, not made or still has concerns; when a RISK advice of
     the brief was not checked; and when a behaviour said to hold has no test of the fix that the
     referee saw pass on the original code and with the fix. Notes: a rule found not to hold today
-    and why, and whether the ticket was read from Azure DevOps. A result with neither rules nor a
-    review comes from an agent before A9: it is taken as before, and said to be.
+    and why, and whether the ticket was read from Azure DevOps.
+
+    Every task asks for ``QUALITY_POLICY``; a result from an agent that does not say it follows that
+    policy (an agent before A9) is held, not taken as before (found in review: a result shaped like
+    an old agent's skipped the gate).
 
     Found on 117024 (run 0b1a20f3): the brief warned that ineligible railcards must stay disabled;
     Claude Code called that "another defect", and its always-true condition broke it. Every line
@@ -190,12 +207,12 @@ def quality_check(
     if result.status != "fixed":
         return [], []
     notes = _context_notes(result.context)
-    if not result.rules and result.review is None:
-        notes.append(
-            "Made by an agent before A9: the behaviours the fix keeps were not checked and the "
-            "change had no independent review."
-        )
-        return [], notes
+    if result.agent.quality_policy != QUALITY_POLICY:
+        return [
+            f"The fix comes from a local agent that does not follow the {QUALITY_POLICY} quality "
+            "policy (no check of the behaviours it keeps, no independent review): update the "
+            "agent from main."
+        ], notes
     holds: list[str] = []
     review = result.review
     if review is None:
@@ -207,9 +224,12 @@ def quality_check(
         found = [clean(line) or "a finding (withheld)" for line in review.findings if line.strip()]
         after = "after the fix went back once" if review.revised else "and the fix was not revised"
         holds.extend(f"Independent review, still open {after}: {line}" for line in found or ["?"])
-    checked = {rule.source.strip().upper() for rule in result.rules}
+    sources = " ".join(rule.source for rule in result.rules)
     for advice_id, statement in risk_advice:
-        if advice_id and advice_id.strip().upper() not in checked:
+        # Anywhere in a source ("ADV-002", "ADV-002 (brief)", "ADV-002, code"), not only as the
+        # whole text: found in review, a correct fix was otherwise held for the way it was written.
+        mentioned = re.search(rf"(?<![\w-]){re.escape(advice_id.strip())}(?![\w-])", sources, re.I)
+        if advice_id.strip() and not mentioned:
             holds.append(
                 f"Not checked: the brief's risk {advice_id} ({clean(statement) or 'withheld'}) "
                 "was not said to still hold, nor shown not to apply."
@@ -238,10 +258,20 @@ def _context_notes(context: LocalContext | None) -> list[str]:
         return []
     if context.ado == "unavailable":
         return ["Claude Code fixed from the ticket text in the task: no Azure DevOps access."]
-    if context.ado == "not_used":
+    failed = sum(context.failed.values())
+    if context.ado == "not_used" or not context.calls:
+        if failed:
+            return [
+                f"Claude Code tried to read the ticket from Azure DevOps, but all {failed} call(s) "
+                "failed: it fixed from the ticket text in the task."
+            ]
         return ["Claude Code had read-only Azure DevOps access but did not read the ticket there."]
     calls = ", ".join(f"{name} x{count}" for name, count in sorted(context.calls.items()))
-    return [f"Claude Code read the ticket from Azure DevOps ({calls or 'calls not counted'})."]
+    read = ", ".join(item.replace("_", " ").replace(":", " ") for item in context.items)
+    line = f"Claude Code read from Azure DevOps: {read or 'no item ids recorded'} ({calls})."
+    if failed:
+        line += f" {failed} call(s) failed."
+    return [line]
 
 
 def parse_result(raw: bytes, run_id: str, base_sha: str) -> tuple[LocalFixResult | None, str]:
@@ -359,6 +389,7 @@ def build_task(
         "knowledge": knowledge,
         "rules": rules,
         "agent": agent or {},
+        "quality_policy": QUALITY_POLICY,
         "result_object": f"{RESULT_PREFIX}{run_id}/result.json",
         "deadline_epoch": int(deadline_epoch),
     }

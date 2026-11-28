@@ -122,16 +122,22 @@ past pull requests' descriptions and review threads.
   (`--strict-mcp-config`).
 - The token never goes into the task, the bucket, the logs, the prompt, the MCP configuration file
   or Claude Code's environment. The agent takes `ADO_READ_PAT` out of its own environment when it
-  starts. For each task it writes the token to `C:\viq\<run>\ado-token.dpapi`, encrypted with
-  Windows DPAPI for this user (another user or machine cannot decrypt it), and deletes it when the
-  Claude Code calls end. Claude Code starts the server through `ado-mcp.cmd`, which decrypts the
-  file (`ado-mcp-token.ps1`) and sets the token for the server process only.
-- What Claude Code could still reach: the encrypted file (useless without running PowerShell,
-  which its tool list does not allow) and the server's read tools. As a further guard,
-  `run-tests.ps1` removes any token variable before tests run.
-- Whether the ticket was really read is recorded from the tool calls Claude Code made (its stream,
-  `logs/claude.json`), not from what it says: the result's `context` is `used` (with each Azure
-  DevOps tool and how often), `not_used` or `unavailable`, and the pull request says which.
+  starts. Before each Claude Code call it writes the token to `C:\viq\<run>\ado-token.dpapi`,
+  encrypted with Windows DPAPI for this user (another user or machine cannot decrypt it). Claude
+  Code starts the server through `ado-mcp.cmd`; its helper `ado-mcp-token.ps1` reads the file,
+  **deletes it at once**, and the token is set for the server process only. The server starts with
+  the call, before any test runs, so the tests Claude Code writes do not find the file.
+- What is left, and why it is acceptable for now: the tests run as the same Windows user, and
+  DPAPI does not protect against code of the same user. While the server runs, its process holds
+  the token, and same-user code could in principle read another process's memory. So: give the
+  agent its **own Windows account** (step 1) and a **short-lived, read-only** PAT; on a VM (S3),
+  run the tests under an account that never holds the token.
+- As a further guard, `run-tests.ps1` removes any token variable before tests run.
+- Whether the ticket was really read is recorded from the tool calls Claude Code made and how they
+  ended (its stream, `logs/claude.json`), not from what it says. The result's `context` is `used`
+  (at least one call succeeded), `not_used` (none did) or `unavailable`, with the calls that
+  succeeded and failed per tool, and the work items and pull requests that successful calls asked
+  for (ids only). The pull request says which; failed calls never count as reading the ticket.
 - The task still decides the commit, the brief and the rules; the referee and the cloud checks do
   not change. On a VM (S3) the token comes from the VM's own secret instead.
 
@@ -155,29 +161,35 @@ always-true conditions, cases the ticket does not mention, rules without a real 
 change. If it finds problems, the fix goes back once to the same session, and is reviewed again.
 
 For each confirmed rule the referee (no AI) records how its test ran on the original code and with
-the fix: a behaviour that held and still holds passes both.
+the fix: `PASS`, `FAIL`, `SKIPPED`, `NOT_RUN`, or `ERROR` (it passed, but the test run exited with
+an error). A behaviour that held and still holds passes both; skipped never counts as passed.
 
-The cloud then **holds** the fix for an engineer, with no pull request (in laptop-only mode the run
+Every fix task asks for the `a9` quality policy, and the agent says in its result that it followed
+it. The cloud **holds** the fix for an engineer, with no pull request (in laptop-only mode the run
 ends and the ticket comment lists why), when:
 
-- the review is missing, could not be made (no readable answer, or no time left) or still has
-  concerns after the fix went back once;
-- a RISK advice of the brief was neither shown to still hold nor shown not to apply;
+- the result does not say it followed `a9` (an agent before A9: update the agent from main before
+  the cloud, or every fix is held);
+- the review is missing, could not be made (no readable answer, out of time) or still has concerns
+  after the fix went back once;
+- a RISK advice of the brief was neither shown to still hold nor shown not to apply (its id must
+  appear in a rule's `source`);
 - a behaviour said to hold has no test among the fix's tests, or its test did not pass both on the
   original code and with the fix.
 
-A rule found not to hold today is a note on the pull request, with its reason. A result with
-neither rules nor a review comes from an agent before A9: it is still taken, and the pull request
-says it was not checked this way.
+A rule found not to hold today is a note on the pull request, with its reason.
 
 Whether a test really checks the protected case (for example that an ineligible railcard stays
 disabled, not only that None works) is not something a script can prove: the prompt asks for it and
 the reviewer checks it.
 
-The review and the revision run only while the referee still has its time: more than
-`-RefereeReserveMinutes` (default 25) before the task's deadline. Otherwise the review is recorded
-as not made, and the fix is held. The review adds one or two shorter Claude Code calls (up to 30
-turns each) to a task.
+The referee's time is protected with a hard limit: every Claude Code call runs in its own process
+(`invoke-claude.ps1`) and is stopped, with everything it started, when it reaches the task's
+deadline minus `-RefereeReserveMinutes` (default 25). A fix stopped that way is not taken; a review
+stopped that way counts as not made, and the fix is held. A review or revision is not started at
+all when less than the reserve is left. The review adds one or two shorter Claude Code calls (up to
+30 turns each) to a task. A task given with `-TaskFile` (a dry run, or the J5 benchmark) needs a
+`deadline_epoch` far enough ahead, or no Claude Code call starts.
 
 ## What the referee checks (no AI)
 
@@ -185,7 +197,11 @@ turns each) to a task.
 | --- | --- |
 | Red | The original code with only the test files applied: every test id Claude Code named, except those it declared guard tests, must fail a check (an assertion; a crash, missing method or timeout does not count as the defect). Guard tests may pass here; a test meant to fail that passed is flagged on the PR, not refused |
 | Green | The same tests with the fix: every named test id must pass |
-| Suite | The whole suite on the original code and with the fix, compared test by test: a test that newly fails, or that passed before and no longer runs (a project that stopped building), is broken; tests that were already failing are listed, not counted |
+| Suite | The whole suite on the original code and with the fix, compared test by test: a test that newly fails, that passed before and no longer runs (a project that stopped building), or that passed before and is skipped with the fix, is broken; tests that were already failing are listed, not counted; a test skipped in both runs changes nothing |
+
+A skipped test is never a pass: a skipped named test makes red or green INCONCLUSIVE (R8). A test
+run that exits with an error although no case failed proves nothing: its passes are not trusted,
+and red, green or the suite is then at best INCONCLUSIVE.
 
 Tests are judged by the test ids Claude Code names ("Class > test name", as the test report names
 them; for .NET the namespace may be left out), resolved to the exact tests that ran, not by file

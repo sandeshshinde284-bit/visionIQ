@@ -254,6 +254,7 @@ try {
     Check ((Get-Content -Raw $tokenFile) -notmatch 'abc123|dmlzaW9uaXE6YWJjMTIz') 'the token file is not readable as text'
     $back = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\visioniq-local-agent\ado-mcp-token.ps1') $tokenFile
     Check ($back -eq (ConvertTo-AdoMcpToken 'abc123')) 'the launcher''s helper reads the token back for the MCP server'
+    Check (-not (Test-Path $tokenFile)) 'the token file is gone once read, before any test can run'
     $missing = Join-Path $tokenDir 'missing.dpapi'
     $ErrorActionPreference = 'Continue'  # the expected error message is on stderr
     $out = & cmd /c "`"$launcher`" `"$missing`" WLMTS @azure-devops/mcp@2.11.1" 2>&1 | ForEach-Object { "$_" }
@@ -264,20 +265,72 @@ try {
 $agentText = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
 Check ($agentText -notmatch '\$env:VISIONIQ_ADO_MCP_TOKEN\s*=' -and $agentText -notmatch '\$env:PERSONAL_ACCESS_TOKEN\s*=') 'Claude Code''s environment is never given the token'
 
-# S4: what Claude Code really did, from its stream: tool calls, not its own account.
+# S4: what Claude Code really did, from its stream: tool calls and how they ended, not its own account.
 $stream = @(
     '{"type":"system","subtype":"init"}',
-    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ado__wit_work_item"},{"type":"text","text":"x"}]}}',
-    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ado__wit_work_item"},{"type":"tool_use","name":"Read"}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__ado__wit_work_item","input":{"action":"get","id":117024}},{"type":"text","text":"x"}]}}',
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__ado__repo_pull_request","input":{"action":"get","pullRequestId":"38439","repositoryId":"KIOSK_TVM"}},{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":"a.vue"}}]}}',
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"..."},{"type":"tool_result","tool_use_id":"t3","content":"..."}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"mcp__ado__wit_work_item","input":{"action":"get","id":"1; rm"}}]}}',
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t4","is_error":true,"content":"401"}]}}',
     'not json',
     '{"type":"result","session_id":"s-1","num_turns":7,"result":"done"}')
 $read = Read-ClaudeStream $stream
 Check ($read.meta.session_id -eq 's-1' -and $read.meta.num_turns -eq 7) 'the final result is read from the stream'
 Check ($read.tools['mcp__ado__wit_work_item'] -eq 2 -and $read.tools['Read'] -eq 1) 'every tool call is counted'
-$used = Get-AdoContext $true $read.tools
-Check ($used.ado -eq 'used' -and $used.calls['wit_work_item'] -eq 2 -and -not $used.calls.Contains('Read')) 'only Azure DevOps calls count as reading the ticket'
-Check ((Get-AdoContext $true @{ Read = 3 }).ado -eq 'not_used') 'access that was not used is said'
-Check ((Get-AdoContext $false @{}).ado -eq 'unavailable') 'no access is said'
+Check ($read.ok['mcp__ado__wit_work_item'] -eq 1 -and $read.failed['mcp__ado__wit_work_item'] -eq 1) 'calls that failed are told apart from calls that succeeded'
+Check (($read.items -join ',') -eq 'work_item:117024,pull_request:38439') 'only the ids that successful calls asked for are kept, as plain ids'
+$used = Get-AdoContext $true $read
+Check ($used.ado -eq 'used' -and $used.calls['wit_work_item'] -eq 1 -and $used.failed['wit_work_item'] -eq 1 -and -not $used.calls.Contains('Read')) 'only Azure DevOps calls that succeeded count as reading the ticket'
+Check ((Get-AdoContext $true @{ ok = @{ Read = 3 }; failed = @{ 'mcp__ado__wit_work_item' = 2 }; items = @() }).ado -eq 'not_used') 'calls that all failed are not a ticket read'
+Check ((Get-AdoContext $false @{ ok = @{}; failed = @{}; items = @() }).ado -eq 'unavailable') 'no access is said'
+Check (@(Get-AdoItems 'Read' ([pscustomobject]@{ id = 5 })).Count -eq 0) 'a tool that is not Azure DevOps names no item'
+
+# R8: skipped tests are neither passed nor failed, and a failed test run proves nothing.
+$reportDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-junit-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
+try {
+    $junit = Join-Path $reportDir 'r.xml'
+    Set-Content -Encoding UTF8 $junit '<testsuites><testsuite><testcase classname="A" name="ok"/><testcase classname="A" name="bad"><failure message="expected 1"/></testcase><testcase classname="A" name="off"><skipped/></testcase></testsuite></testsuites>'
+    $cases = Read-Cases $junit
+    Check ($null -eq $cases['A > ok'] -and $cases['A > bad'] -eq 'expected 1' -and $cases['A > off'] -eq $SkippedCase) 'a skipped case is read as skipped, not as passed'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $reportDir }
+$green = @{ outcome = 'PASS'; cases = @{ 'A > ok' = $null; 'A > off' = $SkippedCase } }
+Check ((Get-IdsOutcome $green @('ok', 'off')).outcome -eq 'INCONCLUSIVE') 'a skipped named test is not green'
+$errored = @{ outcome = 'ENVIRONMENT_ERROR'; cases = @{ 'A > ok' = $null } }
+Check ((Get-IdsOutcome $errored @('ok')).outcome -eq 'INCONCLUSIVE') 'named tests that passed in a test run that exited with an error are not green'
+Check ((Get-CaseOutcome $green 'off') -eq 'SKIPPED' -and (Get-CaseOutcome $errored 'ok') -eq 'ERROR') 'a rule test that was skipped, or ran in a failed test run, is not a pass'
+$base = @{ outcome = 'PASS'; cases = @{ 'S > a' = $null; 'S > b' = $SkippedCase; 'S > c' = 'old failure' } }
+$skippedNow = @{ outcome = 'PASS'; cases = @{ 'S > a' = $SkippedCase; 'S > b' = $SkippedCase; 'S > c' = 'old failure' } }
+$suite = Get-SuiteBreaks $base $skippedNow @()
+Check ($suite.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and ($suite.broken -join '|') -eq 'S > a (skipped with the fix)') 'a test that passed before and is skipped with the fix is broken; one skipped in both is not'
+Check (($suite.already -join '|') -eq 'S > c') 'a skipped test is not listed as already failing'
+$fine = @{ outcome = 'PASS'; cases = @{ 'S > a' = $null; 'S > b' = $SkippedCase; 'S > c' = 'old failure' } }
+Check ((Get-SuiteBreaks $base $fine @()).outcome -eq 'PASS') 'nothing changed is a PASS'
+$fineButErrored = @{ outcome = 'ENVIRONMENT_ERROR'; cases = $fine.cases }
+Check ((Get-SuiteBreaks $base $fineButErrored @()).outcome -eq 'INCONCLUSIVE') 'a suite run that exited with an error is at best INCONCLUSIVE'
+
+# A hard time limit: a Claude Code call runs in its own process, which is stopped with all it started.
+$callDir = Join-Path ([IO.Path]::GetTempPath()) ("viq-call-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $callDir | Out-Null
+try {
+    $fake = Join-Path $callDir 'fake-claude.ps1'
+    Set-Content $fake '$text = @($input) -join ""; if ($args -contains "--slow") { Start-Sleep 60 }; Write-Output ("got " + $text + " | " + ($args -join " "))'
+    $promptFile = Join-Path $callDir 'p.txt'; $argsFile = Join-Path $callDir 'a.json'; $outFile = Join-Path $callDir 'out.json'
+    [IO.File]::WriteAllText($promptFile, 'fix the railcard screen'); [IO.File]::WriteAllText($argsFile, (ConvertTo-Json -InputObject @('-p', '--model', 'opus')))
+    $helperArgs = ConvertTo-TaskArguments (Join-Path $root 'scripts\visioniq-local-agent\invoke-claude.ps1') ([ordered]@{ Claude = $fake; PromptFile = $promptFile; ArgsFile = $argsFile; OutFile = $outFile; ErrFile = (Join-Path $callDir 'err.txt') })
+    $quick = Start-Process powershell.exe -ArgumentList $helperArgs -WindowStyle Hidden -PassThru; $null = $quick.Handle
+    Check ($quick.WaitForExit(60000) -and (Get-Content -Raw -Encoding UTF8 $outFile) -match 'got fix the railcard screen \| -p --model opus') 'the call gets its prompt and arguments, and its answer is kept'
+    Check (-not (Test-Path $promptFile)) 'the prompt file (it carries the ticket) is gone once read'
+    [IO.File]::WriteAllText($promptFile, 'x'); [IO.File]::WriteAllText($argsFile, (ConvertTo-Json -InputObject @('--slow')))
+    $slow = Start-Process powershell.exe -ArgumentList $helperArgs -WindowStyle Hidden -PassThru; $null = $slow.Handle
+    Check (-not $slow.WaitForExit(4000)) 'a slow call is still running at its limit'
+    $ErrorActionPreference = 'Continue'; & taskkill.exe /PID $slow.Id /T /F 2>&1 | Out-Null; $ErrorActionPreference = 'Stop'
+    Start-Sleep -Milliseconds 800
+    $left = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -match [regex]::Escape($fake) })
+    Check ($slow.HasExited -and $left.Count -eq 0) 'stopping a call stops everything it started'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $callDir }
 
 # A9: a rule's test as the referee saw it, on the original code and with the fix.
 $run = @{ cases = @{ 'SelectRailcard > keeps ineligible disabled' = $null; 'SelectRailcard > enables for None' = 'expected true to be false' } }
@@ -313,6 +366,8 @@ foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken'))
 }
 $many = '{"verdict":"revise","findings":[' + ((1..9 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
 Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 6) 'at most 6 findings are kept'
+$bare = ConvertFrom-ReviewAnswer '{"verdict":"revise","findings":[]}'
+Check ($bare.verdict -eq 'revise' -and $bare.findings.Count -eq 1) 'a "revise" without findings is not a clean review'
 
 # A9: the rules Claude Code checked, as VisionIQ accepts them.
 $rules = @(ConvertTo-ResultRules @(
