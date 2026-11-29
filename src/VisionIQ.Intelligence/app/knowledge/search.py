@@ -16,7 +16,7 @@ from datetime import datetime
 import psycopg
 
 from app.knowledge.embeddings import Embedder
-from app.knowledge.historical import ELIGIBLE_CHUNK_SQL, validate_cutoff
+from app.knowledge.historical import ELIGIBLE_CHUNK_SQL, HistoricalCodeScope, code_parameters, validate_cutoff
 from app.knowledge.indexer import _vector
 from app.knowledge.redaction import redact
 
@@ -73,6 +73,7 @@ def keyword(
     match: str = "all",
     snapshot: str | None = None,
     history_cutoff: datetime | None = None,
+    historical_code: HistoricalCodeScope | None = None,
 ) -> list[Hit]:
     """PostgreSQL full-text search, best matches first.
 
@@ -108,6 +109,7 @@ def keyword(
                     "scopes": list(scopes),
                     "limit": limit,
                     "history_cutoff": validate_cutoff(history_cutoff),
+                    **code_parameters(historical_code),
                     **{f"word_{n}": word for n, word in enumerate(words)},
                 },
             ).fetchall()
@@ -125,6 +127,7 @@ def keyword(
     parameters = {"q": query, "scopes": list(scopes), "limit": limit, "snapshot": snapshot}
     if history_cutoff is not None:
         parameters["history_cutoff"] = validate_cutoff(history_cutoff)
+        parameters.update(code_parameters(historical_code))
     rows = conn.execute(
         f"SELECT {_COLUMNS}, ts_rank_cd(c.tsv, q) AS score "
         "FROM knowledge.index_chunks AS c "
@@ -147,6 +150,7 @@ def vector(
     limit: int = 20,
     snapshot: str | None = None,
     history_cutoff: datetime | None = None,
+    historical_code: HistoricalCodeScope | None = None,
 ) -> list[Hit]:
     """Nearest chunks by cosine similarity, only from the embedder's own model (never mixed)."""
     snapshot = _served(conn, snapshot)
@@ -154,7 +158,8 @@ def vector(
         return []
     eligibility = f"AND ({ELIGIBLE_CHUNK_SQL}) " if history_cutoff is not None else ""
     historical_parameters = (
-        {"history_cutoff": validate_cutoff(history_cutoff)} if history_cutoff is not None else {}
+        {"history_cutoff": validate_cutoff(history_cutoff), **code_parameters(historical_code)}
+        if history_cutoff is not None else {}
     )
     embedding = _vector(embedder.embed_query(redact(query).text[: query_max_chars()]))
     with conn.transaction():
