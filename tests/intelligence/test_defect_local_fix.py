@@ -294,7 +294,10 @@ def test_historical_tasks_have_a_distinct_version_and_cutoff() -> None:
     assert task["history_cutoff"] == cutoff.isoformat()
     assert parse_result(raw(result()), RUN, BASE, task_version=2)[0] is None
     assert parse_result(raw(result(task_version=2)), RUN, BASE)[0] is None
-    assert parse_result(raw(result(task_version=2)), RUN, BASE, task_version=2)[0] is not None
+    assert parse_result(raw(result(task_version=2)), RUN, BASE, task_version=2)[0] is None
+    assert parse_result(
+        raw(result(task_version=2, context={"ado": "unavailable"})), RUN, BASE, task_version=2
+    )[0] is not None
     assert parse_result(
         raw(result(task_version=2, context={"ado": "used"})), RUN, BASE, task_version=2
     )[0] is None
