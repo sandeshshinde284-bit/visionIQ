@@ -271,6 +271,8 @@ class AnalysisWorker:
             try:
                 sources = self._sources_for(claimed.security_scope_id)
                 if claimed.event.data.get("history_cutoff") is not None:
+                    if not self._context.historical_execution_enabled:
+                        raise RuntimeError("Historical execution is disabled")
                     event_data = AnalysisRequestedV1.model_validate(claimed.event.data)
                     bind = getattr(sources, "for_historical_run", None)
                     if bind is None:
