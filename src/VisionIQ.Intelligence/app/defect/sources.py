@@ -203,7 +203,10 @@ class PostgresFixSources:
             raise ValueError("The historical parent brief is missing or has a different context")
         return PostgresFixSources(
             self._connect,
-            bind(request.history_cutoff, request.ticket_revision),
+            bind(
+                request.history_cutoff, request.ticket_revision,
+                request.repository_id, request.base_commit_sha,
+            ),
             self._scopes,
             historical_parent=row[0],
         )
