@@ -11,10 +11,12 @@ import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 import psycopg
 
 from app.knowledge.embeddings import Embedder
+from app.knowledge.historical import ELIGIBLE_CHUNK_SQL, validate_cutoff
 from app.knowledge.indexer import _vector
 from app.knowledge.redaction import redact
 
@@ -70,6 +72,7 @@ def keyword(
     limit: int = 20,
     match: str = "all",
     snapshot: str | None = None,
+    history_cutoff: datetime | None = None,
 ) -> list[Hit]:
     """PostgreSQL full-text search, best matches first.
 
@@ -86,6 +89,29 @@ def keyword(
         words = sorted(set(re.findall(r"[A-Za-z0-9_]{2,}", query)))[:MAX_ANY_WORDS]
         if not words:
             return []
+        if history_cutoff is not None:
+            # Bind each term as data, not tsquery syntax; apply eligibility before LIMIT.
+            any_word = " || ".join(
+                f"plainto_tsquery('english', %(word_{n})s)" for n in range(len(words))
+            )
+            rows = conn.execute(
+                f"SELECT {_COLUMNS}, ts_rank_cd(c.tsv, t.q) AS score "
+                "FROM knowledge.index_chunks AS c "
+                "JOIN knowledge.snapshot_entries AS se "
+                "ON se.entry_key = c.entry_key AND se.snapshot_id = %(snapshot)s, "
+                f"(SELECT {any_word} AS q) AS t "
+                "WHERE c.tsv @@ t.q AND c.acl_principals ?| %(scopes)s "
+                f"AND ({ELIGIBLE_CHUNK_SQL}) "
+                "ORDER BY score DESC, c.chunk_key LIMIT %(limit)s",
+                {
+                    "snapshot": snapshot,
+                    "scopes": list(scopes),
+                    "limit": limit,
+                    "history_cutoff": validate_cutoff(history_cutoff),
+                    **{f"word_{n}": word for n, word in enumerate(words)},
+                },
+            ).fetchall()
+            return [Hit(*row[:7], float(row[7])) for row in rows]
         any_word = " || ".join(["plainto_tsquery('english', %s)"] * len(words))
         rows = conn.execute(
             f"SELECT {_COLUMNS}, ts_rank_cd(c.tsv, t.q) AS score "
@@ -95,6 +121,10 @@ def keyword(
             [snapshot, *words, list(scopes), limit],
         ).fetchall()
         return [Hit(*row[:7], float(row[7])) for row in rows]
+    eligibility = f"AND ({ELIGIBLE_CHUNK_SQL}) " if history_cutoff is not None else ""
+    parameters = {"q": query, "scopes": list(scopes), "limit": limit, "snapshot": snapshot}
+    if history_cutoff is not None:
+        parameters["history_cutoff"] = validate_cutoff(history_cutoff)
     rows = conn.execute(
         f"SELECT {_COLUMNS}, ts_rank_cd(c.tsv, q) AS score "
         "FROM knowledge.index_chunks AS c "
@@ -102,8 +132,9 @@ def keyword(
         "  ON se.entry_key = c.entry_key AND se.snapshot_id = %(snapshot)s, "
         "websearch_to_tsquery('english', %(q)s) AS q "
         "WHERE c.tsv @@ q AND c.acl_principals ?| %(scopes)s "
+        f"{eligibility}"
         "ORDER BY score DESC, c.chunk_key LIMIT %(limit)s",
-        {"q": query, "scopes": list(scopes), "limit": limit, "snapshot": snapshot},
+        parameters,
     ).fetchall()
     return [Hit(*row[:7], float(row[7])) for row in rows]
 
@@ -115,11 +146,16 @@ def vector(
     scopes: Sequence[str],
     limit: int = 20,
     snapshot: str | None = None,
+    history_cutoff: datetime | None = None,
 ) -> list[Hit]:
     """Nearest chunks by cosine similarity, only from the embedder's own model (never mixed)."""
     snapshot = _served(conn, snapshot)
     if snapshot is None or not scopes or not query.strip():
         return []
+    eligibility = f"AND ({ELIGIBLE_CHUNK_SQL}) " if history_cutoff is not None else ""
+    historical_parameters = (
+        {"history_cutoff": validate_cutoff(history_cutoff)} if history_cutoff is not None else {}
+    )
     embedding = _vector(embedder.embed_query(redact(query).text[: query_max_chars()]))
     with conn.transaction():
         # Filtering by access scopes happens after the approximate index scan, so widen the scan;
@@ -140,6 +176,7 @@ def vector(
             "JOIN knowledge.snapshot_entries AS se "
             "  ON se.entry_key = c.entry_key AND se.snapshot_id = %(snapshot)s "
             "WHERE e.model_id = %(model)s AND c.acl_principals ?| %(scopes)s "
+            f"{eligibility}"
             "ORDER BY e.embedding <=> %(v)s::vector, c.chunk_key LIMIT %(limit)s",
             {
                 "v": embedding,
@@ -147,6 +184,7 @@ def vector(
                 "scopes": list(scopes),
                 "limit": limit,
                 "snapshot": snapshot,
+                **historical_parameters,
             },
         ).fetchall()
     return [Hit(*row[:7], float(row[7])) for row in rows]
