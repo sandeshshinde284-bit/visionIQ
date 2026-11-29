@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -205,6 +206,22 @@ public static class EvidenceNormalizer
                     result[field] = text;
                 }
             }
+        }
+
+        // Historical eligibility needs the actual completed merge, never a preview merge.
+        // Only machine-validated metadata is copied; no description or review text is added.
+        if (kind == "pull_request" &&
+            result.TryGetValue("status", out var status) && Equals(status, "completed") &&
+            document.RootElement.TryGetProperty("mergeCommitId", out var merge) &&
+            merge.ValueKind == JsonValueKind.String &&
+            merge.GetString() is { Length: 40 } sha && sha.All(Uri.IsHexDigit) &&
+            document.RootElement.TryGetProperty("closedDate", out var closed) &&
+            closed.ValueKind == JsonValueKind.String &&
+            DateTimeOffset.TryParse(closed.GetString(), CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var completed))
+        {
+            result["mergeCommitId"] = sha.ToLowerInvariant();
+            result["closedDate"] = completed.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
         }
 
         return JsonSerializer.Serialize(result);
