@@ -595,6 +595,11 @@ function Get-AgentId([string]$workRoot) {
 }
 
 # The heartbeat's content: idle, or busy with a task (the cloud reads "state").
+# The task's steps so far, as the service reads fix-progress/<run>.json (local_fix.machine_steps).
+function New-ProgressDocument([string]$run, $steps) {
+    return ([ordered]@{ run_id = $run; steps = @($steps) } | ConvertTo-Json -Depth 5 -Compress)
+}
+
 function New-Heartbeat([string]$state, [string]$run, [string]$agentId = '') {
     $beat = [ordered]@{ agent_id = $agentId; state = $state; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
     if ($run) { $beat.run_id = $run }

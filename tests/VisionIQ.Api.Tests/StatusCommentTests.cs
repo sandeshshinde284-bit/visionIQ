@@ -87,12 +87,12 @@ public sealed class StatusCommentTests
 
         var html = StatusCommentRenderer.Render(snapshot, StatusStage.From(snapshot), page);
 
-        Assert.Contains("Draft pull request opened", html, StringComparison.Ordinal);
-        Assert.Contains("Draft pull request 38805 is open for an engineer to review.", html, StringComparison.Ordinal);
+        Assert.Contains("Draft pull request 38805 is ready for an engineer to review;", html, StringComparison.Ordinal);
+        Assert.Contains("<tr><td>Pull request</td><td>✅ Draft 38805</td></tr>", html, StringComparison.Ordinal);
         Assert.Contains(">▶ Track live execution</a>", html, StringComparison.Ordinal);
         Assert.Contains("href=\"" + page.AbsoluteUri + "\"", html, StringComparison.Ordinal);
         Assert.Contains("<span style=\"display:none\">visioniq-brief status=payments-core/4711</span>", html, StringComparison.Ordinal);
-        Assert.StartsWith("<h3>VisionIQ | Draft pull request opened</h3>", html, StringComparison.Ordinal);
+        Assert.StartsWith("<h3>VisionIQ | Draft pull request ready for review</h3>", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -115,6 +115,7 @@ public sealed class StatusCommentTests
 
         Assert.Contains("The engineering brief is posted on this ticket.</p>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("preparing a fix", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Fix and tests", html, StringComparison.Ordinal);
     }
 
     [Fact]

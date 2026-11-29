@@ -11,7 +11,8 @@ namespace VisionIQ.Api.Features.Fixes;
 /// <param name="TargetBranch">The branch resolved at pickup (null for older runs).</param>
 public sealed record PendingFixPullRequest(
     Guid RunId, Guid ResultId, string ProjectId, string TicketId, int Attempt, string? FixJson,
-    string? RepositoryId = null, string? BaseSha = null, string? TicketKind = null, string? TargetBranch = null);
+    string? RepositoryId = null, string? BaseSha = null, string? TicketKind = null, string? TargetBranch = null,
+    string? TenantId = null, Guid? BriefRunId = null);
 
 /// <summary>A pull request VisionIQ opened: the commit its results apply to and the head last seen on it.</summary>
 public sealed record OpenedFixPullRequest(
@@ -95,7 +96,13 @@ public sealed class PostgresFixPullRequestStore(NpgsqlDataSource dataSource) : I
             "  FROM due WHERE p.run_id = due.run_id " +
             "  RETURNING p.run_id, p.result_id, p.attempt_count) " +
             "SELECT c.run_id, c.result_id, c.attempt_count, r.project_id, r.ticket_id, f.document::text, " +
-            "       r.repository_id, r.base_commit_sha, r.ticket_kind, r.target_branch " +
+            "       r.repository_id, r.base_commit_sha, r.ticket_kind, r.target_branch, r.tenant_id, " +
+            // The brief run the fix run followed (FixRunStarter): the run page is keyed on it.
+            "       (SELECT b.run_id FROM workflow.analysis_runs b " +
+            "         WHERE b.tenant_id = r.tenant_id AND b.project_id = r.project_id AND b.ticket_id = r.ticket_id " +
+            "           AND b.ticket_revision = r.ticket_revision AND b.analysis_mode = 'brief' " +
+            "           AND left(b.policy_revision, 60) || '.fix' = r.policy_revision " +
+            "         ORDER BY b.requested_at DESC LIMIT 1) " +
             "FROM claimed c " +
             "JOIN workflow.analysis_runs r ON r.run_id = c.run_id " +
             "LEFT JOIN knowledge.fix_runs f ON f.fix_id = c.result_id AND f.run_id = c.run_id");
@@ -111,7 +118,9 @@ public sealed class PostgresFixPullRequestStore(NpgsqlDataSource dataSource) : I
                 reader.GetString(6),
                 reader.GetString(7),
                 await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
-                await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9)));
+                await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
+                reader.GetString(10),
+                await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11)));
         }
 
         return pending;

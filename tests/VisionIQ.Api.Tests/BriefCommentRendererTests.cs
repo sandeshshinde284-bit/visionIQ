@@ -46,11 +46,11 @@ public sealed class BriefCommentRendererTests
         var html = Render();
 
         Assert.Contains(
-            "<li><small><b>ADV-001 &middot; APPROACH</b></small><br>Make the payment retry idempotent before changing the printer." +
-            "<br><small>Supporting evidence: <a href=\"https://dev.azure.com/contoso/Payments%20Core/_workitems/edit/101\">E1</a>",
+            "<tr><td><b>ADV-001</b></td><td>\U0001F9ED Approach</td><td>Make the payment retry idempotent before changing the printer." +
+            "</td><td><a href=\"https://dev.azure.com/contoso/Payments%20Core/_workitems/edit/101\">E1</a>",
             html,
             StringComparison.Ordinal);
-        Assert.Contains("<b>ADV-002 &middot; DON&#39;T</b>", html, StringComparison.Ordinal);
+        Assert.Contains("<td><b>ADV-002</b></td><td>⛔ Don&#39;t</td>", html, StringComparison.Ordinal);
         Assert.Contains("A second review found this conflicting: E2 only says the fix was merged.", html, StringComparison.Ordinal);
         Assert.Contains("<code>ADV-001 accepted</code>", html, StringComparison.Ordinal); // how to rate, inside ADO
     }
@@ -87,10 +87,10 @@ public sealed class BriefCommentRendererTests
     {
         var html = Render();
 
-        Assert.Contains("<code>RetryPolicy.cs</code> <small>named in the ticket</small>", html, StringComparison.Ordinal);
-        Assert.Contains("<code>ReceiptPrinter.cs</code> <small>/src/Kiosk &middot; changed by past fixes of similar tickets</small>", html, StringComparison.Ordinal);
-        Assert.Contains("<small>work item current &middot; strong match</small><br><i>A fix linked to this ticket was later reverted.</i>", html, StringComparison.Ordinal);
-        Assert.Contains("<b>Limitations</b>", html, StringComparison.Ordinal);
+        Assert.Contains("<td><code>RetryPolicy.cs</code></td><td></td><td><small>Named in the ticket</small></td>", html, StringComparison.Ordinal);
+        Assert.Contains("<td><code>ReceiptPrinter.cs</code></td><td><small>/src/Kiosk</small></td><td><small>Changed by past fixes of similar tickets</small></td>", html, StringComparison.Ordinal);
+        Assert.Contains("<small>work item &middot; strong match</small><br><i>A fix linked to this ticket was later reverted.</i>", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Limitations</h4>", html, StringComparison.Ordinal);
         Assert.Contains("It was treated as data and not followed.", html, StringComparison.Ordinal);
     }
 
@@ -115,7 +115,7 @@ public sealed class BriefCommentRendererTests
         var html = BriefCommentRenderer.Render(
             Target("PARTIAL", "no_supported_advice"), BriefDocument.Parse(brief.ToJsonString()));
 
-        Assert.Contains("<b>Engineering advice</b>: none. VisionIQ does not guess", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Engineering advice</h4><p>None. VisionIQ does not guess", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Rate the advice", html, StringComparison.Ordinal);
         Assert.Contains("no advice was supported by its sources", html, StringComparison.Ordinal);
     }
@@ -214,12 +214,12 @@ public sealed class BriefCommentRendererTests
 
         Assert.Contains("<h3>VisionIQ | Enhancement Guidance</h3><hr>", html, StringComparison.Ordinal);
         Assert.Contains("&middot; Analysis completed</small> &middot; \U0001F7E0 <b>Moderate risk</b>", html, StringComparison.Ordinal);
-        Assert.Contains("<b>Guidance</b> &mdash; 2 of 8 sections are supported by the history found.", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Guidance</h4><p>2 of 8 sections are supported by the history found.", html, StringComparison.Ordinal);
         // Each item keeps its advice id, kind and source link, under the section it belongs to.
         Assert.Contains("<p><b>4. Related past changes</b></p><ul><li><small><b>ADV-001 &middot; APPROACH</b></small>", html, StringComparison.Ordinal);
         Assert.Contains("<p><b>5. Do / don&#39;t</b></p><ul><li><small><b>ADV-002 &middot; DON&#39;T</b></small>", html, StringComparison.Ordinal);
         Assert.Contains("A second review found this conflicting", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("<p><b>Engineering advice</b></p>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<h4>Engineering advice</h4>", html, StringComparison.Ordinal);
         Assert.Contains("Rate the advice", html, StringComparison.Ordinal);
     }
 
@@ -246,7 +246,7 @@ public sealed class BriefCommentRendererTests
     {
         var html = RenderGuidance(Guidance(withAdvice: false), "PARTIAL", "no_supported_advice");
 
-        Assert.Contains("<b>Guidance</b> &mdash; 0 of 8 sections are supported by the history found.", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Guidance</h4><p>0 of 8 sections are supported by the history found.", html, StringComparison.Ordinal);
         Assert.Equal(8, html.Split("&mdash; <i>missing</i></p>", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("Rate the advice", html, StringComparison.Ordinal);
     }
@@ -284,7 +284,7 @@ public sealed class BriefCommentRendererTests
 
         var html = RenderGuidance(brief);
 
-        Assert.Contains("<b>Guidance</b> &mdash; 2 of 8 sections", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Guidance</h4><p>2 of 8 sections", html, StringComparison.Ordinal);
         Assert.True(html.IndexOf("1. Acceptance-criteria gaps", StringComparison.Ordinal)
             < html.IndexOf("8. Reviewer decisions", StringComparison.Ordinal));
         Assert.Contains("4. Related past changes", html, StringComparison.Ordinal);
@@ -302,7 +302,7 @@ public sealed class BriefCommentRendererTests
 
         Assert.Contains("VisionIQ | Enhancement Guidance", html, StringComparison.Ordinal);
         Assert.Contains("0 of 8 sections", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("<p><b>Engineering advice</b></p>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<h4>Engineering advice</h4>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Rate the advice", html, StringComparison.Ordinal);
     }
 
@@ -327,7 +327,7 @@ public sealed class BriefCommentRendererTests
         var html = RenderGuidance(brief);
 
         Assert.Contains("<h3>VisionIQ | Engineering Brief</h3><hr>", html, StringComparison.Ordinal);
-        Assert.Contains("<p><b>Engineering advice</b></p><ul>", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Engineering advice</h4><table>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Enhancement Guidance", html, StringComparison.Ordinal);
     }
 
@@ -350,9 +350,9 @@ public sealed class BriefCommentRendererTests
         var risk = html.IndexOf("<b>Moderate risk</b>", StringComparison.Ordinal);
         var figures = html.IndexOf("<td><b>2</b><br><small>Past defect fixes in these files</small></td>", StringComparison.Ordinal);
         Assert.True(risk > 0 && figures > risk);
-        Assert.True(figures < html.IndexOf("<p><b>Engineering advice</b></p>", StringComparison.Ordinal));
+        Assert.True(figures < html.IndexOf("<h4>Engineering advice</h4>", StringComparison.Ordinal));
         Assert.Contains("<p><i>2 defect fix(es) changed these files in the last 90 days, 1 of them later reverted.</i></p>", html, StringComparison.Ordinal);
-        Assert.Contains("</table><hr><p><b>Understanding the defect</b>", html, StringComparison.Ordinal);
+        Assert.Contains("</table><hr><h4>Understanding the defect</h4>", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -363,7 +363,7 @@ public sealed class BriefCommentRendererTests
 
         var html = BriefCommentRenderer.Render(Target(), BriefDocument.Parse(brief.ToJsonString()));
 
-        Assert.Contains("<b>Risk assessment</b>", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Risk assessment", html, StringComparison.Ordinal);
         Assert.Contains("<p><i>2 defect fix(es) changed these files in the last 90 days, 1 of them later reverted.</i></p>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<th>Risk factor</th>", html, StringComparison.Ordinal);
     }
@@ -375,13 +375,13 @@ public sealed class BriefCommentRendererTests
 
         string[] order =
         [
-            "<p><b>Engineering advice</b></p>",
-            "<b>Potentially affected files</b>",
-            "<b>Risk assessment</b>",
-            "<b>Supporting evidence</b>",
+            "<h4>Engineering advice</h4>",
+            "<h4>Potentially affected files</h4>",
+            "<h4>Risk assessment",
+            "<h4>Supporting evidence</h4>",
             "<b>Other matches</b>",
-            "<b>Not confirmed by a second review</b>",
-            "<b>Limitations</b>",
+            "<h4>Not confirmed by a second review</h4>",
+            "<h4>Limitations</h4>",
             "<b>Was this brief useful?</b>",
             "Generated by VisionIQ",
         ];
@@ -395,11 +395,11 @@ public sealed class BriefCommentRendererTests
     {
         var html = Render();
 
-        var advice = html.IndexOf("<p><b>Engineering advice</b></p>", StringComparison.Ordinal);
-        var disputed = html.IndexOf("<b>Not confirmed by a second review</b>", StringComparison.Ordinal);
-        Assert.Equal(1, html.Split("<b>ADV-002 &middot;", StringSplitOptions.None).Length - 1);
-        Assert.True(html.IndexOf("<b>ADV-002 &middot;", StringComparison.Ordinal) > disputed);
-        Assert.True(html.IndexOf("<b>ADV-001 &middot;", StringComparison.Ordinal) is var first && first > advice && first < disputed);
+        var advice = html.IndexOf("<h4>Engineering advice</h4>", StringComparison.Ordinal);
+        var disputed = html.IndexOf("<h4>Not confirmed by a second review</h4>", StringComparison.Ordinal);
+        Assert.Equal(1, html.Split("<td><b>ADV-002</b></td>", StringSplitOptions.None).Length - 1);
+        Assert.True(html.IndexOf("<td><b>ADV-002</b></td>", StringComparison.Ordinal) > disputed);
+        Assert.True(html.IndexOf("<td><b>ADV-001</b></td>", StringComparison.Ordinal) is var first && first > advice && first < disputed);
     }
 
     [Fact]
@@ -410,7 +410,7 @@ public sealed class BriefCommentRendererTests
 
         var html = RenderGuidance(brief);
 
-        var used = html.IndexOf("<b>Supporting evidence</b>", StringComparison.Ordinal);
+        var used = html.IndexOf("<h4>Supporting evidence</h4>", StringComparison.Ordinal);
         var other = html.IndexOf("<b>Other matches</b>", StringComparison.Ordinal);
         Assert.True(used < html.IndexOf(">E1 \u2014", StringComparison.Ordinal));
         Assert.True(html.IndexOf(">E1 \u2014", StringComparison.Ordinal) < other);
@@ -464,7 +464,7 @@ public sealed class BriefCommentRendererTests
 
         var html = RenderGuidance(brief);
 
-        Assert.Contains("<p><b>Engineering advice</b>: none confirmed.", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Engineering advice</h4><p>None confirmed.", html, StringComparison.Ordinal);
         Assert.Contains("A second review found this unsupported: E1 does not mention idempotency.", html, StringComparison.Ordinal);
         Assert.Contains("<b>Was this brief useful?</b> Rate the advice", html, StringComparison.Ordinal);
     }

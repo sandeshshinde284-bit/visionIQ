@@ -49,6 +49,23 @@ public sealed class FixPullRequestTests
     }
 
     [Fact]
+    public async Task The_pull_request_links_the_run_page_of_the_brief_run_it_followed()
+    {
+        var briefRun = Guid.NewGuid();
+        var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var store = new FakeFixStore(Pending(VerifiedJson) with { TenantId = "tenant-a", BriefRunId = briefRun });
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado);
+        var runPage = new Features.RunPage.RunPageOptions(new Uri("https://visioniq.example/"), secret, 14);
+
+        await new FixPullRequestPublisher(
+            store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestPublisher>.Instance, runPage: runPage)
+            .ProcessPendingAsync();
+
+        var description = Assert.Single(pullRequests.Published).Fix.PullRequest!.Description;
+        Assert.Contains("(" + runPage.Link("tenant-a", briefRun)!.AbsoluteUri + ")", description, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Record_mode_keeps_what_would_be_opened_and_calls_nothing_external()
     {
         var store = new FakeFixStore(Pending(VerifiedJson));

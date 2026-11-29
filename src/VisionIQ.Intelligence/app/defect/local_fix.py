@@ -16,6 +16,7 @@ and the service, not the machine, pushes the branch.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -31,6 +32,29 @@ from app.defect.workspace import is_safe_path
 
 TASK_PREFIX = "fix-tasks/"
 RESULT_PREFIX = "fix-results/"
+# The steps an agent has done on a task so far (the agent's Send-Progress), for the run page.
+PROGRESS_PREFIX = "fix-progress/"
+# Each step an agent may report, and the status the run page shows for it.
+MACHINE_STEPS: dict[str, Literal["started", "done", "failed"]] = {
+    "claimed": "done",
+    "code_fetched": "done",
+    "fix_started": "started",
+    "fix_done": "done",
+    "review_started": "started",
+    "review_done": "done",
+    "revise_started": "started",
+    "referee_started": "started",
+    "red_green_done": "done",
+    "suite_started": "started",
+    "suite_done": "done",
+    "suite_skipped": "done",
+    "ended": "failed",
+    "result_sent": "done",
+}
+_FACT_NAME = re.compile(r"[a-z_]{1,30}")
+_FACT_TEXT = re.compile(r"[A-Za-z0-9._ -]{1,60}")
+_RESERVED_FACTS = {"stage", "component", "status"}
+MAX_PROGRESS_BYTES = 64 * 1024
 # Every running agent writes this every few minutes (the agent's $HeartbeatName); the newest wins.
 AGENT_HEARTBEAT = "fix-agents/heartbeat.json"
 # An agent beats every 5 minutes; silent for longer than this, it is not listening.
@@ -485,6 +509,45 @@ class BucketChannel:
         return datetime.fromisoformat(str(response.json()["updated"]).replace("Z", "+00:00"))
 
 
+def machine_steps(raw: bytes | None, run_id: str) -> list[dict[str, Any]]:
+    """The steps of an agent's progress file that may be shown: known step names with numbers,
+    booleans and short codes. The file comes from a developer's machine, so anything else in it
+    is left out."""
+    if not raw or len(raw) > MAX_PROGRESS_BYTES:
+        return []
+    try:
+        document = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return []
+    if not isinstance(document, dict) or document.get("run_id") != run_id:
+        return []
+    steps: list[dict[str, Any]] = []
+    for item in document.get("steps") or []:
+        if not isinstance(item, dict) or item.get("step") not in MACHINE_STEPS:
+            continue
+        facts = item.get("facts") if isinstance(item.get("facts"), dict) else {}
+        kept = {
+            key: value
+            for key, value in facts.items()
+            if isinstance(key, str)
+            and _FACT_NAME.fullmatch(key)
+            and key not in _RESERVED_FACTS
+            and (
+                isinstance(value, bool | int)
+                or (isinstance(value, str) and _FACT_TEXT.fullmatch(value))
+            )
+        }
+        at = item.get("at")
+        steps.append(
+            {
+                "step": item["step"],
+                "at": at if isinstance(at, str) and len(at) <= 40 else None,
+                "facts": kept,
+            }
+        )
+    return steps[:50]
+
+
 def wait_for_result(
     channel: BucketChannel,
     name: str,
@@ -493,12 +556,17 @@ def wait_for_result(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     stop: Callable[[], bool] | None = None,
+    on_poll: Callable[[], None] | None = None,
 ) -> bytes | None:
     """The result object once it exists, or None when ``seconds`` pass without one. A failed
     read is retried at the next poll: a passing storage fault never ends the wait. Found in
-    review: only RuntimeError was caught, so a dropped connection ended the whole run."""
+    review: only RuntimeError was caught, so a dropped connection ended the whole run.
+    ``on_poll`` runs at every poll (the machine's progress); its errors never end the wait."""
     deadline = clock() + seconds
     while True:
+        if on_poll is not None:
+            with contextlib.suppress(Exception):  # progress is for the run page only
+                on_poll()
         try:
             found = channel.get(name)
         except Exception:  # network, credentials or storage: all retried at the next poll

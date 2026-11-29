@@ -97,9 +97,17 @@ public static class StatusCommentRenderer
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(stage);
         var defect = string.Equals(snapshot.TicketKind, "defect", StringComparison.Ordinal);
+        var fixes = defect || snapshot.FixRunId is not null;
         var html = new StringBuilder();
-        html.Append("<h3>VisionIQ | ").Append(Encode(Headline(stage))).Append("</h3>");
-        html.Append("<p>").Append(Encode(Sentence(stage, defect || snapshot.FixRunId is not null))).Append("</p>");
+        html.Append("<h3>VisionIQ | ").Append(Encode(Headline(stage))).Append("</h3><hr>");
+        html.Append("<p>").Append(Encode(Sentence(stage, fixes))).Append("</p>");
+        html.Append("<table><tr><th>Step</th><th>Status</th></tr>");
+        foreach (var (step, status) in Steps(stage, fixes))
+        {
+            html.Append("<tr><td>").Append(Encode(step)).Append("</td><td>").Append(Encode(status)).Append("</td></tr>");
+        }
+
+        html.Append("</table>");
         if (runPage is not null)
         {
             html.Append("<p><a href=\"").Append(Encode(runPage.AbsoluteUri)).Append("\">▶ Track live execution</a></p>");
@@ -118,7 +126,7 @@ public static class StatusCommentRenderer
             StatusStage.BriefFailed => "Brief not posted",
             StatusStage.FixRunning => "Working on a fix",
             StatusStage.DefectReproduced => "Defect reproduced",
-            StatusStage.PullRequest => "Draft pull request opened",
+            StatusStage.PullRequest => "Draft pull request ready for review",
             StatusStage.PullRequestFailed => "Pull request not opened",
             StatusStage.FixFinished => "Fix run finished",
             StatusStage.BriefFinished => "Analysis finished",
@@ -138,13 +146,43 @@ public static class StatusCommentRenderer
             StatusStage.FixRunning => "VisionIQ is working on a fix: a test that shows the defect, then a change that makes it pass.",
             StatusStage.DefectReproduced => "A failing test now shows the defect. VisionIQ is writing the change that makes it pass.",
             StatusStage.PullRequest => stage.Detail is null
-                ? "A draft pull request is open for an engineer to review."
-                : "Draft pull request " + stage.Detail + " is open for an engineer to review.",
+                ? "A draft pull request is ready for an engineer to review; VisionIQ cannot approve or merge it."
+                : "Draft pull request " + stage.Detail + " is ready for an engineer to review; VisionIQ cannot approve or merge it.",
             StatusStage.PullRequestFailed => "A fix was prepared, but the pull request could not be opened.",
             StatusStage.FixFinished => "The fix run finished without preparing a pull request.",
             StatusStage.BriefFinished => "The analysis finished without posting a brief.",
             _ => "The fix run ended without a pull request; the reason is in VisionIQ's fix comment on this ticket.",
         };
+
+    private const string Done = "✅ ";
+    private const string Working = "⏳ ";
+    private const string Failed = "❌ ";
+    private const string Skipped = "➖ ";
+
+    // One row per step; a ticket without a fix shows the brief only.
+    private static IEnumerable<(string Step, string Status)> Steps(StatusStage stage, bool fixes)
+    {
+        var (brief, fix, pullRequest) = stage.Kind switch
+        {
+            StatusStage.Started => (Working + "In progress", "Waiting", "Waiting"),
+            StatusStage.BriefPosted => (Done + "Posted", Working + "In progress", "Waiting"),
+            StatusStage.BriefFailed => (Failed + "Not posted", Skipped + "Not started", Skipped + "Not opened"),
+            StatusStage.BriefFinished => (Skipped + "Not posted", Skipped + "Not started", Skipped + "Not opened"),
+            StatusStage.FixRunning => (Done + "Posted", Working + "In progress", "Waiting"),
+            StatusStage.DefectReproduced => (Done + "Posted", Working + "Defect reproduced, writing the change", "Waiting"),
+            StatusStage.PullRequest => (Done + "Posted", Done + "Change ready",Done + (stage.Detail is null ? "Draft opened" : "Draft " + stage.Detail)),
+            StatusStage.PullRequestFailed => (Done + "Posted", Done + "Prepared", Failed + "Not opened"),
+            StatusStage.FixFinished => (Done + "Posted", Done + "Finished", Skipped + "Not requested"),
+            _ => (Done + "Posted", Skipped + "Ended without a change", Skipped + "Not opened"),
+        };
+
+        yield return ("Engineering brief", brief);
+        if (fixes)
+        {
+            yield return ("Fix and tests", fix);
+            yield return ("Pull request", pullRequest);
+        }
+    }
 
     private static string Encode(string? text) => WebUtility.HtmlEncode(text ?? string.Empty);
 }

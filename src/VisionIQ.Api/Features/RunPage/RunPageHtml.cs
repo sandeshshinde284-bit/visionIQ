@@ -39,6 +39,21 @@ h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft
 .pill.ok .tag{background:var(--green)}
 .pill.warn{color:var(--amber);border-color:var(--amber);background:linear-gradient(var(--warnbg),var(--warnbg)),var(--card)}
 .pill.warn .tag{background:var(--amber)}
+[hidden]{display:none!important}
+.pill.bad{color:var(--red);border-color:var(--red)}
+.pill.bad .tag{background:var(--red)}
+.why{margin:-6px 0 14px;display:grid;gap:8px}
+.why p{margin:0}
+.why .next{font-weight:600}
+.btn{justify-self:start;display:inline-block;padding:7px 14px;border-radius:8px;background:var(--blue);color:#fff;font-weight:700;text-decoration:none}
+.git{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--soft)}
+code{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.found dl{margin:0;display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px 14px}
+.found dt{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--soft);padding-top:2px}
+.found dd{margin:0;overflow-wrap:anywhere;white-space:pre-line}
+.checks ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.checks li::before{content:"\2610  ";color:var(--soft)}
+.side>section+section,.side>section{margin-bottom:14px}
 .banner{display:none;margin-bottom:12px;padding:8px 12px;border-radius:8px;border:1px solid var(--amber);color:var(--amber);background:var(--card);font-weight:600}
 .banner.on{display:block}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
@@ -120,10 +135,13 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     <span class="sub" id="ticket">Loading the run</span>
   </header>
   <div class="pill" id="state" role="status"><span class="tag" id="statetag">Status</span><span id="statetext">Loading</span></div>
+  <div class="card why" id="why" hidden><p id="whytext"></p><p class="next" id="next"></p><a class="btn" id="openpr" hidden rel="noopener noreferrer" target="_blank"></a><div class="git" id="git"></div></div>
   <div class="banner" id="banner"></div>
   <div class="cols">
   <section class="card steps"><h2>What happened, step by step</h2><ol id="rows"></ol></section>
   <div class="side">
+  <section class="card found" id="found" hidden><h2>The defect and the fix</h2><dl id="foundlist"></dl></section>
+  <section class="card checks" id="checks" hidden><h2>Before you merge</h2><ul id="checklist"></ul></section>
   <section class="card top">
     <div class="phases" id="phases"></div>
     <div class="stats">
@@ -163,7 +181,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   </section>
   </div>
   </div>
-  <footer id="foot">This page shows stages, counts, file names and test results. It never shows source code or the change itself; those are in the pull request.</footer>
+  <footer id="foot">This page shows stages, counts, file names, test results and the fix explained in words. It never shows source code or the change itself; those are in the pull request.</footer>
 </main>
 <script nonce="__NONCE__">
 (function () {
@@ -202,7 +220,51 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   // Reason codes a reader would not understand from the code itself.
   var REASON = { local_fix_held: "the second-pass review held the developer machine's fix for an engineer",
     local_fix_unavailable: "no developer machine produced a usable fix",
-    local_proof_unchecked: "the tests ran on the developer machine and VisionIQ did not run them again" };
+    local_proof_unchecked: "the tests ran on the developer machine and VisionIQ did not run them again",
+    reproduction_partial: "the new test does not cover every way the ticket's fault can be reached",
+    reproduction_indirect: "the new test checks an internal step, not the result the ticket describes",
+    regression_failed: "the change breaks existing tests that passed before",
+    suite_failed: "the project's test suite fails with the change",
+    candidate_test_failed: "the new test still fails with the change",
+    fix_budget_exhausted: "no attempt passed every check within the attempts allowed" };
+  var REVIEW = { ok: "no problems found", concerns: "found problems", not_reviewed: "not reviewed" };
+  // The developer machine's own steps, sent while it works (fix-progress), and the step each one ends.
+  var ENDS = { machine_fix_done: "machine_fix_started", machine_review_done: "machine_review_started",
+    machine_red_green_done: "machine_referee_started", machine_suite_done: "machine_suite_started" };
+  function machine(r) {
+    var f = r.facts || {};
+    switch (r.stage) {
+      case "machine_claimed": return "A developer machine took the task";
+      case "machine_code_fetched": return "Code fetched at the ticket's commit (nothing newer)";
+      case "machine_fix_started": return "Claude Code is investigating and writing the fix" + (f.model ? " (" + f.model + ", up to " + (f.max_turns || "?") + " turns)" : "");
+      case "machine_fix_done": return f.timed_out ? "Claude Code ran out of time" : f.summary === false ? "Claude Code ended without a fix" : "Claude Code wrote the tests and the fix (" + count(f.turns, "turn") + ")";
+      case "machine_review_started": return Number(f.round) > 1 ? "Second-pass review of revision " + (f.round - 1) + " (it cannot edit)" : "Second-pass review of the change (it cannot edit)";
+      case "machine_review_done": return "Second-pass review: " + (REVIEW[f.verdict] || words(f.verdict)) + (Number(f.findings) ? " (" + count(f.findings, "problem") + ")" : "");
+      case "machine_revise_started": return "Back to the fix: " + count(f.findings, "problem") + " to address (round " + (f.round || 1) + ")";
+      case "machine_referee_started": return "Referee (no AI): the new tests on the original code, then with the fix";
+      case "machine_red_green_done": return "Referee: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
+      case "machine_suite_started": return "Full test suite on the original and the fixed code (it takes a while)";
+      case "machine_suite_done": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + (Number(f.already_failing) ? ", " + f.already_failing + " already failing before" : "") + ")";
+      case "machine_suite_skipped": return "Full test suite skipped: the review held the fix";
+      case "machine_ended": return "The developer machine ended without a fix (" + words(f.result) + ")";
+      case "machine_result_sent": return "Result sent to VisionIQ";
+      default: return null;
+    }
+  }
+  // What happens next, in words, once the run has ended.
+  function next(o, pull, heldFix, silent) {
+    var has = function (code) { return list(o && o.reasons).indexOf(code) >= 0; };
+    if (pull) { return "Review it like a colleague's pull request: check the points below, then let your pipeline run."; }
+    if (o && o.pull_request_problem) { return "The fix was ready, but the pull request could not be opened (" + words(o.pull_request_problem) + "). The result is kept; an administrator can check VisionIQ's Azure DevOps access."; }
+    if (heldFix || has("local_fix_held")) { return "The second-pass review found problems in the change. An engineer should read the findings in the comment on the ticket and finish the fix by hand."; }
+    if (has("local_fix_unavailable")) {
+      return silent ? "No developer machine answered. Start the VisionIQ agent on a developer machine (and check its gcloud sign-in), then change the ticket's state again to start a new run."
+        : "The developer machine sent no usable fix. An engineer should take the ticket from here; the brief's advice still applies.";
+    }
+    if (o && (o.verdict === "BLOCKED" || o.reproducibility === "NOT_REPRODUCED")) { return "VisionIQ could not show the defect with a test, so it proposed no change. An engineer should reproduce it; exact steps or data in the ticket help the next run."; }
+    if (o && o.verdict === "FAIL") { return "VisionIQ's change did not pass its checks. An engineer should take the ticket from here; the brief's advice still applies."; }
+    return "An engineer should take the ticket from here; the brief's advice still applies.";
+  }
   function reason(code) { return REASON[code] || words(code); }
   function onMachine(r) { return ((r && r.facts) || {}).on === "developer_machine"; }
   function silence(r) {
@@ -249,7 +311,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "fix_finished": return "Fix run finished: " + words(f.verdict);
       case "fix_stored": return "Fix result stored";
       case "attempt_failed": return "Attempt stopped (" + (f.error_type || "error") + "); trying again in " + (f.retry_in_seconds || "?") + " s";
-      default: return words(r.stage);
+      default: return machine(r) || words(r.stage);
     }
   }
   function detail(r) {
@@ -264,17 +326,30 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   }
   var MINOR = { model_call: 1, sandbox_run: 1, brief_stored: 1, fix_stored: 1, fix_started: 1, request_sent: 1, result_received: 1 };
 
-  // A step that was announced ("started") is replaced by its result when that arrives.
+  // A step that was announced ("started") is replaced by its result when that arrives. The machine works one
+  // step at a time, so any later machine step also ends an open one.
   function entries(rows) {
-    var out = [], open = {};
+    var out = [], open = {}, machineOpen = -1;
     rows.forEach(function (r) {
-      var f = r.facts || {}, key = [r.run, r.attempt, r.stage, f.execution_id || f.task || ""].join("|");
-      if (r.status === "started") { open[key] = out.length; out.push(r); return; }
-      if (open[key] !== undefined) { out[open[key]] = r; delete open[key]; return; }
+      var f = r.facts || {}, stage = ENDS[r.stage] || r.stage, key = [r.run, r.attempt, stage, f.execution_id || f.task || ""].join("|");
+      var mine = r.stage.indexOf("machine_") === 0;
+      // The task was handed out until a machine reports or the wait ends.
+      var handed = open[[r.run, r.attempt, "local_task_published", ""].join("|")];
+      if (handed !== undefined && (mine || r.stage === "local_result_received" || r.stage === "local_fallback_cloud")) {
+        out[handed] = Object.assign({}, out[handed], { status: "done" });
+        delete open[[r.run, r.attempt, "local_task_published", ""].join("|")];
+      }
+      if (mine && machineOpen >= 0 && open[key] === undefined) {
+        out[machineOpen] = Object.assign({}, out[machineOpen], { status: "done" });
+        machineOpen = -1;
+      }
+      if (r.status === "started") { open[key] = out.length; if (mine) { machineOpen = out.length; } out.push(r); return; }
+      if (open[key] !== undefined) { out[open[key]] = r; if (machineOpen === open[key]) { machineOpen = -1; } delete open[key]; return; }
       out.push(r);
     });
     return out;
   }
+  function minutesSince(iso) { var t = Date.parse(iso); return isNaN(t) ? 0 : Math.max(0, Math.round((Date.now() + skew - t) / 60000)); }
 
   function render() {
     if (!data) { return; }
@@ -306,12 +381,27 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       if (r.stage === "no_machine_listening") { silent = r; }
       if (r.stage === "machine_busy") { busy = true; }
       if (r.stage === "no_pull_request") { noPull = true; }
-      if (r.stage === "local_task_published" && r.status === "started") { waiting = r; }
+      if (r.stage === "local_task_published") { waiting = r; }
       if (r.stage === "local_result_received" || r.stage === "local_fallback_cloud") { waiting = null; }
       if (r.run === "fix") { attempts = Math.max(attempts, Number(r.attempt) || 1); }
     });
+    var o = data.outcome || null;
+    var onMachineNow = null;
+    items.forEach(function (r) { if (r.stage.indexOf("machine_") === 0) { onMachineNow = r; } });
     if (done) {
-      status(pull || !noPull ? "ok" : "warn", "Finished", pull ? "Draft pull request " + pull + " opened" : heldFix ? "The fix was held for an engineer; no pull request was opened" : noPull ? "No pull request was opened" : "The run is complete");
+      var verified = o && o.verdict === "VERIFIED";
+      if (pull) {
+        status(verified ? "ok" : "warn", "Ready for review", "Draft pull request " + pull + (verified ? ", verified in the sandbox" : o ? ", not verified by VisionIQ" : " opened"));
+      } else if (data.has_fix_run || noPull) {
+        status("bad", "No pull request", heldFix ? "The fix was held for an engineer" : o && list(o.reasons).indexOf("local_fix_unavailable") >= 0 ? (silent ? "No developer machine answered" : "No usable fix came back from the developer machine")
+          : o && o.pull_request_problem ? "The fix was ready, but the pull request could not be opened" : o && o.verdict === "BLOCKED" ? "The defect could not be shown with a test" : "No pull request was opened");
+      } else {
+        status("ok", "Finished", "The brief is posted on the ticket");
+      }
+    } else if (waiting && onMachineNow) {
+      // The machine's own steps (fix-progress): what it is doing now, and for how long.
+      var m = minutesSince(onMachineNow.at);
+      status("live", "Running", label(onMachineNow) + (onMachineNow.status === "started" ? " · " + m + " min so far" : " · " + (m ? m + " min ago" : "just now")));
     } else if (waiting) {
       var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - Date.now()) / 60000));
       // Warn only for a stale heartbeat; none at all may be an older agent.
@@ -321,6 +411,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     } else {
       status("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start");
     }
+    outcome(done ? o : null, done && data.has_fix_run, pull, heldFix, silent);
 
     // While the run is going, the steps follow the newest entry unless the reader has scrolled up
     // to read an earlier one. A finished run opens at its first step.
@@ -360,6 +451,10 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     var end = find(function (r) { return r.stage === "fix_finished"; });
     var held = find(function (r) { return r.stage === "fix_held"; });
     var committed = find(function (r) { return r.stage === "fix_committed"; });
+    // While the machine works its own steps are the only news: they move the phases and the proof early.
+    var mFix = find(function (r) { return r.stage === "machine_fix_done"; });
+    var mRef = find(function (r) { return r.stage === "machine_red_green_done"; });
+    var mSuite = find(function (r) { return r.stage === "machine_suite_done"; });
     var picked = items.some(function (r) { return r.stage === "picked_up"; });
     var briefDone = latest.length > 0 || items.some(function (r) { return r.stage === "brief_comment_posted"; });
 
@@ -369,12 +464,15 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       part("n-" + p[0], "node", mark, active === p[0] ? (activeModel || "working now") : seen[p[0]] ? "done" : p[2]);
       part("e-" + p[0], "edge", mark);
     });
+    // Tests ran on the developer machine: the sandbox had no part in this run.
+    if (seen.developer_machine && !seen.sandbox) { part("n-sandbox", "node", "", "not used this run"); }
     part("n-ticket", "node", picked ? "seen" : "", run.ticket ? "#" + run.ticket : "Azure DevOps");
     part("n-pr", "node", pull ? "seen" : "", pull ? "draft " + pull : "for an engineer to review");
     part("e-pr", "edge", pull ? "seen" : end && !done ? "active" : "");
 
     // Where the run is, in six phases.
-    var reached = !picked ? 0 : !briefDone ? 1 : pull ? 6 : end || suite ? 5 : green && green.status === "done" ? 4 : test ? 3 : 2;
+    // A run that ended before any test was written stops at Reproduce; the later phases did not happen.
+    var reached = !picked ? 0 : !briefDone ? 1 : pull ? 6 : (end && (test || mFix)) || suite ? 5 : (green && green.status === "done") || mRef ? 4 : test || mFix ? 3 : 2;
     var phases = document.getElementById("phases");
     if (!phases.firstChild) { PHASES.forEach(function (name) { phases.appendChild(el("div", "phase", name)); }); }
     PHASES.forEach(function (_, i) {
@@ -404,9 +502,15 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     note.hidden = !none;
     proof.hidden = none;
     note.textContent = !none ? "" : done ? "No fix run for this ticket. The brief is the result." : "A fix run starts after the brief, for a defect.";
-    failure.hidden = none || !red || !(red.facts || {}).failure;
-    failure.textContent = failure.hidden ? "" : (red.facts || {}).failure;
+    var failed = red ? (red.facts || {}).failure : data.outcome ? data.outcome.failure : null;
+    failure.hidden = none || !failed;
+    failure.textContent = failure.hidden ? "" : "Before the fix: " + failed;
     if (none) { return; }
+    // The referee's red/green from the machine, until the result brings the full record.
+    var mf = (mRef && mRef.facts) || {};
+    if (!test && mRef && Number(mf.failed_before)) { test = { facts: {}, machine: true }; }
+    if (!green && mRef) { green = { status: Number(mf.passed_after) === Number(mf.files) ? "done" : "failed", facts: { on: "developer_machine" } }; }
+    if (!suite && mSuite) { suite = { status: Number((mSuite.facts || {}).broken) ? "failed" : "done", facts: mSuite.facts }; }
     var waitAt = done ? 9 : !test ? 0 : !(green && green.status === "done") ? 1 : !suite ? 2 : 3;
     function tile(i, mark, big, title, text) {
       if (!proof.children[i]) {
@@ -422,13 +526,14 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       t.setAttribute("data-mark", mark);
       t.className = "tile" + (mark ? " " + mark : "");
       if (was !== null && was !== mark && (mark === "red" || mark === "green")) { void t.offsetWidth; t.className += " flip"; }
-      t.children[1].textContent = big || (mark === "wait" ? "Working" : "Waiting");
+      t.children[1].textContent = big || (mark === "wait" ? "Working" : done ? "Not run" : "Waiting");
       t.children[2].textContent = title;
       t.children[3].textContent = text || "";
     }
     tile(0, test || red ? "red" : "", test ? "Fails" : red ? "Fails, checking" : null,
       test ? "The defect is shown by a test" : red ? "The test failed on the current code; running it again to be sure" : "A test that shows the defect",
-      test ? ((test.facts || {}).test_id || (test.facts || {}).test_path || "") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
+      test && test.machine ? "The new tests fail on the original code (reported by the developer machine's referee)."
+        : test ? ((test.facts || {}).test_id || (test.facts || {}).test_path || "") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
       green ? (onMachine(green) ? "Reported by the developer machine's referee (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
@@ -440,6 +545,48 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       pull ? "Draft pull request opened for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
       held ? count((held.facts || {}).problems, "problem") + " from the second-pass review, listed in the comment on the ticket."
         : end && list((end.facts || {}).reason_codes).length ? "Why: " + list((end.facts || {}).reason_codes).map(reason).join(", ") : null);
+  }
+
+  // The fix run's conclusion: why, what happens next, the pull request, and the fix in words.
+  function outcome(o, ended, pull, heldFix, silent) {
+    var why = document.getElementById("why"), found = document.getElementById("found"), checks = document.getElementById("checks");
+    why.hidden = !ended;
+    found.hidden = !(o && (o.cause || o.change));
+    checks.hidden = !(o && pull && list(o.checks).length);
+    if (!ended) { return; }
+    var reasons = list(o && o.reasons).filter(function (c) { return c !== "local_fix_unavailable" || !silent; });
+    document.getElementById("whytext").textContent = reasons.length ? "Why: " + reasons.map(reason).join("; ") + "." : "";
+    document.getElementById("whytext").hidden = !reasons.length;
+    document.getElementById("next").textContent = next(o, pull, heldFix, silent);
+    var link = document.getElementById("openpr");
+    var url = o && typeof o.pull_request_url === "string" && o.pull_request_url.indexOf("https://") === 0 ? o.pull_request_url : null;
+    link.hidden = !url;
+    if (url) { link.setAttribute("href", url); link.textContent = "Open pull request " + pull + " ↗"; }
+    var git = document.getElementById("git");
+    git.replaceChildren();
+    [["Target", o && o.target], ["Base", o && o.base ? String(o.base).slice(0, 7) : null], ["Branch", o && pull ? o.branch : null]].forEach(function (pair) {
+      if (!pair[1]) { return; }
+      var span = el("span", null, pair[0] + " ");
+      span.appendChild(el("code", null, pair[1]));
+      git.appendChild(span);
+    });
+    if (!o) { return; }
+    var dl = document.getElementById("foundlist");
+    dl.replaceChildren();
+    function row(term, text) {
+      if (!text) { return; }
+      dl.appendChild(el("dt", null, term));
+      dl.appendChild(el("dd", null, text));
+    }
+    row("Cause", o.cause);
+    row("Change", o.change);
+    row("Test", o.test ? o.test + (o.test_file ? " in " + o.test_file : "") : null);
+    row("Files", list(o.files).map(function (f) {
+      return f.path + (f.added != null ? " (+" + f.added + " −" + (f.removed || 0) + ")" : "");
+    }).join("\n") || null);
+    var ul = document.getElementById("checklist");
+    ul.replaceChildren();
+    list(o.checks).forEach(function (line) { ul.appendChild(el("li", null, line)); });
   }
 
   function part(id, kind, mark, sub) {

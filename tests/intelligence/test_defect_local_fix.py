@@ -11,6 +11,7 @@ from app.defect.local_fix import (
     BucketChannel,
     brief_knowledge,
     build_task,
+    machine_steps,
     parse_result,
     pull_request_url,
     wait_for_result,
@@ -254,6 +255,26 @@ def test_the_heartbeat_time_is_read_by_name() -> None:
     assert session.url.endswith("/o/fix-agents%2Fheartbeat.json")
     assert session.params == {"fields": "updated"}
     assert written is not None and written.isoformat().startswith("2026-11-28T15:05:16")
+
+
+def test_only_known_machine_steps_with_plain_facts_are_shown() -> None:
+    raw = json.dumps(
+        {
+            "run_id": RUN,
+            "steps": [
+                {"step": "fix_started", "at": "2026-11-29T11:30:13Z", "facts": {"model": "opus"}},
+                {"step": "fix_done", "facts": {"turns": 74, "status": "x", "note": "<b>hi</b>"}},
+                {"step": "rm -rf", "facts": {}},
+            ],
+        }
+    ).encode()
+
+    steps = machine_steps(raw, RUN)
+
+    assert [s["step"] for s in steps] == ["fix_started", "fix_done"]
+    assert steps[0]["facts"] == {"model": "opus"}
+    assert steps[1]["facts"] == {"turns": 74}  # no reserved name, no markup
+    assert machine_steps(raw, "another-run") == []
 
 
 def test_a_missing_heartbeat_is_none() -> None:

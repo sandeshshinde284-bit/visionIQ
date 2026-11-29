@@ -62,6 +62,8 @@ from app.defect.local_fix import (
     AGENT_HEARTBEAT,
     BACKUP_RESERVE_SECONDS,
     MACHINE_SILENT_MINUTES,
+    MACHINE_STEPS,
+    PROGRESS_PREFIX,
     RESULT_PREFIX,
     RISK_WARNING,
     TASK_PREFIX,
@@ -71,6 +73,7 @@ from app.defect.local_fix import (
     LocalRun,
     brief_knowledge,
     build_task,
+    machine_steps,
     parse_result,
     pull_request_url,
     quality_check,
@@ -279,10 +282,6 @@ class FixSettings:
     repo_fetch: str = "full"
     # "fixed": the code tasks follow the routing table. "by_complexity": see app/defect/complexity.
     model_selection: str = "fixed"
-    # RPT-02: where the ticket's report is written (REPORT_BUCKET, REPORT_PREFIX), so the draft
-    # pull request can link to it. No bucket: no link.
-    report_bucket: str | None = None
-    report_prefix: str = "reports"
     # Phase 2 (app/defect/local_fix.py): "local" hands the tests and the fix to Claude Code on a
     # developer's machine; "cloud" writes them here. The bucket holds the tasks and results.
     fix_mode: str = "cloud"
@@ -343,8 +342,6 @@ class FixSettings:
             repo_cache_dir=app.defect_repo_cache_dir,
             repo_fetch=app.defect_repo_fetch,
             model_selection=app.defect_model_selection,
-            report_bucket=app.report_bucket,
-            report_prefix=app.report_prefix,
             fix_mode=app.defect_fix_mode,
             local_backup=app.defect_local_backup,
             # Its own bucket, never the evidence bucket (found in review: a developer's machine
@@ -781,16 +778,6 @@ class _FixRun:
             status="NOT_MEASURED", detail="No candidate reached this step."
         )
 
-    def _report_url(self, result: FixResult) -> str | None:
-        """The address of this ticket's report (written when the run is answered, before the
-        pull request is opened), from the same path the publisher writes to. None: no bucket."""
-        if not self.settings.report_bucket:
-            return None
-        from app.report.publish import object_prefix
-
-        path = object_prefix(self.settings.report_prefix, result.ticket.project, result.ticket.id)
-        return f"https://storage.cloud.google.com/{self.settings.report_bucket}/{path}/report.html"
-
     def close(self) -> None:
         # A runner may keep something for the whole run (the workspace uploaded once).
         release = getattr(self.runner, "close", None)
@@ -964,6 +951,29 @@ class _FixRun:
 
         return stop
 
+    def _watch_machine(self, channel: Any, run_id: str) -> Callable[[], None]:
+        """Records each new step the developer machine reports, so the run page follows its
+        work within one poll instead of only when the result arrives."""
+        name = f"{PROGRESS_PREFIX}{run_id}.json"
+        # By step and time, not by count: an agent that restarts the task starts a new list.
+        shown: set[tuple[str, str | None]] = set()
+
+        def poll() -> None:
+            for step in machine_steps(channel.get(name), run_id):
+                key = (step["step"], step["at"])
+                if key in shown:
+                    continue
+                shown.add(key)
+                progress.record(
+                    f"machine_{step['step']}",
+                    "developer_machine",
+                    MACHINE_STEPS[step["step"]],
+                    machine_at=step["at"],
+                    **step["facts"],
+                )
+
+        return poll
+
     def _in_base_code(self, fixes: Sequence[HistoricalFix]) -> list[HistoricalFix]:
         """Past fixes in the base commit's history (history is read from every branch). Kept
         when no commit is known or the workspace cannot tell."""
@@ -1123,6 +1133,7 @@ class _FixRun:
             # A result left by an earlier try of this same run would be taken as the answer at
             # the first poll (found in review), so it goes before the task is handed out.
             channel.delete(result_name)
+            channel.delete(f"{PROGRESS_PREFIX}{run_id}.json")
             channel.put(task_name, task)
         except Exception as error:
             self.limitations.append(
@@ -1165,6 +1176,7 @@ class _FixRun:
             brief_evidence=len(brief.get("evidence", [])),
         )
         waiting = self.clock()
+        watch = self._watch_machine(channel, run_id)
         raw = wait_for_result(
             channel,
             result_name,
@@ -1173,7 +1185,11 @@ class _FixRun:
             self.clock,
             self.sleep,
             self._stop_waiting(channel, waiting),
+            watch,
         )
+        # The last steps the machine reported before its result.
+        with contextlib.suppress(Exception):
+            watch()
         self.fix_ms = int((self.clock() - waiting) * 1000)
         # Answered or not, the task is done here: a machine that lists tasks later, or a second
         # machine, must not start it again.
@@ -3992,11 +4008,7 @@ class _FixRun:
         )
         if draft and target_branch is not None:
             result = result.model_copy(
-                update={
-                    "pull_request": report.pull_request(
-                        result, target_branch, self._report_url(result)
-                    )
-                }
+                update={"pull_request": report.pull_request(result, target_branch)}
             )
         progress.record(
             "fix_finished",

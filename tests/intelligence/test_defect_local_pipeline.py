@@ -638,8 +638,13 @@ def test_a_used_task_is_removed_so_no_machine_starts_it_again(tmp_path: Path) ->
     local(tmp_path, machine)
 
     (task,) = machine.tasks
-    # An old result of the same run goes before the task is handed out; the task after use.
-    assert machine.deleted == [f"fix-results/{machine.tasks[task]['run_id']}/result.json", task]
+    # An old result and progress of the run go before the task is handed out; the task after use.
+    run_id = machine.tasks[task]["run_id"]
+    assert machine.deleted == [
+        f"fix-results/{run_id}/result.json",
+        f"fix-progress/{run_id}.json",
+        task,
+    ]
 
 
 def test_no_time_to_wait_is_said_in_the_run(tmp_path: Path) -> None:
