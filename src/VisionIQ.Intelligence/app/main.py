@@ -79,17 +79,21 @@ def build_analysis_worker(settings: Settings, context: EventContext):
     from app.brief.worker import AnalysisWorker
     from app.db import connect
     from app.knowledge import embeddings
+    from app.knowledge.ancestry import ancestry_resolver
     from app.llm.factory import build_gateway
     from app.llm.types import DataClassification
 
     embedder = embeddings.from_environment()
+    ancestry_for = ancestry_resolver(settings)
 
     def open_connection():
         return connect(settings)
 
     return AnalysisWorker(
         open_connection,
-        lambda scope: PostgresBriefSources(open_connection, embedder, [scope], stored_access_only),
+        lambda scope: PostgresBriefSources(
+            open_connection, embedder, [scope], stored_access_only, ancestry_for=ancestry_for
+        ),
         build_gateway(settings),
         BriefSettings(
             classification=DataClassification(settings.llm_data_classification),
@@ -117,6 +121,7 @@ def build_fix_worker(settings: Settings, context: EventContext):
     from app.defect.sources import PostgresFixSources
     from app.defect.worker import FixWorker
     from app.knowledge import embeddings
+    from app.knowledge.ancestry import ancestry_resolver
     from app.llm.factory import build_gateway
 
     if settings.defect_policy_file is None:
@@ -140,13 +145,16 @@ def build_fix_worker(settings: Settings, context: EventContext):
             "DEFECT_ALLOW_LOCAL_RUNNER=true on a developer machine (never in production)."
         )
     embedder = embeddings.from_environment()
+    ancestry_for = ancestry_resolver(settings)
     work_dir = settings.defect_work_dir or Path(tempfile.gettempdir()) / "visioniq-fix"
 
     def open_connection():
         return connect(settings)
 
     def sources_for(scope: str):
-        brief_sources = PostgresBriefSources(open_connection, embedder, [scope], stored_access_only)
+        brief_sources = PostgresBriefSources(
+            open_connection, embedder, [scope], stored_access_only, ancestry_for=ancestry_for
+        )
         return PostgresFixSources(open_connection, brief_sources, [scope])
 
     return FixWorker(
