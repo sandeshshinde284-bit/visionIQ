@@ -10,8 +10,6 @@
       "repository_id": "demo-repo",
       // Where the workspace is cloned from: a local path or an HTTPS URL without credentials.
       "source": "https://dev.azure.com/your-org/VisionIQ-Demo/_git/demo-repo",
-      // The branch the draft PR targets.
-      "target_branch": "main",
       "runner": {
         // "docker": no network, no privileges, only the workspace mounted (use this one).
         // "local": a child process with no network isolation; development only, refused in production.

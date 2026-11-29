@@ -327,7 +327,7 @@ if (($pickup.bot_identities | Out-String) -match '<') { $policyProblems += 'pick
 if ($pickup.policy_revision -notmatch '^[A-Za-z0-9_.:-]{1,64}$') { $policyProblems += "pickup policy: policy_revision '$($pickup.policy_revision)' may only use letters, digits and _ . : -" }
 if ($pickupProject.project_id -notmatch '^[A-Za-z0-9_.:/-]{1,256}$') { $policyProblems += "pickup policy: project_id '$($pickupProject.project_id)' must be the ADO project GUID (no spaces)" }
 if (-not @($pickupProject.pickup_states)) { $policyProblems += 'pickup policy: pickup_states is empty' }
-if ($pickupProject.branch -cne $repo.target_branch) { $policyProblems += "branch differs: pickup '$($pickupProject.branch)', defect '$($repo.target_branch)' (case matters)" }
+if (-not $pickupProject.branch) { $policyProblems += 'pickup policy: branch is required' }
 if ((Split-List (Get-Setting 'ADO_REPOS')) -notcontains $repo.repository_id) { $policyProblems += "ADO_REPOS does not include '$($repo.repository_id)' (LEARN would not sync its PRs and commits)" }
 if (-not $repo.source.StartsWith($org + '/', [StringComparison]::OrdinalIgnoreCase)) { $policyProblems += "defect policy: source is not in ADO_ORG_URL ($org): the read token would not be sent and a private clone fails" }
 if ($repo.runner.kind -eq 'local') {
@@ -339,7 +339,7 @@ if ($repo.runner.kind -eq 'local') {
 }
 if ($repo.runner.kind -eq 'docker' -and $repo.runner.image -notmatch '@sha256:[0-9a-f]{64}$') { $policyProblems += 'defect policy: the docker runner image must be pinned by a real @sha256 digest' }
 if ($policyProblems) { $policyProblems | ForEach-Object { Write-Host "  [STOP] $_" -ForegroundColor Red }; Stop-Run 'Fix the policy files above.' '' }
-$branch = $repo.target_branch
+$branch = $pickupProject.branch
 Copy-Item $pickupFile, $defectFile -Destination $logDir -ErrorAction SilentlyContinue   # policies hold no secrets
 Pass "Project '$($pickupProject.project)', repository '$($repo.repository_id)', branch '$branch', runner '$($repo.runner.kind)'"
 if ($repo.runner.kind -eq 'local') { Warn 'Local runner: model-written tests and fixes run on this machine without a sandbox. Watch the Intelligence window.' }

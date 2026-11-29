@@ -89,9 +89,11 @@ def test_the_scan_target_is_read_from_the_pickup_policy() -> None:
     assert cloud_scan.scan_target(POLICY) == ("Demo Project", "demo-repo", "release_copy")
 
 
-def test_an_empty_branch_means_main_as_for_the_api() -> None:
-    policy = '{"projects": [{"project": "P", "repository_id": "R", "branch": ""}]}'
-    assert cloud_scan.scan_target(policy) == ("P", "R", "main")
+@pytest.mark.parametrize("branch", ['"branch": "", ', ""])
+def test_a_missing_branch_is_refused_never_main(branch: str) -> None:
+    policy = '{"projects": [{"project": "P", ' + branch + '"repository_id": "R"}]}'
+    with pytest.raises(ValueError, match="branch"):
+        cloud_scan.scan_target(policy)
 
 
 @pytest.mark.parametrize(

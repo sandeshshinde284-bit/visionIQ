@@ -75,13 +75,19 @@ def settings(tmp_path: Path, **overrides: Any) -> FixSettings:
     return FixSettings(**values)
 
 
-def request(demo: Demo, base_sha: str | None = None, repository_id: str = "kiosk-demo"):
+def request(
+    demo: Demo,
+    base_sha: str | None = None,
+    repository_id: str = "kiosk-demo",
+    target_branch: str | None = "main",
+):
     return FixRequest(
         run_id=uuid.uuid4(),
         ticket=TicketRef(project="Kiosk", id="4711", revision=3),
         repository_id=repository_id,
         base_commit_sha=base_sha or demo.base_sha,
         security_scope_id="project:Kiosk",
+        target_branch=target_branch,
     )
 
 

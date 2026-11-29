@@ -39,7 +39,7 @@ _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 def scan_target(policy_text: str) -> tuple[str, str, str]:
     """(project, repository_id, branch) of the pickup policy's single project.
 
-    Parsed as the API parses it: comment lines and trailing commas allowed, empty branch = main.
+    Parsed as the API parses it: comment lines and trailing commas allowed, branch required.
     """
     text = _TRAILING_COMMA.sub(r"\1", _COMMENT_LINE.sub("", policy_text))
     try:
@@ -51,9 +51,11 @@ def scan_target(policy_text: str) -> tuple[str, str, str]:
     entry = projects[0]
     project = str(entry.get("project") or "").strip()
     repository = str(entry.get("repository_id") or "").strip()
-    branch = str(entry.get("branch") or "").strip() or "main"
-    if not project or not repository:
-        raise ValueError("The pickup policy's project needs 'project' and 'repository_id'")
+    branch = str(entry.get("branch") or "").strip()
+    if not project or not repository or not branch:
+        raise ValueError(
+            "The pickup policy's project needs 'project', 'repository_id' and 'branch'"
+        )
     return project, repository, branch
 
 

@@ -1130,3 +1130,17 @@ def test_the_wait_ends_early_when_no_agent_checks_in(tmp_path: Path) -> None:
 
     assert any("stopped waiting" in line for line in result.limitations)
     assert result.timings.fix_ms < 3600 * 1000
+
+
+def test_with_no_heartbeat_at_all_the_full_wait_is_kept(tmp_path: Path) -> None:
+    # An older agent writes no heartbeat and may still be working on the task.
+    result, _ = local(
+        tmp_path,
+        Silent(None),
+        [TEST_ANSWER, SAFE_FIX],
+        local_wait_seconds=3600,
+        max_seconds=7200,
+    )
+
+    assert not any("stopped waiting" in line for line in result.limitations)
+    assert any("had ever checked in" in line for line in result.limitations)

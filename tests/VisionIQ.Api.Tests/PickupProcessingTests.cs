@@ -22,7 +22,7 @@ public sealed class PickupProcessingTests
 
         Assert.Equal(1, claimed);
         var run = Assert.Single(store.Runs);
-        Assert.Equal(new AnalysisRequestedV1("payments-core", "4711", 7, "payments-api", Sha, AnalysisMode.Brief, "project:payments-core"), run.Data);
+        Assert.Equal(new AnalysisRequestedV1("payments-core", "4711", 7, "payments-api", Sha, AnalysisMode.Brief, "project:payments-core", AnalysisRequestedV1.Defect, "main"), run.Data);
         Assert.Equal(("ado_webhook", "defect", "test.1"), (run.TriggerSource, run.TicketKind, run.PolicyRevision));
         Assert.Equal("started", store.State.Values.Single().Status);
     }

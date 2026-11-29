@@ -194,8 +194,36 @@ internal static class FixTestData
 
         public List<Sent> Requests { get; } = [];
 
+        /// <summary>Target branch lookups, answered apart from the prepared replies.</summary>
+        public List<string> TargetChecks { get; } = [];
+
+        /// <summary>The target branch head; null when the branch does not exist.</summary>
+        public string? TargetHead { get; set; } = Verified.BaseSha;
+
+        /// <summary>The merge base to report; null reports the base commit asked about.</summary>
+        public string? MergeBase { get; set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            var uri = request.RequestUri!.AbsoluteUri;
+            const string RefFilter = "/refs?filter=heads%2F";
+            if (uri.Contains(RefFilter, StringComparison.Ordinal) && !uri.Contains(RefFilter + "visioniq", StringComparison.Ordinal))
+            {
+                TargetChecks.Add(uri);
+                var start = uri.IndexOf(RefFilter, StringComparison.Ordinal) + RefFilter.Length;
+                var branch = Uri.UnescapeDataString(uri[start..uri.IndexOf('&', start)]);
+                return Reply(TargetHead is null
+                    ? """{"value": []}"""
+                    : $$"""{"value": [{"name": "refs/heads/{{branch}}", "objectId": "{{TargetHead}}"}]}""");
+            }
+
+            if (uri.Contains("/mergebases?", StringComparison.Ordinal))
+            {
+                TargetChecks.Add(uri);
+                var asked = uri.Split("/commits/")[1].Split('/')[0];
+                return Reply($$"""{"value": [{"commitId": "{{MergeBase ?? asked}}"}]}""");
+            }
+
             Requests.Add(new Sent(
                 request.Method,
                 request.RequestUri!.AbsoluteUri,

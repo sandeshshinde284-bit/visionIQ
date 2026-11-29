@@ -102,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--policy", type=Path, required=True, help="the fix policy file (JSON)")
     parser.add_argument("--repository", required=True, help="repository_id from the policy")
     parser.add_argument("--base-sha", required=True, help="the full baseline commit SHA")
+    parser.add_argument("--target-branch", help="the branch the pull request draft targets")
     parser.add_argument("--ticket", type=Path, required=True, help="ticket + guidance (JSON)")
     parser.add_argument("--offline-script", type=Path, help="prepared model answers (demo only)")
     parser.add_argument("--out", type=Path, help="where the result is written")
@@ -123,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         repository_id=arguments.repository,
         base_commit_sha=arguments.base_sha,
         security_scope_id="local",
+        target_branch=arguments.target_branch,
     )
     outcome = run_starter(
         request,

@@ -16,6 +16,7 @@
     "repository_id": "demo-repo",
     "base_commit_sha": "0123456789abcdef0123456789abcdef01234567",
     "analysis_mode": "brief",
-    "security_scope_id": "project:VisionIQ-Demo"
+    "security_scope_id": "project:VisionIQ-Demo",
+    "target_branch": "main"
   }
 }

@@ -157,6 +157,7 @@ public sealed class FixDeliveryDatabaseIntegrationTests
         var fixRuns = await DeepRunsAsync(api, tenant);
         var (fixRun, ticket, baseSha, policyRevision, requested) = Assert.Single(fixRuns);
         Assert.Equal((defectTicket, Sha, "test-policy.fix", 1L), (ticket, baseSha, policyRevision, requested));
+        Assert.Equal(("release_copy", "release_copy"), await BranchesAsync(api, fixRun));
 
         // The fix run's own result is queued for a pull request and starts no further run.
         await inbox.ProcessAsync(Completed(tenant, fixRun, Guid.NewGuid(), ResultState.Partial, "fix_budget_exhausted"), default);
@@ -194,6 +195,7 @@ public sealed class FixDeliveryDatabaseIntegrationTests
         var (starterRun, ticket, baseSha, policyRevision, requested) = Assert.Single(await DeepRunsAsync(api, tenant));
         Assert.Equal((policyTicket, Sha, "test-policy.starter", 1L), (ticket, baseSha, policyRevision, requested));
         Assert.Equal(("enhancement", "enhancement"), await KindsAsync(api, starterRun));
+        Assert.Equal(("release_copy", "release_copy"), await BranchesAsync(api, starterRun));
 
         // "The engineer asks for it": one run, however often it is asked for.
         var store = new PostgresStarterRequestStore(api);
@@ -287,6 +289,21 @@ public sealed class FixDeliveryDatabaseIntegrationTests
         return (reader.GetString(0), await reader.IsDBNullAsync(1) ? null : reader.GetString(1));
     }
 
+    /// <summary>The target branch of a run as stored and as its analysis.requested event carries it.</summary>
+    private static async Task<(string? Stored, string? Requested)> BranchesAsync(NpgsqlDataSource api, Guid runId)
+    {
+        await using var connection = await api.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT r.target_branch, (SELECT o.payload -> 'data' ->> 'target_branch' FROM workflow.event_outbox o " +
+            "        WHERE o.event_type = 'analysis.requested' AND o.payload ->> 'run_id' = r.run_id::text LIMIT 1) " +
+            "FROM workflow.analysis_runs r WHERE r.run_id = $1",
+            connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = runId });
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        return (await reader.IsDBNullAsync(0) ? null : reader.GetString(0), await reader.IsDBNullAsync(1) ? null : reader.GetString(1));
+    }
+
     private static string NewTicket() =>
         Random.Shared.Next(100_000, int.MaxValue).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
@@ -329,7 +346,9 @@ public sealed class FixDeliveryDatabaseIntegrationTests
     {
         await using var connection = await api.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var request = new AnalysisRequestedV1("payments-core", ticket, 7, "kiosk-demo", baseSha ?? Sha, mode, "project:payments-core");
+        var request = new AnalysisRequestedV1(
+            "payments-core", ticket, 7, "kiosk-demo", baseSha ?? Sha, mode, "project:payments-core",
+            AnalysisRequestedV1.Defect, ticketKind is null ? null : "release_copy");
         // A run started by ticket pickup has its kind and the policy revision; a fix run is only started for those.
         var run = ticketKind is null
             ? new NewAnalysisRun(runId, tenant, request, Trace)

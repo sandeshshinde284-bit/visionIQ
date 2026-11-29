@@ -709,6 +709,7 @@ def test_the_demo_command_prepares_a_starter_and_writes_what_would_be_opened(
     arguments = [
         "--repository", "kiosk-demo",
         "--base-sha", created["base_sha"],
+        "--target-branch", "main",
         "--ticket", created["enhancement"],
         "--offline-script", created["starter_script"],
         "--out", str(tmp_path / "out"),

@@ -1687,3 +1687,37 @@ def test_a_broken_test_that_was_not_named_is_still_a_regression(tmp_path: Path) 
 
     assert "broke tests that passed before" in model.tasks[2].user_prompt
     assert result.verdict == "VERIFIED"
+
+
+# ---- Target branch ------------------------------------------------------------------------------
+
+
+def test_the_draft_targets_the_runs_branch_not_the_fix_policys(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path, target_branch="release")
+
+    asked = request(demo, target_branch="release_copy")
+
+    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX], demo=demo, request=asked)
+
+    assert result.pull_request.target_branch == "release_copy"
+
+
+def test_an_older_request_without_a_branch_uses_the_fix_policys(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path, target_branch="release_copy")
+
+    asked = request(demo, target_branch=None)
+
+    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX], demo=demo, request=asked)
+
+    assert result.pull_request.target_branch == "release_copy"
+
+
+def test_without_any_branch_no_draft_is_made_and_never_main(tmp_path: Path) -> None:
+    demo = make_demo(tmp_path, target_branch=None)
+
+    asked = request(demo, target_branch=None)
+
+    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX], demo=demo, request=asked)
+
+    assert result.verdict == "VERIFIED" and result.pull_request is None
+    assert pipeline_module.NO_TARGET_BRANCH in result.limitations

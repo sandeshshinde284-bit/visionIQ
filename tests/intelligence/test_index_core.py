@@ -338,15 +338,17 @@ def test_abandoned_pull_requests_and_visioniq_draft_commits_are_not_searchable()
         }
         return [s.text for s in extract("pull_request", record).sections if s.text]
 
-    def commit(message: str) -> list[str]:
+    def commit(message: str, pushed_by_visioniq: bool = False) -> list[str]:
         record = {"commitId": "a" * 40, "comment": message}
-        return [s.text for s in extract("commit", record).sections if s.text]
+        return [s.text for s in extract("commit", record, pushed_by_visioniq).sections if s.text]
 
     assert pull_request(status="abandoned") == []
     assert pull_request(status="active") == ["Changes RailcardList.vue."]  # in review: discussion
     assert pull_request() == ["Changes RailcardList.vue."]
     draft = "[VisionIQ draft] #4321 Continue stays disabled\n\nProposed by VisionIQ. Not reviewed."
-    assert commit(draft) == []
+    assert commit(draft, pushed_by_visioniq=True) == []
+    # Decided by VisionIQ's own record, not by a title anyone could write.
+    assert commit(draft) == [draft]
     merged = "Merged PR 52: Enable Continue for NONE"
     assert commit(merged) == [merged]
 

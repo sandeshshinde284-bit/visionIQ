@@ -1138,6 +1138,83 @@ public sealed class FixPullRequestTests
             log.Lines.Select(line => (line.Level, line.Message)));
     }
 
+    // ---- Target branch -----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_draft_for_another_branch_than_the_run_is_never_pushed()
+    {
+        var store = new FakeFixStore(
+            Pending(VerifiedJson) with { TargetBranch = "release_copy" },
+            Pending(VerifiedJson) with { TargetBranch = "main" });
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado);
+
+        await Publisher(store, pullRequests).ProcessPendingAsync();
+
+        Assert.Equal("target_branch_mismatch", Assert.Single(store.Failed).Reason);
+        Assert.Single(pullRequests.Published);
+    }
+
+    [Theory]
+    [InlineData("main", true)]
+    [InlineData("release_copy", false)]
+    public async Task An_older_run_without_a_branch_may_only_target_the_current_pickup_branch(string pickupBranch, bool opened)
+    {
+        var store = new FakeFixStore(Pending(VerifiedJson));
+        var pullRequests = new FakePullRequests(FixPullRequestMode.Ado);
+        var policy = PickupTestData.Policy with
+        {
+            Projects = PickupTestData.Policy.Projects.Select(p => p with { Branch = pickupBranch }).ToList(),
+        };
+
+        await new FixPullRequestPublisher(store, pullRequests, policy, NullLogger<FixPullRequestPublisher>.Instance).ProcessPendingAsync();
+
+        Assert.Equal(opened, pullRequests.Published.Count == 1);
+        Assert.Equal(opened ? [] : ["target_branch_mismatch"], store.Failed.Select(failed => failed.Reason));
+    }
+
+    [Fact]
+    public async Task A_missing_target_branch_stops_before_anything_is_pushed()
+    {
+        var handler = new FakeHandler { TargetHead = null };
+
+        var error = await Assert.ThrowsAsync<FixPublishException>(() =>
+            Ado(handler).PublishAsync("Payments Core", Verified, mayAlreadyExist: false, default));
+
+        Assert.Equal(("target_branch_missing", true), (error.Reason, error.Permanent));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task A_rewritten_target_branch_stops_before_anything_is_pushed()
+    {
+        var handler = new FakeHandler { TargetHead = NewHeadSha, MergeBase = new string('3', 40) };
+
+        var error = await Assert.ThrowsAsync<FixPublishException>(() =>
+            Ado(handler).PublishAsync("Payments Core", Verified, mayAlreadyExist: false, default));
+
+        Assert.Equal(("target_branch_rewritten", true), (error.Reason, error.Permanent));
+        Assert.Contains(handler.TargetChecks, uri => uri.Contains($"/commits/{Verified.BaseSha}/mergebases?otherCommitId={NewHeadSha}", StringComparison.Ordinal));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task A_target_branch_that_moved_on_still_gets_the_draft_from_the_pinned_base()
+    {
+        var handler = new FakeHandler(
+            Reply($$"""{"commits": [{"commitId": "{{PushedSha}}"}]}"""),
+            Reply($$"""{"treeId": "{{Verified.Patch!.TreeSha}}"}"""),
+            Reply("""{"pullRequestId": 812}"""),
+            Reply($$"""{"lastMergeSourceCommit": {"commitId": "{{PushedSha}}"} }"""),
+            Reply($$"""{"treeId": "{{Verified.Patch!.TreeSha}}"}"""))
+        { TargetHead = NewHeadSha };
+
+        await Ado(handler).PublishAsync("Payments Core", Verified, mayAlreadyExist: false, default);
+
+        var push = JsonNode.Parse(handler.Requests[0].Body!)!;
+        Assert.Equal(Verified.BaseSha, push["refUpdates"]![0]!["oldObjectId"]!.GetValue<string>());
+        Assert.Equal("refs/heads/main", JsonNode.Parse(handler.Requests[2].Body!)!["targetRefName"]!.GetValue<string>());
+    }
+
     private static FixPullRequestPublisher Publisher(IFixPullRequestStore store, IFixPullRequestPublisher pullRequests) =>
         new(store, pullRequests, PickupTestData.Policy, NullLogger<FixPullRequestPublisher>.Instance);
 

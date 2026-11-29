@@ -634,6 +634,21 @@ def _subject(text: str, limit: int = 72) -> str:
     return cut + "..."
 
 
+NO_TARGET_BRANCH = "No pull request was drafted: the run has no target branch."
+
+
+def _target_branch(request: FixRequest, repo: RepositoryPolicy | None) -> str | None:
+    """The pickup branch; the fix policy's only for requests without one."""
+    if request.target_branch:
+        return request.target_branch
+    fallback = repo.target_branch if repo is not None else None
+    if fallback:
+        _log().warning("target_branch_from_fix_policy", target_branch=fallback)
+    else:
+        _log().warning("target_branch_unknown")
+    return fallback or None
+
+
 def _log() -> structlog.stdlib.BoundLogger:
     """The logger of the current run. Events carry ids, codes, counts and paths only: never
     ticket text, source code, model output or test output."""
@@ -938,8 +953,9 @@ class _FixRun:
         return ("busy" if beat.get("state") == "busy" else "idle"), None
 
     def _stop_waiting(self, channel: Any, repository_id: str, since: float) -> Callable[[], bool]:
-        """Ends the wait early once no agent has checked in for MACHINE_SILENT_MINUTES since the
-        task was handed out; checked every few minutes."""
+        """Ends the wait early once the agents' heartbeat has gone stale for MACHINE_SILENT_MINUTES
+        after the task was handed out; checked every few minutes. Not when there is no heartbeat
+        at all: an older agent writes none and may still be working on the task."""
         checked = {"at": since}
 
         def stop() -> bool:
@@ -948,7 +964,7 @@ class _FixRun:
                 return False
             checked["at"] = now
             state, _ = self._machine_state(channel, repository_id)
-            self._gave_up = state in ("silent", "never")
+            self._gave_up = state == "silent"
             return self._gave_up
 
         return stop
@@ -3930,6 +3946,16 @@ class _FixRun:
             self.performance,
             head,
         )
+        draft = verdict == "VERIFIED" or (
+            repo is not None
+            and repo.draft_pr_on_incomplete
+            and verdict in ("FAIL", "INCONCLUSIVE")
+            and self.patch is not None
+            and self.patch.policy_status == "PASS"
+        )
+        target_branch = _target_branch(request, repo) if draft else None
+        if draft and target_branch is None:
+            self.limitations.append(NO_TARGET_BRANCH)
         calls = self.ledger.calls
         result = FixResult(
             fix_id=uuid.uuid4(),
@@ -3967,18 +3993,11 @@ class _FixRun:
                 total_ms=int((self.clock() - self.started) * 1000),
             ),
         )
-        draft = verdict == "VERIFIED" or (
-            repo is not None
-            and repo.draft_pr_on_incomplete
-            and verdict in ("FAIL", "INCONCLUSIVE")
-            and self.patch is not None
-            and self.patch.policy_status == "PASS"
-        )
-        if draft and repo is not None:
+        if draft and target_branch is not None:
             result = result.model_copy(
                 update={
                     "pull_request": report.pull_request(
-                        result, repo.target_branch, self._report_url(result)
+                        result, target_branch, self._report_url(result)
                     )
                 }
             )

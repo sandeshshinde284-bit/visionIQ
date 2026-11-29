@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
-# Raise when what gets indexed changes (v2: no abandoned PRs or VisionIQ draft commits).
+# Raise when what gets indexed changes (v2: no abandoned PRs or commits VisionIQ pushed).
 CHUNKER_VERSION = "chunker-v2"
 MAX_CHARS = 1200
 OVERLAP_CHARS = 150

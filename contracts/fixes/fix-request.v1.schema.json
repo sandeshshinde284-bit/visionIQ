@@ -66,6 +66,19 @@
       "title": "Security Scope Id",
       "type": "string"
     },
+    "target_branch": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Target Branch"
+    },
     "ticket": {
       "$ref": "#/$defs/TicketRef"
     }

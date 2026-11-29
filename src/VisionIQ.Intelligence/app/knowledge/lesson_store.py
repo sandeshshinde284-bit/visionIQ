@@ -126,6 +126,7 @@ WHERE p.pattern_id = %(pattern_id)s
 
 
 def load_observations(conn: psycopg.Connection, defect_types: Sequence[str] = DEFECT_TYPES):
+    # nosemgrep: sqlalchemy-execute-raw-query
     rows = conn.execute(QUALIFYING_SQL, {"defect_types": list(defect_types)}).fetchall()
     return [
         Observation(

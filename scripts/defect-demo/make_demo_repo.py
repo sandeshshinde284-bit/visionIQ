@@ -414,12 +414,12 @@ def main(argv: list[str] | None = None) -> int:
         f"Demo repository: {demo['repo']}\nBaseline commit: {demo['base_sha']}\n\n"
         "Run the fix pipeline on it (from src/VisionIQ.Intelligence):\n\n"
         f'  python -m app.defect.cli --policy "{demo["policy"]}" --repository {REPOSITORY_ID} '
-        f'--base-sha {demo["base_sha"]} --ticket "{demo["ticket"]}" '
+        f'--base-sha {demo["base_sha"]} --target-branch main --ticket "{demo["ticket"]}" '
         f'--offline-script "{demo["offline_script"]}" --out "{out / "evidence"}"\n\n'
         "Prepare a starter scaffold for the enhancement (ENH-02; nothing is run):\n\n"
         f'  python -m app.starter.cli --policy "{demo["starter_policy"]}" '
         f"--repository {REPOSITORY_ID} "
-        f'--base-sha {demo["base_sha"]} --ticket "{demo["enhancement"]}" '
+        f'--base-sha {demo["base_sha"]} --target-branch main --ticket "{demo["enhancement"]}" '
         f'--offline-script "{demo["starter_script"]}" --out "{out / "starter"}"\n'
     )
     return 0

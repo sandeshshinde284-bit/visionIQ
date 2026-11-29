@@ -48,6 +48,9 @@ public sealed class FixPullRequestPublisher(
     internal static string ProjectName(PickupPolicy? policy, string projectId) =>
         policy?.Projects.FirstOrDefault(p => string.Equals(p.ProjectId, projectId, StringComparison.Ordinal))?.Project ?? projectId;
 
+    internal static string? PickupBranch(PickupPolicy? policy, string projectId) =>
+        policy?.Projects.FirstOrDefault(p => string.Equals(p.ProjectId, projectId, StringComparison.Ordinal))?.Branch;
+
     private async Task PublishAsync(PendingFixPullRequest pending, CancellationToken cancellationToken)
     {
         FixLog.Delivering(logger, pending.RunId, pending.ProjectId, pending.TicketId, pending.Attempt);
@@ -87,6 +90,15 @@ public sealed class FixPullRequestPublisher(
             (pending.BaseSha is not null && !string.Equals(draft.BaseSha, pending.BaseSha, StringComparison.OrdinalIgnoreCase)))
         {
             await FailAsync(pending.RunId, "fix_result_does_not_match_run", cancellationToken);
+            return;
+        }
+
+        // Only the run's pickup branch; older runs without one use the current pickup branch.
+        var expectedBranch = pending.TargetBranch ?? PickupBranch(policy, pending.ProjectId);
+        if (expectedBranch is null || !string.Equals(draft.TargetBranch, expectedBranch, StringComparison.Ordinal))
+        {
+            FixLog.TargetBranchMismatch(logger, pending.RunId, draft.TargetBranch, expectedBranch ?? "unknown");
+            await FailAsync(pending.RunId, "target_branch_mismatch", cancellationToken);
             return;
         }
 
@@ -455,6 +467,15 @@ internal static partial class FixLog
 
     [LoggerMessage(EventId = 653, Level = LogLevel.Information, Message = "Retry found branch {Branch} already pushed at {HeadSha}; no second commit is made")]
     public static partial void BranchReused(ILogger logger, string branch, string headSha);
+
+    [LoggerMessage(EventId = 690, Level = LogLevel.Warning, Message = "Run {RunId}: pull request target {TargetBranch} is not the run's branch {RunBranch}; not opened")]
+    public static partial void TargetBranchMismatch(ILogger logger, Guid runId, string targetBranch, string runBranch);
+
+    [LoggerMessage(EventId = 691, Level = LogLevel.Information, Message = "Target branch {TargetBranch} moved from base {BaseSha} to {HeadSha}; the base is still in its history")]
+    public static partial void TargetAdvanced(ILogger logger, string targetBranch, string baseSha, string headSha);
+
+    [LoggerMessage(EventId = 692, Level = LogLevel.Warning, Message = "Target branch {TargetBranch} check failed: {Reason}")]
+    public static partial void TargetRefused(ILogger logger, string targetBranch, string reason);
 
     [LoggerMessage(EventId = 654, Level = LogLevel.Debug, Message = "Pushed commit {HeadSha} has the tested tree {TreeSha}")]
     public static partial void TreeVerified(ILogger logger, string headSha, string treeSha);

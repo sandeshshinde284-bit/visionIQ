@@ -189,6 +189,7 @@ public sealed class AdoPullRequestPublisher : IFixPullRequestPublisher
             return existing;
         }
 
+        await CheckTargetAsync(repository, draft, targetRef, cancellationToken);
         var head = mayAlreadyExist ? await BranchHeadAsync(repository, draft.SourceBranch, sourceRef, cancellationToken) : null;
         if (head is not null)
         {
@@ -362,6 +363,38 @@ public sealed class AdoPullRequestPublisher : IFixPullRequestPublisher
         head ??= await BranchHeadAsync(repository, branch, sourceRef, cancellationToken)
             ?? throw new FixPublishException("pull_request_head_unknown", permanent: false);
         return new PublishedPullRequest(id, head);
+    }
+
+    /// <summary>The target branch must exist and still have the base commit in its history.</summary>
+    private async Task CheckTargetAsync(
+        string repository, FixPullRequestDraft draft, string targetRef, CancellationToken cancellationToken)
+    {
+        var targetHead = await BranchHeadAsync(repository, draft.TargetBranch, targetRef, cancellationToken);
+        if (targetHead is null)
+        {
+            FixLog.TargetRefused(logger, draft.TargetBranch, "target_branch_missing");
+            throw new FixPublishException("target_branch_missing", permanent: true);
+        }
+
+        if (string.Equals(targetHead, draft.BaseSha, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        using var bases = await SendAsync(
+            HttpMethod.Get,
+            new Uri($"{repository}/commits/{draft.BaseSha}/mergebases?otherCommitId={targetHead}&api-version={ApiVersion}"),
+            null,
+            cancellationToken);
+        var inHistory = bases.RootElement.TryGetProperty("value", out var list) && list.ValueKind == JsonValueKind.Array &&
+            list.EnumerateArray().Any(c => string.Equals(Text(c, "commitId"), draft.BaseSha, StringComparison.OrdinalIgnoreCase));
+        if (!inHistory)
+        {
+            FixLog.TargetRefused(logger, draft.TargetBranch, "target_branch_rewritten");
+            throw new FixPublishException("target_branch_rewritten", permanent: true);
+        }
+
+        FixLog.TargetAdvanced(logger, draft.TargetBranch, draft.BaseSha, targetHead);
     }
 
     private async Task<string?> BranchHeadAsync(

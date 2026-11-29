@@ -235,11 +235,11 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "local_fallback_cloud": return "No usable answer from a developer machine; " + (f.backup === false ? "the cloud fixer is off, so no fix is made" : "the cloud fixer takes over");
       case "model_call": return (started ? "AI model working: " : failed ? "AI model call failed: " : "AI model answered: ") + words(f.task) + (f.model ? " (" + f.model + ")" : "");
       case "sandbox_run": return started ? "Test sandbox running " + (PURPOSE[f.purpose] || words(f.purpose)) : "Test sandbox ran " + (PURPOSE[f.purpose] || words(f.purpose)) + ": " + (OUTCOME[f.outcome] || words(f.outcome));
-      case "test_checked": return (failed ? "The test did not show the defect (" + (OUTCOME[f.outcome] || words(f.outcome)) + ")" : "Defect reproduced: the new test fails on the current code") + (onMachine(r) ? ", on the developer machine" : "");
+      case "test_checked": return (failed ? "The test did not show the defect (" + (OUTCOME[f.outcome] || words(f.outcome)) + ")" : "Defect reproduced: the new test fails on the current code") + (onMachine(r) ? " (reported by the developer machine)" : "");
       case "not_reproduced": return "Defect not reproduced";
       case "fix_checked": return failed ? "The change was refused by the repository's rules" : "The change passed the repository's rules";
       case "fix_committed": return "Change committed to a branch";
-      case "fix_tested": return (failed ? "The new test still fails with the change" : "The new test passes with the change") + (onMachine(r) ? ", on the developer machine" : "");
+      case "fix_tested": return (failed ? "The new test still fails with the change" : "The new test passes with the change") + (onMachine(r) ? " (reported by the developer machine)" : "");
       case "machine_busy": return "The developer machine is busy with another fix; this one is next";
       case "no_machine_listening": return "No developer machine is listening: " + silence(r);
       case "fix_held": return "Fix held for an engineer: the second-pass review found " + count(f.problems, "problem") + "; no pull request";
@@ -428,7 +428,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       test ? ((test.facts || {}).test_id || (test.facts || {}).test_path || "") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
-      green ? (onMachine(green) ? "Checked on the developer machine by the referee (no AI)." : "Checked in the sandbox on the changed code.") : null);
+      green ? (onMachine(green) ? "Reported by the developer machine's referee (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
     tile(2, suite ? (suite.status === "done" ? "green" : "red") : "", suite ? words((suite.facts || {}).outcome) : held ? "Not run" : null,
       suite ? "Other tests" : "Other tests still pass",
       suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")

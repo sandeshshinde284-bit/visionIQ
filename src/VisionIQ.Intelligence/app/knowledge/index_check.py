@@ -1,7 +1,8 @@
 """Checks the published search index holds nothing that should not be searchable.
 
 ``python -m app.knowledge.index_check`` prints counts as JSON and exits 1 when VisionIQ draft
-commits or abandoned pull requests are still searchable, or entries from an older chunker remain.
+commits (by VisionIQ's own record) or abandoned pull requests are still searchable, or entries
+from an older chunker remain.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import psycopg
 from psycopg.conninfo import make_conninfo
 
 from app.knowledge.chunking import CHUNKER_VERSION
-from app.knowledge.extract import VISIONIQ_DRAFT_PREFIX
 
 CHECK_SQL = """
 WITH live AS (
@@ -25,7 +25,10 @@ WITH live AS (
 SELECT
     (SELECT count(DISTINCT c.item_key)
      FROM live JOIN knowledge.index_chunks AS c ON c.entry_key = live.entry_key
-     WHERE c.kind = 'commit' AND position(%(draft)s IN c.content) > 0) AS draft_commits,
+     JOIN evidence.source_items AS i ON i.item_key = c.item_key
+     WHERE c.kind = 'commit' AND EXISTS (
+         SELECT 1 FROM workflow.fix_pull_requests AS own
+         WHERE lower(own.verified_head_sha) = lower(i.external_id))) AS draft_commits,
     (SELECT count(DISTINCT c.item_key)
      FROM live JOIN knowledge.index_chunks AS c ON c.entry_key = live.entry_key
      JOIN evidence.source_items AS i ON i.item_key = c.item_key
@@ -41,9 +44,7 @@ SELECT
 
 def check(conninfo: str) -> dict[str, int]:
     with psycopg.connect(conninfo) as conn:
-        row = conn.execute(
-            CHECK_SQL, {"draft": VISIONIQ_DRAFT_PREFIX, "chunker": CHUNKER_VERSION}
-        ).fetchone()
+        row = conn.execute(CHECK_SQL, {"chunker": CHUNKER_VERSION}).fetchone()
     assert row is not None
     return {
         "draft_commits": int(row[0]),

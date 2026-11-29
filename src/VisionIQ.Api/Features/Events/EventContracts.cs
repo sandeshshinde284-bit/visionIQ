@@ -14,7 +14,9 @@ public sealed record AnalysisRequestedV1(
     string SecurityScopeId,
     // ENH-01: what the pickup policy classed the ticket as ("defect" or "enhancement"), so Intelligence writes a
     // brief or enhancement guidance. Optional in the contract: an event without it is a defect, as before.
-    string TicketKind = AnalysisRequestedV1.Defect)
+    string TicketKind = AnalysisRequestedV1.Defect,
+    // Pickup branch; optional because older events have none.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetBranch = null)
 {
     public const string Defect = "defect";
 
@@ -80,6 +82,8 @@ public static partial class EventContracts
         contract.Data(envelope);
     }
 
+    public static bool IsBranch(string? value) => value is not null && Branch().IsMatch(value);
+
     public static bool IsTraceId(string? value) =>
         value is not null && TraceId().IsMatch(value) && value.Any(c => c != '0');
 
@@ -95,6 +99,7 @@ public static partial class EventContracts
         Require(Scope().IsMatch(data.SecurityScopeId ?? string.Empty), "data/security_scope_id");
         Require(
             data.TicketKind is AnalysisRequestedV1.Defect or AnalysisRequestedV1.Enhancement, "data/ticket_kind");
+        Require(data.TargetBranch is null || IsBranch(data.TargetBranch), "data/target_branch");
     }
 
     private static void ValidateAnalysisCompleted(EventEnvelope envelope)
@@ -144,6 +149,9 @@ public static partial class EventContracts
 
     [GeneratedRegex("^[0-9a-f]{40}([0-9a-f]{24})?$")]
     private static partial Regex CommitSha();
+
+    [GeneratedRegex(@"^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$")]
+    private static partial Regex Branch();
 
     [GeneratedRegex("^[a-z][a-z0-9_]{1,79}$")]
     private static partial Regex ReasonCode();

@@ -149,7 +149,7 @@ public static class BriefCommentRenderer
     private static void AppendRisk(StringBuilder html, BriefRisk risk)
     {
         var factors = risk.Factors ?? [];
-        if (factors.Count == 0)
+        if (factors.Count == 0 && string.IsNullOrWhiteSpace(risk.Explanation))
         {
             return;
         }
@@ -158,6 +158,12 @@ public static class BriefCommentRenderer
         if (!string.IsNullOrWhiteSpace(risk.Explanation))
         {
             html.Append("<p><i>").Append(Encode(risk.Explanation)).Append("</i></p>");
+        }
+
+        // The explanation stands on its own when no factor was measured.
+        if (factors.Count == 0)
+        {
+            return;
         }
 
         html.Append("<table><tr><th>Risk factor</th><th>Assessment</th></tr>");

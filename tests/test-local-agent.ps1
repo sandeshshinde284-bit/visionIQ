@@ -416,7 +416,7 @@ Check ($service -match "MAX_FINDING_CHARS = $MaxFindingChars") 'the agent and th
 
 $agentScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
 Check ($agentScript -match '\[ValidateRange\(1, 3\)\]\[int\]\$MaxRevisions = 2') 'the fix may go back twice by default'
-Check ($agentScript -notmatch '\*> \$log' -and $agentScript -match 'WriteAllLines\(\$log, \[string\[\]\]@\(\$lines\), \[Text\.UTF8Encoding\]::new\(\$false\)\)') 'test logs are saved as UTF-8'
+Check ($agentScript -notmatch '\*> \$log' -and $agentScript -match '\[IO\.StreamWriter\]::new\(\$log, \$false, \[Text\.UTF8Encoding\]::new\(\$false\)\)' -and $agentScript -match '\$writer\.AutoFlush = \$true') 'test logs are written line by line as UTF-8'
 Check ($agentScript -match 'if \(\$SupervisorPid -and -not \(Get-Process -Id \$SupervisorPid') 'the agent ends when its supervisor has stopped'
 $supervisorScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/start-agent.ps1')
 Check ($supervisorScript -match 'SupervisorPid = \$PID' -and $supervisorScript -match 'supervisor started \(process \$PID\)') 'the supervisor passes its process id and logs its start'
@@ -461,6 +461,8 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
     Check (@($body.comments).Count -eq 1 -and $body.comments[0].id -eq 1) 'a comment from VisionIQ is removed, others stay'
     Check ($body.fields.'System.History' -notmatch 'risk list|visioniq-brief' -and $body.fields.'System.Title' -eq 'Continue disabled') 'a field holding the marker is blanked, others stay'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $fakeDir }
+$null = & node --test (Join-Path $root 'tests/ado-mcp-filter.test.js') 2>&1
+Check ($LASTEXITCODE -eq 0) 'the filter keeps work items, removes only VisionIQ comments, in any case (tests/ado-mcp-filter.test.js)'
 Check ($agentScript -match 'Bash\(git show:\*\),Bash\(git log:\*\),Bash\(git blame:\*\),Bash\(\$\(\$testCommand\):\*\)' -and
     $agentScript -match '\$reviewDeny = "Edit,Write,NotebookEdit') 'the reviewer may read history and run the tests, never edit'
 # Found in review: a JSON snippet quoted in the findings, or a closing remark after the answer,

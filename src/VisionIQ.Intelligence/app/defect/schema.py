@@ -18,6 +18,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.events.envelope import TargetBranch
+
 SCHEMA_VERSION = 1
 
 FixState = Literal["PUBLISHED", "PARTIAL", "BLOCKED"]
@@ -78,6 +80,7 @@ class FixRequest(_Model):
     repository_id: str = Field(pattern=r"^[A-Za-z0-9_.:/-]{1,256}$")
     base_commit_sha: str
     security_scope_id: str
+    target_branch: TargetBranch | None = None
 
 
 class RunnerInfo(_Model):

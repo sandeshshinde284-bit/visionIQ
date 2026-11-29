@@ -8,10 +8,10 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import structlog
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
 PRODUCER = "VisionIQ.Intelligence"
 
@@ -47,6 +47,19 @@ class EventEnvelope(BaseModel):
             yield
 
 
+def _no_parent_steps(value: str) -> str:
+    if ".." in value:
+        raise ValueError("a branch name may not contain '..'")
+    return value
+
+
+TargetBranch = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$"),
+    AfterValidator(_no_parent_steps),
+]
+
+
 class AnalysisRequestedV1(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -60,6 +73,8 @@ class AnalysisRequestedV1(BaseModel):
     # ENH-01: what the pickup policy classed the ticket as. Optional: a request without it
     # (an older producer, or one in flight during an upgrade) is a defect, as before.
     ticket_kind: Literal["defect", "enhancement"] = "defect"
+    # Pickup branch; older events have none.
+    target_branch: TargetBranch | None = None
 
 
 class AnalysisCompletedV1(BaseModel):

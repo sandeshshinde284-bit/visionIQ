@@ -110,6 +110,7 @@ def claim(
                 repository_id=repository_id,
                 base_commit_sha=base_sha,
                 security_scope_id=scope,
+                target_branch=event.get("data", {}).get("target_branch"),
             ),
             tenant,
             EventEnvelope.model_validate(event),

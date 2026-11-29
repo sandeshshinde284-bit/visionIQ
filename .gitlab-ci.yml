@@ -266,6 +266,8 @@ deploy-visioniq-api:
     - job: prepare-gcp-session
     - job: build-api
     - job: deploy-and-run-db-migrate
+    # Intelligence first: it must accept new event fields before the API sends them.
+    - job: deploy-visioniq-intelligence
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
   before_script:
@@ -486,10 +488,16 @@ prepare-defect-sandbox:
     - !reference [.gcp_base, before_script]
   script:
     - |
-      TARGET=$(gcloud secrets versions access latest --secret=visioniq-defect-policy-rules --project="${GCP_PROJECT}" \
-        | python3 -c 'import json, os, sys
-      repos = [r for r in json.load(sys.stdin)["repositories"] if r.get("runner", {}).get("job") == os.environ["SANDBOX_JOB"]]
-      print(repos[0]["source"], repos[0]["target_branch"]) if repos else sys.exit("no repository in the DEFECT policy uses job " + os.environ["SANDBOX_JOB"])')
+      gcloud secrets versions access latest --secret=visioniq-defect-policy-rules --project="${GCP_PROJECT}" > defect-policy.json
+      gcloud secrets versions access latest --secret=visioniq-pickup-policy --project="${GCP_PROJECT}" > pickup-policy.json
+      TARGET=$(python3 -c 'import json, os, re, sys
+      repos = [r for r in json.load(open("defect-policy.json"))["repositories"] if r.get("runner", {}).get("job") == os.environ["SANDBOX_JOB"]]
+      repos or sys.exit("no repository in the DEFECT policy uses job " + os.environ["SANDBOX_JOB"])
+      text = re.sub(r",(\s*[}\]])", r"\1", re.sub(r"(?m)^\s*//.*$", "", open("pickup-policy.json").read()))
+      branches = [p.get("branch") for p in json.loads(text)["projects"] if p.get("repository_id") == repos[0]["repository_id"]]
+      branches and branches[0] or sys.exit("no pickup policy branch for repository " + repos[0]["repository_id"])
+      print(repos[0]["source"], branches[0])')
+      rm -f defect-policy.json pickup-policy.json
       SANDBOX_TARGET_REPO=${TARGET% *}
       SANDBOX_TARGET_BRANCH=${TARGET#* }
       echo "Fetching dependency manifests of ${SANDBOX_TARGET_REPO} (${SANDBOX_TARGET_BRANCH})..."

@@ -237,6 +237,11 @@ public sealed partial record PickupPolicy(
                 problems.Add($"{where}.security_scope_id is required");
             }
 
+            if (!VisionIQ.Api.Features.Events.EventContracts.IsBranch(entry.Branch?.Trim()))
+            {
+                problems.Add($"{where}.branch is required");
+            }
+
             if (entry.BaseCommitSha is not null && !CommitPattern().IsMatch(entry.BaseCommitSha))
             {
                 problems.Add($"{where}.base_commit_sha must be a full lowercase commit SHA");
@@ -251,7 +256,7 @@ public sealed partial record PickupPolicy(
                 entry.RequireAssignee ?? true,
                 Clean(entry.ExcludedTags),
                 entry.RepositoryId ?? string.Empty,
-                string.IsNullOrWhiteSpace(entry.Branch) ? "main" : entry.Branch.Trim(),
+                entry.Branch?.Trim() ?? string.Empty,
                 entry.BaseCommitSha,
                 entry.SecurityScopeId ?? string.Empty));
         }

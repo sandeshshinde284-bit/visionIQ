@@ -1,6 +1,7 @@
 """DEF-01: accepting a deep request, answering it once, the contracts (S11-01) and the prompts."""
 
 import json
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -531,3 +532,32 @@ def test_the_shared_fixtures_are_valid_fix_results() -> None:
         assert list(validator.iter_errors(document)) == [], path.name
         schema.FixResult.model_validate(document)
     assert document["pull_request"]["is_draft"] is True and document["verdict"] == "VERIFIED"
+
+
+@pytest.mark.parametrize("branch", ["release_copy", None])
+def test_a_claimed_request_carries_the_branch_of_its_event(branch: str | None) -> None:
+    event = json.loads(json.dumps(FIXTURE))
+    event["data"].pop("target_branch", None)
+    if branch:
+        event["data"]["target_branch"] = branch
+    row = (
+        uuid.uuid4(),
+        "p",
+        "4711",
+        3,
+        "kiosk-demo",
+        "a" * 40,
+        "s",
+        "t",
+        event,
+        datetime.now(UTC),
+        1,
+    )
+
+    class Rows(FakeConnection):
+        def fetchall(self) -> list:
+            return [row]
+
+    (claimed,) = worker.claim(Rows())
+
+    assert claimed.request.target_branch == branch

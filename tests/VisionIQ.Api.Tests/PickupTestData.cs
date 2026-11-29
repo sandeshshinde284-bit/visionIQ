@@ -37,6 +37,7 @@ internal static class PickupTestData
               "pickup_states": ["Active", "Committed"],
               "require_assignee": false,
               "repository_id": "mobile-app",
+              "branch": "release/2.0",
               "security_scope_id": "project:Mobile"
             }
           ]

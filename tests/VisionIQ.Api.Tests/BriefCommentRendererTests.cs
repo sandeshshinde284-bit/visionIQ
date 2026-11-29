@@ -356,6 +356,19 @@ public sealed class BriefCommentRendererTests
     }
 
     [Fact]
+    public void The_risk_explanation_is_shown_when_no_factor_was_measured()
+    {
+        var brief = Brief();
+        brief["risk"]!["factors"] = new System.Text.Json.Nodes.JsonArray();
+
+        var html = BriefCommentRenderer.Render(Target(), BriefDocument.Parse(brief.ToJsonString()));
+
+        Assert.Contains("<b>Risk assessment</b>", html, StringComparison.Ordinal);
+        Assert.Contains("<p><i>2 defect fix(es) changed these files in the last 90 days, 1 of them later reverted.</i></p>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<th>Risk factor</th>", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sections_come_in_reading_order_and_run_details_are_last()
     {
         var html = Render();

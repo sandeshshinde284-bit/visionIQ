@@ -76,8 +76,9 @@ Windows user. No administrator rights are needed.
 - While it can read the bucket, the agent writes a heartbeat every 5 minutes
   (`fix-agents/<repository>.json`), saying `idle`, or `busy` while it works on a task
   (a background job keeps it going then). When a task is handed out and no agent has checked in for
-  15 minutes, the run page says so at once, the cloud stops waiting after another 15 minutes
-  instead of the full wait, and the ticket comment says why. A busy agent is shown as busy. The
+  15 minutes, the run page says so at once and the ticket comment says why. When the heartbeat has
+  gone stale, the cloud also stops waiting 15 minutes after the task instead of the full wait; with
+  no heartbeat at all (an older agent writes none) it keeps the full wait. A busy agent is shown as busy. The
   cloud reads this one file by name, so it needs no permission beyond what it already has. Agents
   of the same repository on several machines share the file: the newest heartbeat wins.
 - To see why Windows stopped the task, turn on Task Scheduler's history once (administrator):
@@ -122,13 +123,23 @@ time.
 
 ## Reading the whole ticket
 
-The fix task carries the ticket's text, VisionIQ's brief, similar past fixes and the rules. Similar
-past fixes are only fixes that are in the code being fixed: one merged after the task's base commit,
-or only on another branch, is left out by the cloud and again by the agent (`git merge-base
---is-ancestor`), since for a defect that fix solved it would be the answer. Each fix is listed once.
-Comments VisionIQ itself posted on the ticket (they carry the `visioniq-brief` marker) are not
-evidence: `ado-mcp-filter.js` runs the server and removes them, and any field holding the marker,
-before Claude Code sees the answer. Claude Code is also told so.
+The fix task carries the ticket's text, VisionIQ's brief, similar past fixes and the rules.
+
+- Similar past fixes: each fix is listed once. The agent leaves out a fix that is not in the task's
+  base commit history (`git merge-base --is-ancestor`), since for a defect that fix solved it would
+  be the answer. The cloud makes the same check only when it holds the repository's history; with
+  `DEFECT_REPO_FETCH=commit` (one commit, as deployed) it cannot tell and keeps the fix. A pull
+  request the agent cannot find by its "Merged PR n:" commit is kept.
+- The brief inside the task, the Azure DevOps lookups and the reviewer's git commands are not yet
+  limited to the base: a later fix can still reach Claude Code there when the base is behind the
+  branch that has the fix (a copy of an older commit, used for tests). Test isolation is the next
+  change.
+- Comments VisionIQ itself posted on the ticket carry the `visioniq-brief` marker and are not
+  evidence. `ado-mcp-filter.js` runs the server and removes them before Claude Code sees the answer;
+  in any other field holding the marker (such as a work item's `System.History`) only that field
+  is blanked, so the work item stays. Claude Code is also told so.
+- VisionIQ's own fix commits are recognised by VisionIQ's record of the commits it pushed, not by
+  their title, in search and in fix history alike.
 
 With
 a token saved by `set-ado-token.ps1`, Claude Code can also read, through Microsoft's Azure DevOps MCP server

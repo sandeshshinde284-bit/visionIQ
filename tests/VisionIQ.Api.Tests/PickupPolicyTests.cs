@@ -152,7 +152,7 @@ public sealed class PickupPolicyTests
         var mobile = Policy.For("mobile")!;
 
         Assert.Equal("Mobile", mobile.ProjectId);
-        Assert.Equal("main", mobile.Branch);
+        Assert.Equal("release/2.0", mobile.Branch);
         Assert.Null(mobile.BaseCommitSha);
         Assert.Empty(mobile.ExcludedTags);
     }
@@ -199,6 +199,8 @@ public sealed class PickupPolicyTests
     [InlineData("""{"policy_revision": "1", "projects": [{"project": "P", "pickup_states": ["Doing"], "repository_id": "r", "security_scope_id": "s"}]}""", "at least one defect_types or enhancement_types")]
     [InlineData("""{"policy_revision": "1", "projects": [{"project": "P", "defect_types": ["Bug"], "enhancement_types": ["bug"], "pickup_states": ["Doing"], "repository_id": "r", "security_scope_id": "s"}]}""", "both a defect and an enhancement")]
     [InlineData("""{"policy_revision": "1", "projects": [{"project": "P", "defect_types": ["Bug"], "pickup_states": ["Doing"], "repository_id": "r", "security_scope_id": "s", "base_commit_sha": "main"}]}""", "full lowercase commit SHA")]
+    [InlineData("""{"policy_revision": "1", "projects": [{"project": "P", "project_id": "p", "defect_types": ["Bug"], "pickup_states": ["Doing"], "repository_id": "r", "security_scope_id": "s"}]}""", "branch is required")]
+    [InlineData("""{"policy_revision": "1", "projects": [{"project": "P", "project_id": "p", "defect_types": ["Bug"], "pickup_states": ["Doing"], "repository_id": "r", "branch": "a..b", "security_scope_id": "s"}]}""", "branch is required")]
     [InlineData("""{"policy_revision": "1", "organization_url": "http://ado.local", "projects": []}""", "https URL")]
     [InlineData("""{"policy_revision": "1", "projects": [], "unexpected": true}""", "not valid JSON")]
     public void Invalid_policies_are_refused_with_a_clear_message(string json, string expected)
@@ -213,7 +215,7 @@ public sealed class PickupPolicyTests
     {
         // The stored access list says "ado-project:{org}/{project}"; ADO project names often contain spaces.
         const string Scope = "ado-project:https://dev.azure.com/example-org/Sample Project";
-        var policy = PickupPolicy.Parse($$"""{"policy_revision": "1", "projects": [{"project": "Sample Project", "project_id": "sample-project", "defect_types": ["Bug"], "pickup_states": ["Doing"], "repository_id": "r", "security_scope_id": "{{Scope}}"}]}""");
+        var policy = PickupPolicy.Parse($$"""{"policy_revision": "1", "projects": [{"project": "Sample Project", "project_id": "sample-project", "defect_types": ["Bug"], "pickup_states": ["Doing"], "repository_id": "r", "branch": "main", "security_scope_id": "{{Scope}}"}]}""");
 
         Assert.Equal(Scope, Assert.Single(policy.Projects).SecurityScopeId);
     }

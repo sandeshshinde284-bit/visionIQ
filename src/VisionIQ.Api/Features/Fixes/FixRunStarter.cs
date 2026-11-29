@@ -27,7 +27,8 @@ public static class FixRunStarter
             "SELECT r.tenant_id, r.project_id, r.ticket_id, r.ticket_revision, r.repository_id, r.base_commit_sha, " +
             "       r.trigger_source, r.policy_revision, " +
             "       (SELECT o.payload -> 'data' ->> 'security_scope_id' FROM workflow.event_outbox o " +
-            "        WHERE o.event_type = 'analysis.requested' AND o.payload ->> 'run_id' = r.run_id::text LIMIT 1) " +
+            "        WHERE o.event_type = 'analysis.requested' AND o.payload ->> 'run_id' = r.run_id::text LIMIT 1), " +
+            "       r.target_branch " +
             "FROM workflow.analysis_runs r " +
             "WHERE r.run_id = $1 AND r.analysis_mode = 'brief' AND r.ticket_kind = 'defect' " +
             "  AND r.policy_revision IS NOT NULL",
@@ -43,7 +44,8 @@ public static class FixRunStarter
                     reader.GetString(0),
                     new AnalysisRequestedV1(
                         reader.GetString(1), reader.GetString(2), reader.GetInt32(3), reader.GetString(4),
-                        reader.GetString(5), AnalysisMode.Deep, reader.GetString(8)),
+                        reader.GetString(5), AnalysisMode.Deep, reader.GetString(8), AnalysisRequestedV1.Defect,
+                        await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9)),
                     completed.TraceId,
                     await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6),
                     "defect",

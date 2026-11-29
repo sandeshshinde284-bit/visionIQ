@@ -28,7 +28,8 @@
         "base_commit_sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
         "analysis_mode": { "enum": ["brief", "deep"] },
         "security_scope_id": { "$ref": "envelope.v1.schema.json#/$defs/scope" },
-        "ticket_kind": { "enum": ["defect", "enhancement"] }
+        "ticket_kind": { "enum": ["defect", "enhancement"] },
+        "target_branch": { "type": "string", "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$" }
       },
       "additionalProperties": false
     }

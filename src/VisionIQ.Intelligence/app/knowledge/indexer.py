@@ -183,12 +183,26 @@ class _Prepared:
     fresh: list
 
 
+# The commits VisionIQ pushed for its fix pull requests, as it recorded them: its own proposals,
+# never history. Its record, not the commit's title, which anyone could write.
+OWN_COMMIT_SQL = """
+SELECT 1 FROM workflow.fix_pull_requests
+WHERE lower(verified_head_sha) = lower(%s)
+LIMIT 1
+"""
+
+
+def _pushed_by_visioniq(conn: psycopg.Connection, record: dict) -> bool:
+    sha = str(record.get("commitId") or "")
+    return bool(sha) and conn.execute(OWN_COMMIT_SQL, (sha,)).fetchone() is not None
+
+
 def _prepare(conn: psycopg.Connection, row, read_raw, embedder: Embedder) -> _Prepared:
     item_key, kind, revision, uri = row[0], row[2], row[5], row[7]
     # The reader owns the archive scheme policy: production accepts gs:// only,
     # while isolated integration tests inject a mem:// fixture reader.
     record = json.loads(read_raw(uri))
-    document = extract(kind, record)
+    document = extract(kind, record, kind == "commit" and _pushed_by_visioniq(conn, record))
     title = redact(document.title).text
     sections = [type(s)(s.name, redact(s.text).text) for s in document.sections]
     chunks = chunk(item_key, revision, document.label, title, sections)

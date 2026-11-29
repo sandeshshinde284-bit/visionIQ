@@ -1,22 +1,32 @@
 // Runs the Azure DevOps MCP server and removes VisionIQ's own comments from what it returns.
 //   node ado-mcp-filter.js <marker> -- <server command and arguments>
-// Messages are newline-delimited JSON-RPC. Requests pass through unchanged; in tool results, a
-// list item holding the marker is dropped and any other text holding it is replaced.
+// Messages are newline-delimited JSON-RPC. Requests pass through unchanged. In tool results a
+// comment holding the marker is dropped from its list; any other field holding it is blanked, so
+// the work item or revision it belongs to stays. The marker is matched in any case.
 'use strict';
 
 const { spawn } = require('child_process');
 const readline = require('readline');
 
 const LEFT_OUT = "[left out: VisionIQ's own comment]";
+const COMMENT_FIELDS = ['text', 'renderedText'];
+
+function holds(text, marker) {
+  return typeof text === 'string' && text.toLowerCase().includes(marker.toLowerCase());
+}
+
+// A comment (not a work item or revision that merely quotes one): its own text holds the marker.
+function isOwnComment(item, marker) {
+  return Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+    && COMMENT_FIELDS.some((field) => holds(item[field], marker));
+}
 
 function clean(value, marker) {
   if (typeof value === 'string') {
-    return value.includes(marker) ? LEFT_OUT : value;
+    return holds(value, marker) ? LEFT_OUT : value;
   }
   if (Array.isArray(value)) {
-    return value
-      .filter((item) => !(item && typeof item === 'object' && JSON.stringify(item).includes(marker)))
-      .map((item) => clean(item, marker));
+    return value.filter((item) => !isOwnComment(item, marker)).map((item) => clean(item, marker));
   }
   if (value && typeof value === 'object') {
     const out = {};
@@ -26,19 +36,20 @@ function clean(value, marker) {
   return value;
 }
 
-// One text item of a tool result: JSON is cleaned field by field; plain text holding the marker
-// is replaced whole.
+// One text item of a tool result: JSON is cleaned field by field; in plain text only the
+// paragraphs holding the marker are cut.
 function cleanText(text, marker) {
-  if (!text.includes(marker)) return text;
+  if (!holds(text, marker)) return text;
   try {
     return JSON.stringify(clean(JSON.parse(text), marker));
   } catch {
-    return LEFT_OUT;
+    const kept = text.split(/\r?\n\s*\r?\n/).filter((part) => !holds(part, marker));
+    return kept.length ? kept.join('\n\n') : LEFT_OUT;
   }
 }
 
 function filterLine(line, marker) {
-  if (!line.includes(marker)) return line;
+  if (!holds(line, marker)) return line;
   let message;
   try {
     message = JSON.parse(line);
@@ -85,4 +96,4 @@ function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { filterLine, LEFT_OUT };
+module.exports = { filterLine, cleanText, LEFT_OUT };

@@ -338,7 +338,7 @@ class _StarterRun:
                 "(starter_pr.enabled in the fix policy).",
             )
         self.repo = repo
-        self.target_branch = repo.target_branch
+        self.target_branch = request.target_branch or repo.target_branch or ""
         ticket = self.sources.load_ticket(request.ticket.project, request.ticket.id)
         if ticket is None:
             return self._none(
@@ -691,7 +691,12 @@ class _StarterRun:
             policy_revision=self.policy.revision if self.policy else None,
             timings=Timings(fix_ms=total_ms, total_ms=total_ms),
         )
-        if verdict == "INCONCLUSIVE" and head is not None and guidance is not None:
+        if (
+            verdict == "INCONCLUSIVE"
+            and head is not None
+            and guidance is not None
+            and self.target_branch
+        ):
             items = {item.advice_id: item for item in guidance.items}
             result = result.model_copy(
                 update={

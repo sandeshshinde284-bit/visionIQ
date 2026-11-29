@@ -51,7 +51,7 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
         Assert.Contains("case \"fix_held\"", html, StringComparison.Ordinal);
         Assert.Contains("The fix was held for an engineer; no pull request was opened", html, StringComparison.Ordinal);
         Assert.Contains("local_fix_held:", html, StringComparison.Ordinal);
-        Assert.Contains("Checked on the developer machine by the referee (no AI).", html, StringComparison.Ordinal);
+        Assert.Contains("Reported by the developer machine's referee (no AI); VisionIQ did not run it again.", html, StringComparison.Ordinal);
         Assert.Contains("case \"no_machine_listening\"", html, StringComparison.Ordinal);
         Assert.Contains("is the agent running and signed in to gcloud?", html, StringComparison.Ordinal);
         Assert.Contains("case \"machine_busy\"", html, StringComparison.Ordinal);

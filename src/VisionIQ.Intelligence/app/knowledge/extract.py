@@ -14,8 +14,6 @@ VISIONIQ_COMMENT_MARKER = "visioniq-brief"
 # Fix and starter pull requests VisionIQ pushes (visioniq/fix/..., visioniq/starter/...). Until one
 # is merged it is VisionIQ's own unreviewed proposal, not history, so it is not made searchable.
 VISIONIQ_BRANCH_PREFIX = "refs/heads/visioniq/"
-# Title of VisionIQ's own pull requests and commits; the completed pull request is indexed instead.
-VISIONIQ_DRAFT_PREFIX = "[VisionIQ draft]"
 
 
 @dataclass(frozen=True)
@@ -30,8 +28,9 @@ def _text(record: dict, name: str) -> str:
     return html_to_text(value) if isinstance(value, str) else ""
 
 
-def extract(kind: str, record: dict) -> Document:
-    """Searchable text of one record; unknown kinds are rejected (never indexed by accident)."""
+def extract(kind: str, record: dict, visioniq_commit: bool = False) -> Document:
+    """Searchable text of one record; unknown kinds are rejected (never indexed by accident).
+    ``visioniq_commit``: VisionIQ's own record says it pushed this commit, so it has no text."""
     if kind == "work_item_current":
         context = " | ".join(
             part
@@ -79,7 +78,7 @@ def extract(kind: str, record: dict) -> Document:
         message = str(record.get("comment", ""))
         title = message.splitlines()[0] if message else ""
         label = f"Commit {str(record.get('commitId', ''))[:12]}".strip()
-        if message.lstrip().startswith(VISIONIQ_DRAFT_PREFIX):
+        if visioniq_commit:
             return Document(label, title, [])
         return Document(label, title, [Section("Commit message", message)])
     if kind == "design_page":

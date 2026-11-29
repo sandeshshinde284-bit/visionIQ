@@ -137,7 +137,7 @@ Pickup is **off** unless `PICKUP_POLICY_FILE` is set. Then `/webhooks/ado` is no
 
 Policy file fields (per project): `project`, optional `project_id` (required when the name has spaces),
 `defect_types`, `enhancement_types`, `pickup_states`, `require_assignee` (default `true`), `excluded_tags`,
-`repository_id`, `branch` (default `main`), optional `base_commit_sha`, and `security_scope_id`. At the top level:
+`repository_id`, `branch` (required; runs and their fix pull requests use it), optional `base_commit_sha`, and `security_scope_id`. At the top level:
 `policy_revision`, `organization_url` and `bot_identities`. Invalid policies stop start-up with a message listing
 every problem.
 

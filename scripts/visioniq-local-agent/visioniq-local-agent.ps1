@@ -210,14 +210,18 @@ function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$
     $watch = [Diagnostics.Stopwatch]::StartNew()
     Push-Location $tree
     try {
-        # Saved as UTF-8 ("*>" writes UTF-16 in Windows PowerShell).
-        $lines = if ($tests) {
-            & powershell -NoProfile -ExecutionPolicy Bypass -File $runTests -Mode test-files -TestPaths ($tests -join ';') -Report $relative 2>&1 | ForEach-Object { "$_" }
-        } else {
-            & powershell -NoProfile -ExecutionPolicy Bypass -File $runTests -Mode suite -Report $relative 2>&1 | ForEach-Object { "$_" }
-        }
-        $code = $LASTEXITCODE
-        [IO.File]::WriteAllLines($log, [string[]]@($lines), [Text.UTF8Encoding]::new($false))
+        # Written line by line as UTF-8, so a run that hangs or is stopped still leaves its log
+        # ("*>" writes UTF-16 in Windows PowerShell).
+        $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false))
+        $writer.AutoFlush = $true
+        try {
+            if ($tests) {
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $runTests -Mode test-files -TestPaths ($tests -join ';') -Report $relative 2>&1 | ForEach-Object { $writer.WriteLine("$_") }
+            } else {
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $runTests -Mode suite -Report $relative 2>&1 | ForEach-Object { $writer.WriteLine("$_") }
+            }
+            $code = $LASTEXITCODE
+        } finally { $writer.Dispose() }
     } finally { Pop-Location }
     $cases = Read-Cases $report
     # Skipped cases are neither passed nor failed.
