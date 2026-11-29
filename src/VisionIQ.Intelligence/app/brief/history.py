@@ -184,19 +184,23 @@ SELECT t.item_key, cs.paths[1:40]
 # Historical fix relationships are deliberately more restrictive than present-day
 # relationships. A later refresh/review cannot prove what an earlier link said.
 # Use a recorded merge SHA, never a guessed PR commit-message convention.
+_HISTORICAL_FIX_JOIN = _FIX_JOIN.replace(
+    "WHERE l.source_classification",
+    """
+JOIN evidence.source_items AS fi
+  ON fi.item_key = cs.provenance_item_key AND fi.deleted_at IS NULL
+JOIN evidence.source_revisions AS fr
+  ON fr.item_key = fi.item_key AND fr.provider_revision_id = fi.latest_revision_id
+WHERE l.source_classification""",
+)
 HISTORICAL_FIX_ROWS_SQL = f"""
 SELECT DISTINCT ON (t.item_key, cs.fix_kind, cs.fix_id)
        l.ticket_id, t.item_key, cs.fix_kind, cs.fix_id,
        l.source_classification, cs.paths[1:200],
        CASE WHEN cs.fix_kind = 'commit' THEN lower(cs.fix_id)
             ELSE lower(fr.redacted_payload ->> 'mergeCommitId') END AS landed_sha,
-       fr.source_updated_at
-{_FIX_JOIN.replace("WHERE l.source_classification", """
-JOIN evidence.source_items AS fi
-  ON fi.item_key = cs.provenance_item_key AND fi.deleted_at IS NULL
-JOIN evidence.source_revisions AS fr
-  ON fr.item_key = fi.item_key AND fr.provider_revision_id = fi.latest_revision_id
-WHERE l.source_classification""")}
+       fr.source_updated_at, fi.item_key
+{_HISTORICAL_FIX_JOIN}
   AND fi.provider = 'azure_devops'
   AND fi.source_instance = cs.source_instance AND fi.project_id = cs.project_id
   AND fi.repository_id = cs.repository_id AND fi.external_id = cs.fix_id
@@ -443,7 +447,7 @@ class PostgresBriefSources:
         if not keys and not files:
             return []
         with self._connect() as connection:
-            return connection.execute(
+            rows = connection.execute(
                 HISTORICAL_FIX_ROWS_SQL,
                 {
                     "scopes": self._scopes,
@@ -454,6 +458,10 @@ class PostgresBriefSources:
                     "file_names": file_names, "window": window_days,
                 },
             ).fetchall()
+        return [
+            row[:8] for row in rows
+            if self._live_check(row[1]) and self._live_check(row[8])
+        ]
 
     def changed_files(self, tickets: Sequence[str]) -> dict[str, tuple[str, ...]]:
         fix_paths: dict[str, tuple[str, ...]] = {}
