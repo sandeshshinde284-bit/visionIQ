@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 import psycopg
 
 from app.brief.guidance import Dependents
 from app.knowledge.embeddings import Embedder
+from app.knowledge.historical import validate_cutoff
 from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.retrieval import _READABLE, EvidenceBundle
 from app.llm.tools import KnowledgeTools
@@ -320,10 +322,33 @@ class PostgresBriefSources:
         embedder: Embedder,
         scopes: Sequence[str],
         live_check: Callable[[str], bool],
+        history_cutoff: datetime | None = None,
+        benchmark_revision: int | None = None,
     ) -> None:
         self._connect = connect
         self._scopes = [scope for scope in scopes if scope]
-        self._tools = KnowledgeTools(connect, embedder, self._scopes, live_check)
+        self._embedder = embedder
+        self._live_check = live_check
+        self._history_cutoff = (
+            validate_cutoff(history_cutoff) if history_cutoff is not None else None
+        )
+        self._benchmark_revision = benchmark_revision
+        self._tools = KnowledgeTools(
+            connect, embedder, self._scopes, live_check, history_cutoff=self._history_cutoff
+        )
+
+    def for_historical_run(
+        self, cutoff: datetime, ticket_revision: int
+    ) -> PostgresBriefSources:
+        """Create a run-local source reader; never mutate the shared normal reader."""
+        return PostgresBriefSources(
+            self._connect,
+            self._embedder,
+            self._scopes,
+            self._live_check,
+            history_cutoff=cutoff,
+            benchmark_revision=ticket_revision,
+        )
 
     def load_ticket(self, project_id: str, ticket_id: str) -> TicketText | None:
         if not self._scopes:
@@ -334,7 +359,14 @@ class PostgresBriefSources:
             ).fetchone()
         if row is None:
             return None
-        source = self._tools.fetch_authorized_source(row[0], max_chunks=MAX_TICKET_CHUNKS)
+        if self._history_cutoff is not None:
+            if self._benchmark_revision is None:
+                return None
+            source = self._tools.fetch_benchmark_ticket(
+                row[0], self._benchmark_revision, max_chunks=MAX_TICKET_CHUNKS
+            )
+        else:
+            source = self._tools.fetch_authorized_source(row[0], max_chunks=MAX_TICKET_CHUNKS)
         if source is None:
             return None  # readable evidence, but not in the published knowledge snapshot yet
         return TicketText(row[0], row[1], source.title, source.text, source.truncated, row[2])
@@ -344,7 +376,8 @@ class PostgresBriefSources:
 
     def changed_files(self, tickets: Sequence[str]) -> dict[str, tuple[str, ...]]:
         fix_paths: dict[str, tuple[str, ...]] = {}
-        if not tickets or not self._scopes:
+        # Current links can name fixes added after the historical cutoff.
+        if self._history_cutoff is not None or not tickets or not self._scopes:
             return fix_paths
         with self._connect() as connection:
             # nosemgrep: sqlalchemy-execute-raw-query
@@ -355,7 +388,7 @@ class PostgresBriefSources:
         return fix_paths
 
     def dependents(self, repository_id: str, paths: Sequence[str]) -> list[Dependents]:
-        if not self._scopes:
+        if self._history_cutoff is not None or not self._scopes:
             return []
         found: list[Dependents] = []
         with self._connect() as connection:
@@ -376,6 +409,9 @@ class PostgresBriefSources:
         return found
 
     def history(self, ticket: TicketText, files: Sequence[str], window_days: int) -> HistoryFacts:
+        # No reliable point-in-time link/revert/aggregate provenance yet. Unknown, not zero.
+        if self._history_cutoff is not None:
+            return HistoryFacts()
         names = sorted({name.lower() for name in files})
         with self._connect() as connection:
             sweep = connection.execute(LATEST_SWEEP_SQL).fetchone()
