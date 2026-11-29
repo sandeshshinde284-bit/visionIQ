@@ -277,7 +277,10 @@ class AnalysisWorker:
                     bind = getattr(sources, "for_historical_run", None)
                     if bind is None:
                         raise RuntimeError("Historical source reader unavailable")
-                    sources = bind(event_data.history_cutoff, claimed.request.ticket_revision)
+                    sources = bind(
+                        event_data.history_cutoff, claimed.request.ticket_revision,
+                        event_data.repository_id, event_data.base_commit_sha,
+                    )
                 outcome = build_brief(
                     claimed.request,
                     sources,
