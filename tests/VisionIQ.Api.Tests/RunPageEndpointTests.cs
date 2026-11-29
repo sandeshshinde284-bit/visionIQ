@@ -49,12 +49,35 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
         var html = RunPageHtml.Render("n0nce");
 
         Assert.Contains("case \"fix_held\"", html, StringComparison.Ordinal);
-        Assert.Contains("The fix was held for an engineer; no pull request was opened", html, StringComparison.Ordinal);
+        Assert.Contains("\"The fix was held for an engineer\"", html, StringComparison.Ordinal);
+        Assert.Contains("case \"machine_fix_started\"", html, StringComparison.Ordinal);
+        Assert.Contains("min so far", html, StringComparison.Ordinal);
+        Assert.Contains("Start the VisionIQ agent on a developer machine", html, StringComparison.Ordinal);
         Assert.Contains("local_fix_held:", html, StringComparison.Ordinal);
         Assert.Contains("Reported by the developer machine's referee (no AI); VisionIQ did not run it again.", html, StringComparison.Ordinal);
         Assert.Contains("case \"no_machine_listening\"", html, StringComparison.Ordinal);
         Assert.Contains("is the agent running and signed in to gcloud?", html, StringComparison.Ordinal);
         Assert.Contains("case \"machine_busy\"", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_outcome_carries_the_fix_in_words_and_what_to_check()
+    {
+        var fix = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"verdict": "INCONCLUSIVE", "reason_codes": ["local_proof_unchecked"], "base_sha": "1e80ea285ec61abbbecec0c03cdf1a6d1a7ec5e8",
+             "patch": {"cause": "Seats are copied to both legs.", "summary": "Only the chosen leg is reserved.", "branch": "visioniq/fix/1-a",
+                       "files": [{"path": "src/A.cs", "added_lines": 12, "removed_lines": 0}]},
+             "reproduction": {"test": {"test_id": "Suite.Tests > Only_outward", "path": "tests/SeatTests.cs"},
+                              "evidence": {"failure_signature": "2 of 9 failed. Assert.Single() Failure: two items"}},
+             "limitations": ["Commands ran on the local runner (x).", "Not covered by the new test: real RARS."]}
+            """)!.AsObject();
+
+        var outcome = PostgresRunPageReader.Outcome(fix, "MAIN_copy", "published", "38935", null, null);
+
+        Assert.Equal("Only_outward", outcome["test"]!.GetValue<string>());
+        Assert.Equal("SeatTests.cs", outcome["test_file"]!.GetValue<string>());
+        Assert.Equal("Not covered by the new test: real RARS.", Assert.Single(outcome["checks"]!.AsArray())!.GetValue<string>());
+        Assert.Equal(("MAIN_copy", "38935", 12), (outcome["target"]!.GetValue<string>(), outcome["pull_request"]!.GetValue<string>(), outcome["files"]![0]!["added"]!.GetValue<int>()));
     }
 
     [Fact]

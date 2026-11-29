@@ -58,19 +58,11 @@ def outcome(tmp_path, answers, behaviour=honest, sources=None, demo=None, **kwar
     )
 
 
-def test_the_draft_pull_request_links_to_the_tickets_report(tmp_path: Path) -> None:
-    linked = run(tmp_path, [TEST_ANSWER, SAFE_FIX], report_bucket="team-bucket")
-
-    expected = "https://storage.cloud.google.com/team-bucket/reports/Kiosk/4711/report.html"
-    assert f"[Open the VisionIQ report for this ticket]({expected})" in (
-        linked.pull_request.description
-    )
-
-
-def test_without_a_report_bucket_the_pull_request_has_no_report_link(tmp_path: Path) -> None:
+def test_the_pull_request_links_no_report_the_api_links_the_run_page(tmp_path: Path) -> None:
     plain = run(tmp_path, [TEST_ANSWER, SAFE_FIX])
 
     assert "VisionIQ report" not in plain.pull_request.description
+    assert "### At a glance" in plain.pull_request.description
 
 
 def test_a_backtick_in_the_test_name_cannot_turn_the_pr_text_into_markup(tmp_path: Path) -> None:

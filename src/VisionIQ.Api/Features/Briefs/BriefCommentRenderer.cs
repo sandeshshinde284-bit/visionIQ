@@ -86,8 +86,8 @@ public static class BriefCommentRenderer
             AppendFigures(html, brief);
             if (!string.IsNullOrWhiteSpace(brief.Ticket.Title))
             {
-                html.Append("<hr><p><b>Understanding the ").Append(guidance ? "change" : "defect").Append("</b><br>")
-                    .Append(Encode(brief.Ticket.Title)).Append("</p>");
+                html.Append(Section(guidance ? "Understanding the change" : "Understanding the defect"))
+                    .Append("<p>").Append(Encode(brief.Ticket.Title)).Append("</p>");
             }
         }
 
@@ -154,7 +154,7 @@ public static class BriefCommentRenderer
             return;
         }
 
-        html.Append("<hr><p><b>Risk assessment</b> &middot; ").Append(RiskBadge(risk.Band)).Append("</p>");
+        html.Append("<hr><h4>Risk assessment &middot; ").Append(RiskBadge(risk.Band)).Append("</h4>");
         if (!string.IsNullOrWhiteSpace(risk.Explanation))
         {
             html.Append("<p><i>").Append(Encode(risk.Explanation)).Append("</i></p>");
@@ -240,24 +240,21 @@ public static class BriefCommentRenderer
     {
         if ((brief.Advice ?? []).Count == 0)
         {
-            html.Append("<hr><p><b>Engineering advice</b>: none. VisionIQ does not guess when the history does not support advice.</p>");
+            html.Append(Section("Engineering advice"))
+                .Append("<p>None. VisionIQ does not guess when the history does not support advice.</p>");
             return;
         }
 
         if (confirmed.Count == 0)
         {
-            html.Append("<hr><p><b>Engineering advice</b>: none confirmed. A second review questioned every item (listed below).</p>");
+            html.Append(Section("Engineering advice"))
+                .Append("<p>None confirmed. A second review questioned every item (listed below).</p>");
             return;
         }
 
         var evidence = (brief.Evidence ?? []).ToDictionary(e => e.Id, StringComparer.Ordinal);
-        html.Append("<hr><p><b>Engineering advice</b></p><ul>");
-        foreach (var item in confirmed)
-        {
-            AppendItem(html, item, evidence, disputes);
-        }
-
-        html.Append("</ul>");
+        html.Append(Section("Engineering advice"));
+        AppendAdviceTable(html, confirmed, evidence, disputes);
     }
 
     /// <summary>Advice a second review questioned: kept for transparency, apart from the advice to act on.</summary>
@@ -270,13 +267,9 @@ public static class BriefCommentRenderer
         }
 
         var evidence = (brief.Evidence ?? []).ToDictionary(e => e.Id, StringComparer.Ordinal);
-        html.Append("<hr><p><b>Not confirmed by a second review</b> (shown for transparency; treat with care)</p><ul>");
-        foreach (var item in items)
-        {
-            AppendItem(html, item, evidence, disputes);
-        }
-
-        html.Append("</ul>");
+        html.Append(Section("Not confirmed by a second review"))
+            .Append("<p><i>Shown for transparency; treat with care.</i></p>");
+        AppendAdviceTable(html, items, evidence, disputes);
     }
 
     private static void AppendFooter(StringBuilder html, BriefTarget target, bool canRateAdvice)
@@ -348,7 +341,7 @@ public static class BriefCommentRenderer
             body.Append("</ul>");
         }
 
-        html.Append("<hr><p><b>Guidance</b> &mdash; ").Append(covered.ToString(CultureInfo.InvariantCulture))
+        html.Append(Section("Guidance")).Append("<p>").Append(covered.ToString(CultureInfo.InvariantCulture))
             .Append(" of ").Append(EnhancementSections.Length.ToString(CultureInfo.InvariantCulture))
             .Append(" sections are supported by the history found.");
         if (covered < EnhancementSections.Length)
@@ -365,10 +358,8 @@ public static class BriefCommentRenderer
         ILookup<string, BriefDisagreement> disputes)
     {
         html.Append("<li><small><b>").Append(Encode(item.AdviceId)).Append(" &middot; ").Append(KindLabel(item.Kind))
-            .Append("</b></small><br>").Append(Encode(item.Statement)).Append("<br><small>Supporting evidence: ");
-        var sources = (item.EvidenceIds ?? []).Select(id =>
-            evidence.TryGetValue(id, out var source) ? Link(source.Url, id) : Encode(id));
-        html.Append(string.Join(", ", sources));
+            .Append("</b></small><br>").Append(Encode(item.Statement)).Append("<br><small>Supporting evidence: ")
+            .Append(Sources(item, evidence));
         if (string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal))
         {
             html.Append(" &middot; not yet verified");
@@ -384,6 +375,38 @@ public static class BriefCommentRenderer
         html.Append("</li>");
     }
 
+    /// <summary>Advice as one table row per item: id, kind, the advice and its sources.</summary>
+    private static void AppendAdviceTable(
+        StringBuilder html, IEnumerable<BriefAdvice> items, Dictionary<string, BriefEvidence> evidence,
+        ILookup<string, BriefDisagreement> disputes)
+    {
+        html.Append("<table><tr><th>ID</th><th>Type</th><th>Advice</th><th>Evidence</th></tr>");
+        foreach (var item in items)
+        {
+            html.Append("<tr><td><b>").Append(Encode(item.AdviceId)).Append("</b></td><td>").Append(KindCell(item.Kind))
+                .Append("</td><td>").Append(Encode(item.Statement));
+            foreach (var dispute in disputes[item.AdviceId])
+            {
+                html.Append("<br><i>A second review found this ").Append(Encode(dispute.Verdict)).Append(": ")
+                    .Append(Encode(dispute.Reason)).Append("</i>");
+            }
+
+            html.Append("</td><td>").Append(Sources(item, evidence));
+            if (string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal))
+            {
+                html.Append("<br><small>not yet verified</small>");
+            }
+
+            html.Append("</td></tr>");
+        }
+
+        html.Append("</table>");
+    }
+
+    private static string Sources(BriefAdvice item, Dictionary<string, BriefEvidence> evidence) =>
+        string.Join(", ", (item.EvidenceIds ?? []).Select(id =>
+            evidence.TryGetValue(id, out var source) ? Link(source.Url, id) : Encode(id)));
+
     private static void AppendScope(StringBuilder html, IReadOnlyList<BriefScopeItem> scope)
     {
         if (scope.Count == 0)
@@ -391,23 +414,25 @@ public static class BriefCommentRenderer
             return;
         }
 
-        html.Append("<hr><p><b>Potentially affected files</b></p><ul>");
+        html.Append(Section("Potentially affected files"))
+            .Append("<table><tr><th>File</th><th>Folder</th><th>Why</th></tr>");
         foreach (var item in scope.Take(MaxScope))
         {
             var path = item.Path.Replace('\\', '/');
             var slash = path.TrimEnd('/').LastIndexOf('/');
             var name = slash < 0 ? path : path[(slash + 1)..];
-            html.Append("<li><code>").Append(Encode(name)).Append("</code> <small>");
+            html.Append("<tr><td><code>").Append(Encode(name)).Append("</code></td><td>");
             if (slash > 0)
             {
-                html.Append(Encode(path[..slash])).Append(" &middot; ");
+                html.Append("<small>").Append(Encode(path[..slash])).Append("</small>");
             }
 
-            html.Append(item.Basis == "named_in_ticket" ? "named in the ticket" : "changed by past fixes of similar tickets")
-                .Append("</small></li>");
+            html.Append("</td><td><small>")
+                .Append(item.Basis == "named_in_ticket" ? "Named in the ticket" : "Changed by past fixes of similar tickets")
+                .Append("</small></td></tr>");
         }
 
-        html.Append("</ul>");
+        html.Append("</table>");
     }
 
     private static void AppendEvidence(StringBuilder html, IReadOnlyList<BriefEvidence> evidence, HashSet<string> used)
@@ -420,14 +445,13 @@ public static class BriefCommentRenderer
         var shown = evidence.Take(MaxEvidence).ToList();
         var primary = shown.Where(e => used.Contains(e.Id)).ToList();
         var other = shown.Where(e => !used.Contains(e.Id)).ToList();
+        html.Append(Section("Supporting evidence")).Append("<ul>");
         if (primary.Count == 0)
         {
-            html.Append("<hr><p><b>Supporting evidence</b></p><ul>");
             other.ForEach(item => AppendEvidenceItem(html, item, shorten: false));
         }
         else
         {
-            html.Append("<hr><p><b>Supporting evidence</b></p><ul>");
             primary.ForEach(item => AppendEvidenceItem(html, item, shorten: false));
             if (other.Count > 0)
             {
@@ -454,7 +478,7 @@ public static class BriefCommentRenderer
         }
 
         html.Append("<li>").Append(Link(item.Url, item.Id + " \u2014 " + title))
-            .Append("<br><small>").Append(Encode(item.Kind.Replace('_', ' '))).Append(" &middot; ")
+            .Append("<br><small>").Append(Encode(EvidenceKind(item.Kind))).Append(" &middot; ")
             .Append(item.Relevance == "strong" ? "strong match" : "related").Append("</small>");
         foreach (var note in item.Notes ?? [])
         {
@@ -472,7 +496,7 @@ public static class BriefCommentRenderer
             return;
         }
 
-        html.Append("<hr><p><b>Limitations</b></p><ul>");
+        html.Append(Section("Limitations")).Append("<ul>");
         foreach (var limit in limits)
         {
             html.Append("<li>").Append(Encode(limit)).Append("</li>");
@@ -500,6 +524,12 @@ public static class BriefCommentRenderer
         return html.Append(marker).ToString();
     }
 
+    private static string Section(string title) => "<hr><h4>" + Encode(title) + "</h4>";
+
+    // "work_item_current" is the current state of a work item; readers only need the kind.
+    private static string EvidenceKind(string kind) =>
+        (kind.EndsWith("_current", StringComparison.Ordinal) ? kind[..^"_current".Length] : kind).Replace('_', ' ');
+
     private static string Explain(string reason) =>
         Reasons.TryGetValue(reason, out var text) ? text : reason.Replace('_', ' ');
 
@@ -510,6 +540,15 @@ public static class BriefCommentRenderer
         "DONT" => "DON&#39;T",
         "APPROACH" => "APPROACH",
         _ => "NOTE",
+    };
+
+    private static string KindCell(string kind) => kind switch
+    {
+        "RISK" => "⚠️ Risk",
+        "DO" => "✅ Do",
+        "DONT" => "⛔ Don&#39;t",
+        "APPROACH" => "\U0001F9ED Approach",
+        _ => "\U0001F4DD Note",
     };
 
     // Azure DevOps comments keep no colours, so the band is marked with a coloured circle.

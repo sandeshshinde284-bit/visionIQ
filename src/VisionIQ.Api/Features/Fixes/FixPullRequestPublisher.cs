@@ -14,9 +14,11 @@ namespace VisionIQ.Api.Features.Fixes;
 /// </summary>
 public sealed class FixPullRequestPublisher(
     IFixPullRequestStore store, IFixPullRequestPublisher pullRequests, PickupPolicy? policy,
-    ILogger<FixPullRequestPublisher> logger, Briefs.IBriefCommentPublisher? comments = null)
+    ILogger<FixPullRequestPublisher> logger, Briefs.IBriefCommentPublisher? comments = null,
+    RunPage.RunPageOptions? runPage = null)
 {
     public const int MaxAttempts = 8;
+    private const int MaxDescriptionWithLink = 3850;
     // One delivery makes about ten calls to Azure DevOps, each with its own timeout: the lease must outlast
     // all of them, or a second instance would start the same delivery.
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(15);
@@ -43,6 +45,24 @@ public sealed class FixPullRequestPublisher(
 
     /// <summary>Seconds to wait after a failed attempt: 15 s doubling to 15 minutes.</summary>
     public static int RetryDelaySeconds(int attempt) => (int)Math.Min(900, 15 * Math.Pow(2, Math.Max(0, attempt - 1)));
+
+    /// <summary>
+    /// The description with the run page linked above the checks: the same page the ticket's status comment links,
+    /// with the whole run on it.
+    /// </summary>
+    internal static string WithRunPage(string description, Uri page)
+    {
+        var link = "**[▶ Track live execution: the VisionIQ run page](" + page.AbsoluteUri + ")**\n\n";
+        // Azure DevOps refuses a description over 4000 characters, and the pushed-commit line is added after this.
+        // A result written before the limit made room for the link is opened without it.
+        if (description.Length + link.Length > MaxDescriptionWithLink)
+        {
+            return description;
+        }
+
+        var at = description.IndexOf("### At a glance", StringComparison.Ordinal);
+        return at < 0 ? link + description : description[..at] + link + description[at..];
+    }
 
     /// <summary>The ADO project name of a run: runs carry the pickup policy's project id.</summary>
     internal static string ProjectName(PickupPolicy? policy, string projectId) =>
@@ -126,6 +146,12 @@ public sealed class FixPullRequestPublisher(
         }
 
         var project = ProjectName(policy, pending.ProjectId);
+        if (pending is { TenantId: { } tenant, BriefRunId: { } briefRun } && runPage?.Link(tenant, briefRun) is { } page)
+        {
+            draft = draft with { Description = WithRunPage(draft.Description, page) };
+            fix = fix with { PullRequest = draft };
+        }
+
         try
         {
             var opened = await pullRequests.PublishAsync(project, fix, pending.Attempt > 1, cancellationToken);

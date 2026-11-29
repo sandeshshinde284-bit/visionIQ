@@ -19,8 +19,8 @@ from app.defect.schema import (
     PullRequestDraft,
 )
 
-# Azure DevOps allows 4000; the API adds one line naming the commit it really pushed.
-MAX_DESCRIPTION_CHARS = 3800
+# Azure DevOps allows 4000; the API adds the run page link and a line naming the commit it pushed.
+MAX_DESCRIPTION_CHARS = 3500
 MAX_TITLE_CHARS = 200
 # Characters that start Markdown, a link, an image, HTML, a mention or a work-item / PR reference.
 _MARKUP = re.compile(r"([\\`*_{}\[\]()<>#!|@~])")
@@ -246,7 +246,7 @@ def _glance(result: FixResult) -> list[tuple[str, str]]:
         )
         if regression.status == "PASS":
             passed = sum(1 for test in tests if test.outcome == "PASS")
-            said = f"{passed} still pass"
+            said = f"{passed} still pass" if passed else "None found for this area"
         elif regression.status == "UNAVAILABLE":
             said = "UNAVAILABLE: no existing test of this area was found"
         elif failing:
@@ -271,24 +271,18 @@ def _glance(result: FixResult) -> list[tuple[str, str]]:
     return rows
 
 
-def description(result: FixResult, report_url: str | None = None) -> str:
-    """Markdown for the PR description, at most 4000 characters: what a reviewer needs first,
-    the technical trail after it. ``report_url``: the ticket's VisionIQ report, linked on top."""
+def description(result: FixResult) -> str:
+    """Markdown for the PR description: what a reviewer needs first, the technical trail after
+    it. The API links the run page above "At a glance" when it opens the pull request."""
     reproduction = result.reproduction
     patch = result.patch
-    ticket = _plain(result.ticket.title or "Work item " + result.ticket.id)
+    # Azure DevOps shows "#<id>" as the work item with its title, so the title is not repeated.
     head = [
-        f"**VisionIQ draft for #{result.ticket.id}:** {ticket}. A proposal for an engineer to "
-        "review; VisionIQ cannot approve or merge it.",
+        f"**VisionIQ draft for #{result.ticket.id}.** A proposal for an engineer to review; "
+        "VisionIQ cannot approve or merge it.",
         "",
         _status(result),
     ]
-    if report_url:
-        head += [
-            "",
-            f"**[Open the VisionIQ report for this ticket]({report_url})** "
-            "(Google sign-in with access to the reports bucket)",
-        ]
     head += [
         "",
         "### At a glance",
@@ -298,8 +292,8 @@ def description(result: FixResult, report_url: str | None = None) -> str:
     ]
     summary: list[str] = []
     if patch is not None:
-        cause = _plain(_sentences(patch.cause, 300)) if patch.cause else "Not stated."
-        change = _plain(_sentences((patch.summary or "See the diff").rstrip(".") + ".", 300))
+        cause = _plain(_sentences(patch.cause, 700)) if patch.cause else "Not stated."
+        change = _plain(_sentences((patch.summary or "See the diff").rstrip(".") + ".", 500))
         summary += [
             f"- **Cause** (model's analysis, not yet checked by a person): {cause}",
             f"- **Change:** {change}",
@@ -307,11 +301,14 @@ def description(result: FixResult, report_url: str | None = None) -> str:
     if reproduction.test is not None and reproduction.evidence is not None:
         # The test name is the model's text: a backtick in it would end the code span and let
         # the rest become markup (a link, a mention).
-        test_id = _cell(reproduction.test.test_id).replace("`", "'")
-        summary.append(f"- **Reproduction test:** `{test_id}` in `{reproduction.test.path}`")
+        # The method and file name only: the full id and path made the line unreadable.
+        test_id = _cell(reproduction.test.test_id).rsplit(" > ", 1)[-1].replace("`", "'")
+        test_file = reproduction.test.path.rsplit("/", 1)[-1].replace("`", "'")
+        summary.append(f"- **Reproduction test:** `{test_id}` in `{test_file}`")
         if reproduction.evidence.failure_signature:
             # Inside a code span nothing is markup; a backtick in the text would end the span.
-            failure = _cell(reproduction.evidence.failure_signature).replace("`", "'")[:200]
+            failure = _sentences(_cell(reproduction.evidence.failure_signature), 200)
+            failure = failure.replace("`", "'")
             summary.append(f"- **Before the change it failed with:** `{failure}`")
     if summary:
         head += ["", "### Summary", *summary]
@@ -329,15 +326,17 @@ def description(result: FixResult, report_url: str | None = None) -> str:
     # less important lines stayed. Must-see lines are all shown, first, and only repeated word for
     # word are dropped: two scenarios can share a long start. The limit applies to the rest.
     must = list(dict.fromkeys(line for line in lines if _must_see(line)))
-    rest = [line for line in _distinct(must + lines) if not _must_see(line)]
-    review = must + rest[:_MORE_CHECKS]
-    # Limitations can quote a model's own words, so they are plain text too.
-    head += [
-        "",
-        "### Please check",
-        *(f"- [ ] {_plain(line)}" for line in review),
-        "- [ ] Review the change; this repository's pipeline must pass before merging.",
-    ]
+    rest = [line for line in _distinct(must + lines) if not _must_see(line)][:_MORE_CHECKS]
+
+    def checks(extra: list[str]) -> list[str]:
+        # Limitations can quote a model's own words, so they are plain text too.
+        return [
+            "",
+            "### Please check",
+            *(f"- [ ] {_plain(line)}" for line in must + extra),
+            "- [ ] Review the change; this repository's pipeline must pass before merging.",
+        ]
+
     manifest = result.manifests[-1] if result.manifests else None
     trail = [
         "",
@@ -369,15 +368,23 @@ def description(result: FixResult, report_url: str | None = None) -> str:
         f"Full result: fix `{result.fix_id}`, run `{result.run_id}`.",
     ]
 
-    fixed = "\n".join([*head, *trail])
     tail = "\n".join(footer)
+    # Over the limit, the optional checks are dropped first, then the technical details, so the
+    # text is never cut mid-sentence.
+    while rest and len("\n".join([*head, *checks(rest)])) + len(tail) > MAX_DESCRIPTION_CHARS:
+        rest.pop()
+    head += checks(rest)
+    details = len("\n".join([*head, *trail])) + len(tail) <= MAX_DESCRIPTION_CHARS
+    if not details:
+        trail = ["", "The checks' details and every run are in the stored result."]
+    fixed = "\n".join([*head, *trail])
     # Benchmark runs are many and all alike: one line for them, a row for every other run.
     benchmarks = [e.execution_id for e in result.executions if e.purpose == "benchmark"]
-    if benchmarks:
+    if benchmarks and details:
         tail = (
             f"\n{len(benchmarks)} benchmark run(s): {benchmarks[0]} to {benchmarks[-1]}.\n" + tail
         )
-    rows = [_execution_row(e) for e in result.executions if e.purpose != "benchmark"]
+    rows = [_execution_row(e) for e in result.executions if e.purpose != "benchmark" and details]
     kept: list[str] = []
     for index, row in enumerate(rows):
         remaining = len(rows) - index
@@ -389,12 +396,13 @@ def description(result: FixResult, report_url: str | None = None) -> str:
             break
         kept.append(row)
     text = "\n".join([fixed, *kept]) + "\n" + tail
-    return text[:MAX_DESCRIPTION_CHARS]
+    if len(text) > MAX_DESCRIPTION_CHARS:
+        # Last resort: end at a whole line, never inside a word or a code span.
+        text = text[: text.rfind("\n", 0, MAX_DESCRIPTION_CHARS)]
+    return text
 
 
-def pull_request(
-    result: FixResult, target_branch: str, report_url: str | None = None
-) -> PullRequestDraft | None:
+def pull_request(result: FixResult, target_branch: str) -> PullRequestDraft | None:
     """The draft PR for a result that has a committed candidate; None otherwise."""
     patch = result.patch
     if patch is None or patch.candidate_sha is None or patch.branch is None:
@@ -406,6 +414,6 @@ def pull_request(
         head_sha=patch.candidate_sha,
         work_item_id=result.ticket.id,
         title=title(result),
-        description=description(result, report_url),
+        description=description(result),
         checks=gate_rules.pull_request_checks(result.gates, patch.candidate_sha),
     )

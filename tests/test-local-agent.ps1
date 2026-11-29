@@ -441,6 +441,8 @@ try {
 $beat = New-Heartbeat 'busy' 'run-1' | ConvertFrom-Json
 Check ($beat.state -eq 'busy' -and $beat.run_id -eq 'run-1' -and $beat.checked_at) 'a busy heartbeat names its task'
 Check ((New-Heartbeat 'idle' '' | ConvertFrom-Json).state -eq 'idle') 'an idle heartbeat says so'
+$progress = New-ProgressDocument 'run-1' @([ordered]@{ step = 'claimed'; at = 'now'; facts = @{} })
+Check ($progress -match '"steps":\[\{"step":"claimed"' -and ($progress | ConvertFrom-Json).run_id -eq 'run-1') 'a progress file with one step still lists its steps'
 Check ($agentScript -match 'Start-BusyHeartbeat \$heartbeat \$task\.run_id' -and $agentScript -match 'while \(Get-Process -Id \$agent') 'the heartbeat goes on during a task and ends with the agent'
 
 # VisionIQ's own comments are removed from what the Azure DevOps server returns.
