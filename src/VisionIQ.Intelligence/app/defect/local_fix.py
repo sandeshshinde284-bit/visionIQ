@@ -317,8 +317,14 @@ def parse_result(
         return None, "The result from the developer's machine could not be read."
     if result.task_version != task_version:
         return None, "The result is from an incompatible agent task version."
-    if task_version == HISTORICAL_TASK_VERSION and result.context and result.context.ado != "unavailable":
-        return None, "Historical execution must not use live Azure DevOps MCP."
+    if task_version == HISTORICAL_TASK_VERSION:
+        if result.status == "fixed" and result.context is None:
+            return None, "Historical execution did not report its restricted context."
+        if result.context and (
+            result.context.ado != "unavailable"
+            or result.context.calls or result.context.failed or result.context.items
+        ):
+            return None, "Historical execution must not use live Azure DevOps MCP."
     if result.run_id != run_id or result.base_sha != base_sha:
         return None, "The result from the developer's machine is for another run or commit."
     paths = [item.path for item in [*result.tests, *result.changes]]
