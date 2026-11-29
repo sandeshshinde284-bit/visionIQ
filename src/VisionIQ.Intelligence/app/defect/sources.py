@@ -15,6 +15,7 @@ import psycopg
 from app.brief import risk as risk_rules
 from app.brief.history import _FIX_JOIN, BriefSources, TicketText
 from app.defect import outcomes
+from app.events.envelope import AnalysisRequestedV1
 from app.knowledge.retrieval import extract_signals
 
 MAX_HISTORICAL_FIXES = 50
@@ -65,6 +66,23 @@ class FixSources(Protocol):
         there is none. A fix task carries it to the developer's machine."""
         ...
 
+
+# Pin the parent to the same immutable execution context; no latest-brief fallback.
+HISTORICAL_PARENT_SQL = """
+SELECT b.document
+FROM knowledge.briefs AS b
+JOIN knowledge.analysis_requests AS q ON q.run_id = b.run_id AND q.result_id = b.brief_id
+WHERE b.run_id = %(parent)s AND b.tenant_id = %(tenant)s AND q.tenant_id = %(tenant)s
+  AND b.project_id = %(project)s AND b.ticket_id = %(ticket)s
+  AND b.ticket_revision = %(revision)s
+  AND q.project_id = %(project)s AND q.ticket_id = %(ticket)s
+  AND q.ticket_revision = %(revision)s AND q.repository_id = %(repository)s
+  AND q.base_commit_sha = %(base)s AND q.security_scope_id = %(scope)s
+  AND q.analysis_mode = 'brief' AND q.status = 'completed'
+  AND q.result_state = b.state AND b.state <> 'BLOCKED'
+  AND (q.request_event -> 'data' ->> 'history_cutoff')::timestamptz = %(cutoff)s
+  AND (q.request_event -> 'data' ->> 'target_branch') IS NOT DISTINCT FROM %(branch)s
+"""
 
 BRIEF_RISK_BAND_SQL = """
 SELECT risk_band
@@ -147,19 +165,60 @@ class PostgresFixSources:
         connect: Callable[[], psycopg.Connection],
         brief_sources: BriefSources,
         scopes: Sequence[str],
+        historical_parent: dict | None = None,
     ) -> None:
         self._connect = connect
         self._brief_sources = brief_sources
         self._scopes = [scope for scope in scopes if scope]
+        self._historical_parent = historical_parent
+
+    def for_historical_run(
+        self, request: AnalysisRequestedV1, tenant_id: str
+    ) -> PostgresFixSources:
+        """Bind FIX to the exact producing BRIEF and to the same evidence cutoff."""
+        if request.history_cutoff is None or request.parent_brief_run_id is None:
+            raise ValueError("Historical FIX requires the exact parent brief and cutoff")
+        if self._scopes != [request.security_scope_id]:
+            raise PermissionError("Historical FIX scope mismatch")
+        bind = getattr(self._brief_sources, "for_historical_run", None)
+        if bind is None:
+            raise RuntimeError("Historical source reader unavailable")
+        with self._connect() as connection:
+            row = connection.execute(
+                HISTORICAL_PARENT_SQL,
+                {
+                    "parent": request.parent_brief_run_id,
+                    "tenant": tenant_id,
+                    "project": request.project_id,
+                    "ticket": request.ticket_id,
+                    "revision": request.ticket_revision,
+                    "repository": request.repository_id,
+                    "base": request.base_commit_sha,
+                    "scope": request.security_scope_id,
+                    "cutoff": request.history_cutoff,
+                    "branch": request.target_branch,
+                },
+            ).fetchone()
+        if row is None or not isinstance(row[0], dict):
+            raise ValueError("The historical parent brief is missing or has a different context")
+        return PostgresFixSources(
+            self._connect,
+            bind(request.history_cutoff, request.ticket_revision),
+            self._scopes,
+            historical_parent=row[0],
+        )
 
     def load_ticket(self, project_id: str, ticket_id: str) -> TicketText | None:
         return self._brief_sources.load_ticket(project_id, ticket_id)
 
     def brief_scope(self, project_id: str, ticket_id: str) -> tuple[str, ...]:
-        with self._connect() as connection:
-            row = connection.execute(
-                BRIEF_SCOPE_SQL, {"project": project_id, "ticket": ticket_id}
-            ).fetchone()
+        if self._historical_parent is not None:
+            row = (self._historical_parent.get("predicted_scope"),)
+        else:
+            with self._connect() as connection:
+                row = connection.execute(
+                    BRIEF_SCOPE_SQL, {"project": project_id, "ticket": ticket_id}
+                ).fetchone()
         if row is None or not isinstance(row[0], list):
             return ()
         return tuple(
@@ -167,6 +226,9 @@ class PostgresFixSources:
         )
 
     def brief_risk_band(self, project_id: str, ticket_id: str) -> str | None:
+        if self._historical_parent is not None:
+            risk = self._historical_parent.get("risk")
+            return risk.get("band") if isinstance(risk, dict) else None
         with self._connect() as connection:
             row = connection.execute(
                 BRIEF_RISK_BAND_SQL, {"project": project_id, "ticket": ticket_id}
@@ -174,6 +236,8 @@ class PostgresFixSources:
         return str(row[0]) if row is not None and row[0] else None
 
     def brief_document(self, project_id: str, ticket_id: str) -> dict | None:
+        if self._historical_parent is not None:
+            return self._historical_parent
         with self._connect() as connection:
             row = connection.execute(
                 BRIEF_DOCUMENT_SQL, {"project": project_id, "ticket": ticket_id}
@@ -220,6 +284,8 @@ class PostgresFixSources:
 
     def guidance(self, project_id: str, ticket_id: str, ticket_revision: int) -> dict | None:
         """The stored enhancement guidance of this ticket revision; None when there is none."""
+        if self._historical_parent is not None:
+            return self._historical_parent if self._historical_parent.get("kind") == "enhancement" else None
         with self._connect() as connection:
             row = connection.execute(
                 GUIDANCE_SQL,
@@ -230,6 +296,9 @@ class PostgresFixSources:
     def past_outcomes(
         self, project_id: str, ticket_id: str, paths: Sequence[str]
     ) -> tuple[str, ...]:
+        # Later AI feedback and prior benchmark outputs are not historical engineering evidence.
+        if self._historical_parent is not None:
+            return ()
         names = sorted({path.replace("\\", "/").lstrip("/").lower() for path in paths} - {""})
         arguments = {"project": project_id, "ticket": ticket_id, "files": names}
         with self._connect() as connection:
@@ -251,7 +320,7 @@ class PostgresFixSources:
 
     def historical_fixes(self, ticket: TicketText, paths: Sequence[str]) -> list[HistoricalFix]:
         names = sorted({path.replace("\\", "/").lstrip("/").lower() for path in paths} - {""})
-        if not names or not self._scopes:
+        if self._historical_parent is not None or not names or not self._scopes:
             return []
         with self._connect() as connection:
             # nosemgrep: sqlalchemy-execute-raw-query
