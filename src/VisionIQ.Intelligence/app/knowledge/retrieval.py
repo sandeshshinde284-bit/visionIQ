@@ -19,6 +19,9 @@ import psycopg
 
 from app.knowledge import search, snapshots
 from app.knowledge.embeddings import Embedder
+from app.knowledge.historical import (
+    ELIGIBLE_CHUNK_SQL, HISTORICAL_LIMITATION, HistoricalCodeScope, code_parameters, validate_cutoff,
+)
 from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.redaction import redact
 
@@ -349,6 +352,7 @@ def retrieve(
     limit: int = 10,
     exclude: Sequence[str] = (),
     history_cutoff: datetime | None = None,
+    historical_code: HistoricalCodeScope | None = None,
 ) -> EvidenceBundle:
     """Run the hybrid retrieval for one caller. ``connect`` opens a DB connection per lane.
 
@@ -360,11 +364,10 @@ def retrieve(
     means that choice -- even a deliberate ``lambda key: True`` to skip it -- has to be made
     visibly at the call site, not fallen into by omission.
     """
-    from app.knowledge.historical import ELIGIBLE_CHUNK_SQL, HISTORICAL_LIMITATION, validate_cutoff
-
     historical = history_cutoff is not None
     history_args = (
-        {"history_cutoff": validate_cutoff(history_cutoff)} if history_cutoff is not None else {}
+        {"history_cutoff": validate_cutoff(history_cutoff), "historical_code": historical_code}
+        if history_cutoff is not None else {}
     )
     started = time.perf_counter()
     scopes = [s for s in scopes if s]
@@ -508,7 +511,11 @@ def retrieve(
                 ) if historical else BEST_CHUNKS_SQL,
                 {
                     "keys": list(readable), "scopes": scopes, "q": terms,
-                    "snapshot": snapshot_id, **history_args,
+                    "snapshot": snapshot_id,
+                    **(
+                        {"history_cutoff": history_cutoff, **code_parameters(historical_code)}
+                        if historical else {}
+                    ),
                 },
             )
         }
