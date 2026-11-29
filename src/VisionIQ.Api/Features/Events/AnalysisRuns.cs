@@ -34,8 +34,8 @@ public static class AnalysisRuns
         await using (var insert = new NpgsqlCommand(
             "INSERT INTO workflow.analysis_runs (run_id, tenant_id, project_id, ticket_id, ticket_revision, " +
             "repository_id, base_commit_sha, analysis_mode, trace_id, trigger_source, ticket_kind, policy_revision, " +
-            "target_branch) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) " +
+            "target_branch, history_cutoff, parent_brief_run_id) " +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) " +
             "ON CONFLICT (tenant_id, project_id, ticket_id, ticket_revision, policy_revision) " +
             "WHERE policy_revision IS NOT NULL DO NOTHING",
             connection,
@@ -46,6 +46,7 @@ public static class AnalysisRuns
                 run.RunId, run.TenantId, data.ProjectId, data.TicketId, data.TicketRevision, data.RepositoryId,
                 data.BaseCommitSha, data.AnalysisMode == AnalysisMode.Deep ? "deep" : "brief", run.TraceId,
                 run.TriggerSource, run.TicketKind, run.PolicyRevision, data.TargetBranch,
+                data.HistoryCutoff?.ToUniversalTime(), data.ParentBriefRunId,
             })
             {
                 insert.Parameters.Add(new NpgsqlParameter { Value = value ?? DBNull.Value });
