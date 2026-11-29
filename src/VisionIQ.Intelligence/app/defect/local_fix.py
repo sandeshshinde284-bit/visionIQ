@@ -30,6 +30,8 @@ from app.defect.schema import Outcome
 from app.defect.workspace import is_safe_path
 
 TASK_PREFIX = "fix-tasks/"
+HISTORICAL_TASK_PREFIX = "historical-fix-tasks/"
+HISTORICAL_TASK_VERSION = 2
 RESULT_PREFIX = "fix-results/"
 # Every running agent writes this every few minutes (the agent's $HeartbeatName); the newest wins.
 AGENT_HEARTBEAT = "fix-agents/heartbeat.json"
@@ -175,7 +177,7 @@ class LocalContext(_Model):
 class LocalFixResult(_Model):
     """What the helper on the machine sends back for one task."""
 
-    task_version: Literal[1] = TASK_VERSION
+    task_version: Literal[1, 2] = TASK_VERSION
     run_id: str
     base_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     status: Literal["fixed", "not_reproduced", "failed"]
@@ -304,13 +306,19 @@ def _context_notes(context: LocalContext | None) -> list[str]:
     return [line]
 
 
-def parse_result(raw: bytes, run_id: str, base_sha: str) -> tuple[LocalFixResult | None, str]:
+def parse_result(
+    raw: bytes, run_id: str, base_sha: str, task_version: int = TASK_VERSION
+) -> tuple[LocalFixResult | None, str]:
     """The machine's result, or None with the reason it cannot be used. Never trusted as sent:
     it must be about this run and this commit, its paths plain and inside the repository."""
     try:
         result = LocalFixResult.model_validate(json.loads(raw))
     except (ValueError, ValidationError):
         return None, "The result from the developer's machine could not be read."
+    if result.task_version != task_version:
+        return None, "The result is from an incompatible agent task version."
+    if task_version == HISTORICAL_TASK_VERSION and result.context and result.context.ado != "unavailable":
+        return None, "Historical execution must not use live Azure DevOps MCP."
     if result.run_id != run_id or result.base_sha != base_sha:
         return None, "The result from the developer's machine is for another run or commit."
     paths = [item.path for item in [*result.tests, *result.changes]]
@@ -403,6 +411,7 @@ def build_task(
     rules: dict[str, Any],
     deadline_epoch: float,
     agent: dict[str, Any] | None = None,
+    history_cutoff: datetime | None = None,
 ) -> dict[str, Any]:
     """The fix task: the ticket, VisionIQ's knowledge of it, and the rules the result must keep.
 
@@ -410,8 +419,11 @@ def build_task(
     the files VisionIQ chose, similar past fixes and the files they changed, the risk band.
     ``agent`` is the service's choice for Claude Code (model, turn budget): the machine follows it.
     """
+    if history_cutoff is not None and history_cutoff.utcoffset() is None:
+        raise ValueError("Historical task cutoff must be timezone-aware")
     return {
-        "task_version": TASK_VERSION,
+        "task_version": HISTORICAL_TASK_VERSION if history_cutoff is not None else TASK_VERSION,
+        **({"history_cutoff": history_cutoff.isoformat()} if history_cutoff is not None else {}),
         "run_id": run_id,
         "ticket": ticket,
         "repository": repository,
