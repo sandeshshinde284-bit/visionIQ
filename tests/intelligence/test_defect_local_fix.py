@@ -249,9 +249,9 @@ def test_the_heartbeat_time_is_read_by_name() -> None:
             return type("R", (), {"status_code": 200, "json": lambda self: body})()
 
     session = Metadata()
-    written = BucketChannel("bucket", session).written(agent_heartbeat("KIOSK repo"))
+    written = BucketChannel("bucket", session).written(agent_heartbeat("demo repo"))
 
-    assert session.url.endswith("/o/fix-agents%2FKIOSK_repo.json")
+    assert session.url.endswith("/o/fix-agents%2Fdemo_repo.json")
     assert session.params == {"fields": "updated"}
     assert written is not None and written.isoformat().startswith("2026-11-28T15:05:16")
 

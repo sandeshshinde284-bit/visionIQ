@@ -72,14 +72,14 @@ def test_the_repository_address_is_built_from_org_project_and_repository() -> No
 
 
 POLICY = """{
-  // comment lines and trailing commas are allowed, as the API allows them
+  // comments and trailing commas are allowed, as the API allows them
   "policy_revision": "2026-11-16-active",
-  "organization_url": "https://dev.azure.com/contoso/",
+  "organization_url": "https://dev.azure.com/contoso/", /* a // inside a string stays */
   "projects": [
     {
       "project": "Demo Project",
       "repository_id": "demo-repo",
-      "branch": "release_copy",
+      "branch": "release_copy", // inline
     },
   ],
 }"""

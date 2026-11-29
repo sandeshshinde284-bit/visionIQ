@@ -637,7 +637,7 @@ def _subject(text: str, limit: int = 72) -> str:
 NO_TARGET_BRANCH = "No pull request was drafted: the run has no target branch."
 
 
-def _target_branch(request: FixRequest, repo: RepositoryPolicy | None) -> str | None:
+def resolve_target_branch(request: FixRequest, repo: RepositoryPolicy | None) -> str | None:
     """The pickup branch; the fix policy's only for requests without one."""
     if request.target_branch:
         return request.target_branch
@@ -1154,7 +1154,8 @@ class _FixRun:
             progress.record(
                 "no_machine_listening",
                 "developer_machine",
-                "failed",
+                # No heartbeat at all may be an older agent, so not a failure.
+                "failed" if silent >= 0 else "done",
                 silent_minutes=silent if silent >= 0 else None,
             )
             _log().warning("fix_no_machine_listening", silent_minutes=silent)
@@ -3953,9 +3954,10 @@ class _FixRun:
             and self.patch is not None
             and self.patch.policy_status == "PASS"
         )
-        target_branch = _target_branch(request, repo) if draft else None
+        target_branch = resolve_target_branch(request, repo) if draft else None
         if draft and target_branch is None:
-            self.limitations.append(NO_TARGET_BRANCH)
+            # First, so the cut to MAX_LIMITATIONS keeps it.
+            self.limitations.insert(0, NO_TARGET_BRANCH)
         calls = self.ledger.calls
         result = FixResult(
             fix_id=uuid.uuid4(),

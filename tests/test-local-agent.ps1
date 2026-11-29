@@ -422,7 +422,7 @@ $supervisorScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-ag
 Check ($supervisorScript -match 'SupervisorPid = \$PID' -and $supervisorScript -match 'supervisor started \(process \$PID\)') 'the supervisor passes its process id and logs its start'
 
 # The heartbeat the cloud reads.
-Check ((Get-HeartbeatName 'KIOSK repo/x') -eq 'fix-agents/KIOSK_repo_x.json') 'the heartbeat name uses the service''s rule'
+Check ((Get-HeartbeatName 'demo repo/x') -eq 'fix-agents/demo_repo_x.json') 'the heartbeat name uses the service''s rule'
 $service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
 Check ($service -match 'AGENT_PREFIX = "fix-agents/"' -and $service -match "\[\^A-Za-z0-9\._-\]") 'the agent and the service name heartbeats the same way'
 $idDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))

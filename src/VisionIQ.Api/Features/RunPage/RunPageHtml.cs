@@ -207,7 +207,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   function onMachine(r) { return ((r && r.facts) || {}).on === "developer_machine"; }
   function silence(r) {
     var m = ((r && r.facts) || {}).silent_minutes;
-    return (m == null ? "none has ever checked in" : "none has checked in for " + m + " min") + " (is the agent running and signed in to gcloud?)";
+    return m == null ? "no heartbeat yet (an older agent writes none and may still take the task)"
+      : "none has checked in for " + m + " min (is the agent running and signed in to gcloud?)";
   }
 
   function label(r) {
@@ -241,7 +242,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "fix_committed": return "Change committed to a branch";
       case "fix_tested": return (failed ? "The new test still fails with the change" : "The new test passes with the change") + (onMachine(r) ? " (reported by the developer machine)" : "");
       case "machine_busy": return "The developer machine is busy with another fix; this one is next";
-      case "no_machine_listening": return "No developer machine is listening: " + silence(r);
+      case "no_machine_listening": return (((r.facts || {}).silent_minutes == null) ? "Developer machine: " : "No developer machine is listening: ") + silence(r);
       case "fix_held": return "Fix held for an engineer: the second-pass review found " + count(f.problems, "problem") + "; no pull request";
       case "regression_checked": return "Related tests: " + words(f.outcome);
       case "suite_checked": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + ")";
@@ -313,7 +314,9 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       status(pull || !noPull ? "ok" : "warn", "Finished", pull ? "Draft pull request " + pull + " opened" : heldFix ? "The fix was held for an engineer; no pull request was opened" : noPull ? "No pull request was opened" : "The run is complete");
     } else if (waiting) {
       var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - Date.now()) / 60000));
-      status(silent ? "warn" : "live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : "") +
+      // Warn only for a stale heartbeat; none at all may be an older agent.
+      var stale = silent && (silent.facts || {}).silent_minutes != null;
+      status(stale ? "warn" : "live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : "") +
         (silent ? "; " + silence(silent) : busy ? "; it is busy with another fix and starts this one next" : ""));
     } else {
       status("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start");

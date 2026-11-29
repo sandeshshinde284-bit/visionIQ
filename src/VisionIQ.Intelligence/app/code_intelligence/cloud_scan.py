@@ -32,16 +32,23 @@ from app.logging_config import configure_from_environment
 FETCH_FAILED = 3
 
 _BRANCH = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
-_COMMENT_LINE = re.compile(r"^\s*//.*$", re.MULTILINE)
-_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+# Comments and trailing commas outside strings, which the API's parser allows.
+_STRING = r'("(?:\\.|[^"\\])*")'
+_COMMENT = re.compile(_STRING + r"|//[^\n]*|/\*.*?\*/", re.DOTALL)
+_TRAILING_COMMA = re.compile(_STRING + r"|,(\s*[}\]])")
+
+
+def _plain_json(text: str) -> str:
+    text = _COMMENT.sub(lambda m: m.group(1) or "", text)
+    return _TRAILING_COMMA.sub(lambda m: m.group(1) or m.group(2), text)
 
 
 def scan_target(policy_text: str) -> tuple[str, str, str]:
     """(project, repository_id, branch) of the pickup policy's single project.
 
-    Parsed as the API parses it: comment lines and trailing commas allowed, branch required.
+    Parsed as the API parses it: comments and trailing commas allowed, branch required.
     """
-    text = _TRAILING_COMMA.sub(r"\1", _COMMENT_LINE.sub("", policy_text))
+    text = _plain_json(policy_text)
     try:
         projects = json.loads(text).get("projects") or []
     except (ValueError, AttributeError) as error:

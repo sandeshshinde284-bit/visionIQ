@@ -43,11 +43,13 @@ from app.defect.generate import MAX_CHANGES, Declined, clean
 from app.defect.pipeline import (
     MAX_DIFF_CHARS,
     MAX_LIMITATIONS,
+    NO_TARGET_BRANCH,
     REPOSITORY_NOT_CONFIGURED,
     SCOPE_NOT_RESOLVED,
     TICKET_NOT_READABLE,
     FixOutcome,
     FixSettings,
+    resolve_target_branch,
 )
 from app.defect.policy import DefectPolicy, RepositoryPolicy, matches
 from app.defect.schema import (
@@ -338,7 +340,7 @@ class _StarterRun:
                 "(starter_pr.enabled in the fix policy).",
             )
         self.repo = repo
-        self.target_branch = request.target_branch or repo.target_branch or ""
+        self.target_branch = resolve_target_branch(request, repo) or ""
         ticket = self.sources.load_ticket(request.ticket.project, request.ticket.id)
         if ticket is None:
             return self._none(
@@ -644,6 +646,9 @@ class _StarterRun:
         calls = self.ledger.calls
         guidance = self.guidance
         total_ms = int((self.clock() - self.started) * 1000)
+        draft = verdict == "INCONCLUSIVE" and head is not None and guidance is not None
+        if draft and not self.target_branch:
+            self.limitations.insert(0, NO_TARGET_BRANCH)
         result = FixResult(
             fix_id=uuid.uuid4(),
             run_id=request.run_id,
@@ -691,12 +696,7 @@ class _StarterRun:
             policy_revision=self.policy.revision if self.policy else None,
             timings=Timings(fix_ms=total_ms, total_ms=total_ms),
         )
-        if (
-            verdict == "INCONCLUSIVE"
-            and head is not None
-            and guidance is not None
-            and self.target_branch
-        ):
+        if draft and self.target_branch:
             items = {item.advice_id: item for item in guidance.items}
             result = result.model_copy(
                 update={

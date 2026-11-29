@@ -493,7 +493,9 @@ prepare-defect-sandbox:
       TARGET=$(python3 -c 'import json, os, re, sys
       repos = [r for r in json.load(open("defect-policy.json"))["repositories"] if r.get("runner", {}).get("job") == os.environ["SANDBOX_JOB"]]
       repos or sys.exit("no repository in the DEFECT policy uses job " + os.environ["SANDBOX_JOB"])
-      text = re.sub(r",(\s*[}\]])", r"\1", re.sub(r"(?m)^\s*//.*$", "", open("pickup-policy.json").read()))
+      s = r"(\"(?:\\.|[^\"\\])*\")"
+      text = re.sub(s + r"|//[^\n]*|/\*.*?\*/", lambda m: m.group(1) or "", open("pickup-policy.json").read(), flags=re.S)
+      text = re.sub(s + r"|,(\s*[}\]])", lambda m: m.group(1) or m.group(2), text)
       branches = [p.get("branch") for p in json.loads(text)["projects"] if p.get("repository_id") == repos[0]["repository_id"]]
       branches and branches[0] or sys.exit("no pickup policy branch for repository " + repos[0]["repository_id"])
       print(repos[0]["source"], branches[0])')

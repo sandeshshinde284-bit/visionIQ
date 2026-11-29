@@ -95,9 +95,16 @@ public sealed class FixPullRequestPublisher(
 
         // Only the run's pickup branch; older runs without one use the current pickup branch.
         var expectedBranch = pending.TargetBranch ?? PickupBranch(policy, pending.ProjectId);
-        if (expectedBranch is null || !string.Equals(draft.TargetBranch, expectedBranch, StringComparison.Ordinal))
+        if (expectedBranch is null)
         {
-            FixLog.TargetBranchMismatch(logger, pending.RunId, draft.TargetBranch, expectedBranch ?? "unknown");
+            FixLog.TargetBranchUnknown(logger, pending.RunId, pending.ProjectId);
+            await FailAsync(pending.RunId, "target_branch_unknown", cancellationToken);
+            return;
+        }
+
+        if (!string.Equals(draft.TargetBranch, expectedBranch, StringComparison.Ordinal))
+        {
+            FixLog.TargetBranchMismatch(logger, pending.RunId, draft.TargetBranch, expectedBranch);
             await FailAsync(pending.RunId, "target_branch_mismatch", cancellationToken);
             return;
         }
@@ -470,6 +477,9 @@ internal static partial class FixLog
 
     [LoggerMessage(EventId = 690, Level = LogLevel.Warning, Message = "Run {RunId}: pull request target {TargetBranch} is not the run's branch {RunBranch}; not opened")]
     public static partial void TargetBranchMismatch(ILogger logger, Guid runId, string targetBranch, string runBranch);
+
+    [LoggerMessage(EventId = 693, Level = LogLevel.Warning, Message = "Run {RunId}: no target branch is recorded and project {ProjectId} is not in the pickup policy; not opened")]
+    public static partial void TargetBranchUnknown(ILogger logger, Guid runId, string projectId);
 
     [LoggerMessage(EventId = 691, Level = LogLevel.Information, Message = "Target branch {TargetBranch} moved from base {BaseSha} to {HeadSha}; the base is still in its history")]
     public static partial void TargetAdvanced(ILogger logger, string targetBranch, string baseSha, string headSha);
