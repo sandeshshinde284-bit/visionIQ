@@ -23,7 +23,7 @@
       // Repository and branch the brief analyses; the branch head is resolved in ADO at pickup.
       "repository_id": "demo-repo",
       "branch": "main",
-      // Historical mode is reserved for benchmark runs; currently blocked until isolation is complete.
+      // Historical mode is for benchmarks only; enable after dedicated runner isolation is verified.
       "historical_isolation": false,
       // Optional: pin the commit instead of resolving the branch (useful locally without ADO access).
       "base_commit_sha": "0123456789abcdef0123456789abcdef01234567",
