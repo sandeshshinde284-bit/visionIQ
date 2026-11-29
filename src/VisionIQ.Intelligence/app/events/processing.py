@@ -49,6 +49,7 @@ class EventContext:
     # STARTER_PIPELINE_ENABLED: accepted deep requests of an ENHANCEMENT ticket are answered by
     # the same worker with a starter scaffold (ENH-02).
     starter_pipeline_enabled: bool = False
+    historical_execution_enabled: bool = False
 
 
 Handler = Callable[[psycopg.Connection, EventEnvelope, EventContext], None]
@@ -85,9 +86,13 @@ def handle_analysis_requested(
     is not set up to do is answered BLOCKED now."""
     request = AnalysisRequestedV1.model_validate(envelope.data)
     blocked: str | None
-    # Fail closed until retrieval, task handover and agent restrictions are integrated.
-    # A historical request must never silently run with unrestricted present-day evidence.
-    if request.history_cutoff is not None or request.parent_brief_run_id is not None:
+    historical = request.history_cutoff is not None
+    if historical and (
+        not context.historical_execution_enabled
+        or request.history_cutoff > envelope.occurred_at
+        or request.ticket_kind != "defect"
+        or (request.analysis_mode == "deep" and request.parent_brief_run_id is None)
+    ):
         blocked = HISTORICAL_ISOLATION_NOT_READY
     elif request.analysis_mode != "brief" and request.ticket_kind == "enhancement":
         blocked = None if context.starter_pipeline_enabled else STARTER_PIPELINE_DISABLED
