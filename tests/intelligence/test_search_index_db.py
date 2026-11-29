@@ -16,6 +16,7 @@ from psycopg.conninfo import make_conninfo  # noqa: E402
 
 from app.knowledge import search, snapshots  # noqa: E402
 from app.knowledge.embeddings import HashingEmbedder  # noqa: E402
+from app.knowledge.historical import HistoricalCodeScope  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("VISIONIQ_DB_INTEGRATION") != "1",
@@ -65,7 +66,10 @@ class Corpus:
         self.scope = f"ado-project:https://dev.azure.com/t{uuid.uuid4().hex[:10]}/Payments"
         self.archive: dict[str, bytes] = {}
 
-    def add(self, kind, record, *, verified=True, revision="1", deleted=False, raw=None):
+    def add(
+        self, kind, record, *, verified=True, revision="1", deleted=False, raw=None,
+        source_url="https://dev.azure.com/x/item", metadata=None,
+    ):
         item = hashlib.sha256(f"{self.scope}|{kind}|{record.get('id')}".encode()).hexdigest()
         body = raw if raw is not None else json.dumps(record).encode()
         uri = f"mem://{item}/{revision}"
@@ -94,11 +98,13 @@ class Corpus:
                 "retrieved_under_principal, redacted_payload, redaction_version, "
                 "normalizer_version, raw_snapshot_uri, "
                 "archive_status, acl_verified, acl_principals) VALUES (%s, %s, now(), now(), %s, "
-                "'https://dev.azure.com/x/item', 't', '{}', 'v', 'v', %s, 'ARCHIVED', %s, %s)",
+                "%s, 't', %s, 'v', 'v', %s, 'ARCHIVED', %s, %s)",
                 (
                     item,
                     revision,
                     hashlib.sha256(body).hexdigest(),
+                    source_url,
+                    json.dumps(metadata or {}),
                     uri,
                     verified,
                     json.dumps([self.scope]),
@@ -269,3 +275,46 @@ def test_services_can_use_pgvector_but_never_create_in_public(role) -> None:
         ).fetchone()
         assert (usage, create) == (True, False)
         assert conn.execute("SELECT '[1,0]'::vector <=> '[0,1]'::vector").fetchone()[0] == 1.0
+
+
+def test_historical_retrieval_excludes_future_content_and_nonancestor_commits() -> None:
+    corpus = Corpus()
+    repo_url = "https://dev.azure.com/x/Payments/_git/demo"
+    old = corpus.add(
+        "work_item_current",
+        {**BUG, "description": "barcode retry old evidence",
+         "comments": [{"text": "barcode retry leaked human answer"}]},
+    )
+    ancestor = "a" * 40
+    ancestor_item = corpus.add(
+        "commit", {"id": ancestor, "commitId": ancestor, "comment": "barcode retry old change"},
+        source_url=f"{repo_url}/commit/{ancestor}",
+    )
+    unrelated = "b" * 40
+    unrelated_item = corpus.add(
+        "commit", {"id": unrelated, "commitId": unrelated, "comment": "barcode retry other branch"},
+        source_url=f"{repo_url}/commit/{unrelated}",
+    )
+    with psycopg.connect(_conninfo("INTELLIGENCE")) as conn:
+        cutoff = conn.execute("SELECT now()").fetchone()[0]
+    future = corpus.add(
+        "work_item_current",
+        {**BUG, "id": 987, "description": "barcode retry human solution"},
+    )
+    corpus.index()
+    code = HistoricalCodeScope(repo_url, (ancestor,))
+    with psycopg.connect(_conninfo("INTELLIGENCE")) as conn:
+        normal = search.keyword(conn, "barcode retry", [corpus.scope], limit=50)
+        historical = search.keyword(
+            conn, "barcode retry", [corpus.scope], limit=50,
+            history_cutoff=cutoff, historical_code=code,
+        )
+        vectors = search.vector(
+            conn, HashingEmbedder(), "barcode retry", [corpus.scope], limit=50,
+            history_cutoff=cutoff, historical_code=code,
+        )
+    assert future in {hit.item_key for hit in normal}
+    for hits in (historical, vectors):
+        assert {old, ancestor_item} <= {hit.item_key for hit in hits}
+        assert not {future, unrelated_item} & {hit.item_key for hit in hits}
+        assert all("leaked human answer" not in hit.content for hit in hits)
