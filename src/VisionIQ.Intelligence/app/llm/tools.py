@@ -17,7 +17,7 @@ import structlog
 
 from app.knowledge import retrieval, snapshots
 from app.knowledge.embeddings import Embedder
-from app.knowledge.historical import ELIGIBLE_CHUNK_SQL, validate_cutoff
+from app.knowledge.historical import ELIGIBLE_CHUNK_SQL, HistoricalCodeScope, code_parameters, validate_cutoff
 
 TOOL_SEARCH = "retrieval.search"
 TOOL_FETCH = "evidence.fetch_authorized_source"
@@ -66,11 +66,13 @@ class KnowledgeTools:
         scopes: Sequence[str],
         live_check: Callable[[str], bool],
         history_cutoff: datetime | None = None,
+        historical_code: HistoricalCodeScope | None = None,
     ) -> None:
         self._connect = connect
         self._embedder = embedder
         self._scopes = [scope for scope in scopes if scope]
         self._live_check = live_check
+        self._historical_code = historical_code
         self._history_cutoff = (
             validate_cutoff(history_cutoff) if history_cutoff is not None else None
         )
@@ -88,7 +90,7 @@ class KnowledgeTools:
             limit=limit,
             exclude=exclude,
             **(
-                {"history_cutoff": self._history_cutoff}
+                {"history_cutoff": self._history_cutoff, "historical_code": self._historical_code}
                 if self._history_cutoff is not None else {}
             ),
         )
@@ -111,7 +113,7 @@ class KnowledgeTools:
                     "key": item_key,
                     "limit": max_chunks + 1,
                     **(
-                        {"history_cutoff": self._history_cutoff}
+                        {"history_cutoff": self._history_cutoff, **code_parameters(self._historical_code)}
                         if self._history_cutoff is not None else {}
                     ),
                 },
