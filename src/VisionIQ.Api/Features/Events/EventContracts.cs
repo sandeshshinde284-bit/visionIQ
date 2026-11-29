@@ -16,7 +16,9 @@ public sealed record AnalysisRequestedV1(
     // brief or enhancement guidance. Optional in the contract: an event without it is a defect, as before.
     string TicketKind = AnalysisRequestedV1.Defect,
     // Pickup branch; optional because older events have none.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetBranch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetBranch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? HistoryCutoff = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ParentBriefRunId = null)
 {
     public const string Defect = "defect";
 
