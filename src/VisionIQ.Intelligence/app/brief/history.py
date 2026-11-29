@@ -16,7 +16,7 @@ import psycopg
 
 from app.brief.guidance import Dependents
 from app.knowledge.embeddings import Embedder
-from app.knowledge.historical import HistoricalCodeScope, validate_cutoff
+from app.knowledge.historical import HistoricalCodeScope, code_parameters, validate_cutoff
 from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.retrieval import _READABLE, EvidenceBundle
 from app.llm.tools import KnowledgeTools
@@ -179,6 +179,57 @@ FIX_PATHS_SQL = f"""
 SELECT t.item_key, cs.paths[1:40]
 {_FIX_JOIN}
   AND t.item_key = ANY(%(keys)s)
+"""
+
+# Historical fix relationships are deliberately more restrictive than present-day
+# relationships. A later refresh/review cannot prove what an earlier link said.
+# Use a recorded merge SHA, never a guessed PR commit-message convention.
+HISTORICAL_FIX_ROWS_SQL = f"""
+SELECT DISTINCT ON (t.item_key, cs.fix_kind, cs.fix_id)
+       l.ticket_id, t.item_key, cs.fix_kind, cs.fix_id,
+       l.source_classification, cs.paths[1:200],
+       CASE WHEN cs.fix_kind = 'commit' THEN lower(cs.fix_id)
+            ELSE lower(fr.redacted_payload ->> 'mergeCommitId') END AS landed_sha,
+       fr.source_updated_at
+{_FIX_JOIN.replace("WHERE l.source_classification", """
+JOIN evidence.source_items AS fi
+  ON fi.item_key = cs.provenance_item_key AND fi.deleted_at IS NULL
+JOIN evidence.source_revisions AS fr
+  ON fr.item_key = fi.item_key AND fr.provider_revision_id = fi.latest_revision_id
+WHERE l.source_classification""")}
+  AND fi.provider = 'azure_devops'
+  AND fi.source_instance = cs.source_instance AND fi.project_id = cs.project_id
+  AND fi.repository_id = cs.repository_id AND fi.external_id = cs.fix_id
+  AND fr.acl_verified AND fr.acl_principals ?| %(scopes)s
+  AND %(history_repo_url)s <> ''
+  AND lower(left(fr.source_url, length(%(history_repo_url)s) + 1))
+        = lower(%(history_repo_url)s || '/')
+  AND l.first_seen_at <= %(history_cutoff)s AND l.last_seen_at <= %(history_cutoff)s
+  AND cs.observed_at <= %(history_cutoff)s
+  AND r.source_updated_at <= %(history_cutoff)s AND r.observed_at <= %(history_cutoff)s
+  AND fr.source_updated_at <= %(history_cutoff)s
+  AND fr.source_updated_at >= %(history_cutoff)s - make_interval(days => %(window)s)
+  AND jsonb_array_length(l.revert_commit_shas) = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM evidence.ticket_fix_reviews AS later
+      WHERE later.association_key = l.association_key AND later.recorded_at > %(history_cutoff)s)
+  AND (
+      (cs.fix_kind = 'commit' AND fi.kind = 'commit'
+       AND lower(cs.fix_id) = ANY(%(history_ancestors)s::text[]))
+      OR (cs.fix_kind = 'pull_request' AND fi.kind = 'pull_request'
+          AND fr.redacted_payload ->> 'status' = 'completed'
+          AND fr.redacted_payload ->> 'closedDate' IS NOT NULL
+          AND fr.observed_at <= %(history_cutoff)s
+          AND lower(fr.redacted_payload ->> 'mergeCommitId') = ANY(%(history_ancestors)s::text[]))
+  )
+  AND (%(self)s = '' OR t.item_key <> %(self)s)
+  AND (NOT %(filter_keys)s OR t.item_key = ANY(%(keys)s))
+  AND (NOT %(filter_paths)s OR EXISTS (
+      SELECT 1 FROM unnest(cs.paths) AS p(path)
+      WHERE (CASE WHEN %(file_names)s THEN lower(regexp_replace(p.path, '^.*/', ''))
+                  ELSE lower(ltrim(replace(p.path, chr(92), '/'), '/')) END) = ANY(%(files)s)))
+ORDER BY t.item_key, cs.fix_kind, cs.fix_id, l.source_classification = 'explicit' DESC
+LIMIT 200
 """
 
 HOTSPOTS_SQL = """
@@ -383,10 +434,34 @@ class PostgresBriefSources:
     def search(self, query: str, exclude: Sequence[str], limit: int) -> EvidenceBundle:
         return self._tools.search(query, limit=limit, exclude=exclude)
 
+    def historical_fix_rows(
+        self, *, keys: Sequence[str] = (), files: Sequence[str] = (),
+        self_key: str = "", window_days: int = 36500, file_names: bool = False,
+    ) -> list:
+        if self._history_cutoff is None or self._historical_code is None or not self._scopes:
+            return []
+        if not keys and not files:
+            return []
+        with self._connect() as connection:
+            return connection.execute(
+                HISTORICAL_FIX_ROWS_SQL,
+                {
+                    "scopes": self._scopes,
+                    "history_cutoff": self._history_cutoff,
+                    **code_parameters(self._historical_code),
+                    "keys": list(keys), "files": list(files), "self": self_key,
+                    "filter_keys": bool(keys), "filter_paths": bool(files),
+                    "file_names": file_names, "window": window_days,
+                },
+            ).fetchall()
+
     def changed_files(self, tickets: Sequence[str]) -> dict[str, tuple[str, ...]]:
         fix_paths: dict[str, tuple[str, ...]] = {}
-        # Current links can name fixes added after the historical cutoff.
-        if self._history_cutoff is not None or not tickets or not self._scopes:
+        if not tickets or not self._scopes:
+            return fix_paths
+        if self._history_cutoff is not None:
+            for _, key, _, _, _, paths, _, _ in self.historical_fix_rows(keys=tickets):
+                fix_paths[key] = tuple(sorted({*fix_paths.get(key, ()), *paths}))[:40]
             return fix_paths
         with self._connect() as connection:
             # nosemgrep: sqlalchemy-execute-raw-query
@@ -418,10 +493,17 @@ class PostgresBriefSources:
         return found
 
     def history(self, ticket: TicketText, files: Sequence[str], window_days: int) -> HistoryFacts:
-        # No reliable point-in-time link/revert/aggregate provenance yet. Unknown, not zero.
-        if self._history_cutoff is not None:
-            return HistoryFacts()
         names = sorted({name.lower() for name in files})
+        if self._history_cutoff is not None:
+            rows = self.historical_fix_rows(
+                files=names, self_key=ticket.item_key, window_days=window_days, file_names=True
+            )
+            fixes = tuple(
+                FixRecord(ticket_id, item_key, kind, fix_id, False, tuple(paths))
+                for ticket_id, item_key, kind, fix_id, _, paths, _, _ in rows
+            )
+            # Archived fixes can be cited, but coverage of historical activity is unknown.
+            return HistoryFacts(fixes=fixes)
         with self._connect() as connection:
             sweep = connection.execute(LATEST_SWEEP_SQL).fetchone()
             hotspots = (
