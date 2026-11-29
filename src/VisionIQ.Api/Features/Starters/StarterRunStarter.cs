@@ -36,7 +36,7 @@ public static class StarterRunStarter
             "       r.trigger_source, r.policy_revision, " +
             "       (SELECT o.payload -> 'data' ->> 'security_scope_id' FROM workflow.event_outbox o " +
             "        WHERE o.event_type = 'analysis.requested' AND o.payload ->> 'run_id' = r.run_id::text LIMIT 1), " +
-            "       r.target_branch " +
+            "       r.target_branch, r.history_cutoff " +
             "FROM workflow.analysis_runs r " +
             "WHERE r.run_id = $1 AND r.analysis_mode = 'brief' AND r.ticket_kind = 'enhancement' " +
             "  AND r.policy_revision IS NOT NULL",
@@ -53,7 +53,9 @@ public static class StarterRunStarter
                     new AnalysisRequestedV1(
                         reader.GetString(1), reader.GetString(2), reader.GetInt32(3), reader.GetString(4),
                         reader.GetString(5), AnalysisMode.Deep, reader.GetString(8), AnalysisRequestedV1.Enhancement,
-                        await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9)),
+                        await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
+                        await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetFieldValue<DateTimeOffset>(10),
+                        await reader.IsDBNullAsync(10, cancellationToken) ? null : guidanceRunId),
                     traceId,
                     await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6),
                     AnalysisRequestedV1.Enhancement,
