@@ -8,11 +8,21 @@ function Limit([string]$text, [int]$length) {
 
 # A fix task as VisionIQ writes it, or why it is not one. Found in review: base_sha went to
 # `git fetch` unchecked, so a task with '--upload-pack=...' ran a command on the laptop.
-function Test-TaskShape($task) {
+function Test-TaskShape($task, [bool]$historical = $false) {
     if (-not $task) { return 'the task could not be read' }
-    # Until the historical agent is released, never process historical tasks with this agent.
-    if ($null -ne $task.history_cutoff -or "$($task.task_version)" -eq '2') {
-        return 'historical isolation is not supported by this agent'
+    $version = "$($task.task_version)"
+    if ($historical) {
+        if ($version -ne '2' -or "$($task.history_cutoff)" -notmatch '(Z|[+-][0-9]{2}:[0-9]{2})$') {
+            return 'historical agent requires a version 2 task with a timezone-aware cutoff'
+        }
+        $cutoff = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse("$($task.history_cutoff)", [ref]$cutoff) -or $cutoff -gt [DateTimeOffset]::UtcNow) {
+            return 'invalid historical cutoff'
+        }
+    } elseif ($null -ne $task.history_cutoff -or $version -eq '2') {
+        return 'historical task requires the dedicated historical agent'
+    } elseif ($version -and $version -ne '1') {
+        return 'unsupported task version'
     }
     if ("$($task.run_id)" -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { return 'run_id is not a run id' }
     if ("$($task.base_sha)" -cnotmatch '^[0-9a-f]{40}$') { return 'base_sha is not a commit id' }
@@ -587,76 +597,23 @@ function Get-TaskSource($task) {
 # Marker on every comment VisionIQ posts (BriefCommentRenderer.MarkerPrefix).
 $VisionIqCommentMarker = 'visioniq-brief'
 
-# This machine's agent id, kept in the work folder so it survives restarts.
-# A cache key must bind the full validated source identity and baseline, not just a display name.
-# A task at an older SHA must never reuse an object database fetched at a newer SHA.
-function Get-TaskRepoCacheKey($task) {
-    $source = Get-TaskSource $task
-    if (-not $source) { throw 'Invalid task repository source' }
-    $sha = "$($task.base_sha)"
-    if ($sha -cnotmatch '^[0-9a-f]{40}
-    $file = Join-Path $workRoot 'agent-id.txt'
-    $id = if (Test-Path $file) { (Get-Content -Raw $file).Trim() } else { '' }
-    if ($id -notmatch '^[0-9a-f]{32}$') {
-        $id = [guid]::NewGuid().ToString('N')
-        [IO.File]::WriteAllText($file, $id)
+# Prove all objects fetched into the fresh Git database are reachable from the baseline.
+# Check before giving the worktree to Claude; even an unexpected extra blob is refused.
+function Test-HistoricalGitObjects([string]$repo, [string]$sha) {
+    if ("$sha" -cnotmatch '^[0-9a-f]{40}$') { return $false }
+    $reachable = @(& git -C $repo rev-list --objects --no-object-names $sha 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $reachable) { return $false }
+    $objects = @(& git -C $repo cat-file --batch-all-objects '--batch-check=%(objectname)' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $objects) { return $false }
+    $allowed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($object in $reachable) { [void]$allowed.Add("$object") }
+    foreach ($object in $objects) {
+        if (-not $allowed.Contains("$object")) { return $false }
     }
-    return $id
+    return $true
 }
 
-# The heartbeat's content: idle, or busy with a task (the cloud reads "state").
-function New-Heartbeat([string]$state, [string]$run, [string]$agentId = '') {
-    $beat = [ordered]@{ agent_id = $agentId; state = $state; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
-    if ($run) { $beat.run_id = $run }
-    return ($beat | ConvertTo-Json -Compress)
-}
-
-# One heartbeat for every agent, read by name (AGENT_HEARTBEAT in app/defect/local_fix.py): the
-# newest one wins.
-$HeartbeatName = 'fix-agents/heartbeat.json'
-
-# Same as MAX_FINDING_CHARS in app/defect/local_fix.py.
-$MaxFindingChars = 1500
-
-# Whether a task asks for the fix-quality policy. Only then does the agent run the second-pass
-# review and send the result fields that go with it: a service that does not ask cannot read them
-# yet (found in review: there was no safe order to update the agent and the service).
-function Test-QualityRequested($task) {
-    return -not [string]::IsNullOrWhiteSpace("$($task.quality_policy)")
-}
-
-# Where the read-only Azure DevOps token is kept for this Windows user: a file encrypted with DPAPI
-# (set-ado-token.ps1), not an environment variable that every program the user starts can read.
-function Get-AdoTokenPath {
-    return (Join-Path $env:LOCALAPPDATA 'VisionIQ\ado-read-token.dpapi')
-}
-
-# The token from that file, or '' when there is none or it cannot be decrypted.
-function Read-AdoTokenFile([string]$path) {
-    if (-not (Test-Path -LiteralPath $path)) { return '' }
-    try {
-        $secure = Get-Content -Raw -LiteralPath $path | ConvertTo-SecureString
-        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-        try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
-        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
-    } catch { return '' }
-}
-
-# Files an Azure DevOps attachment download may have left in the worktree (the MCP tool can save
-# into a folder; found in review: they would be taken as part of the fix). Only new files of these
-# kinds; a fix does not add screenshots or office documents.
-function Get-DownloadedFiles($changes) {
-    $kinds = '(?i)\.(png|jpe?g|gif|bmp|tiff?|webp|pdf|zip|7z|rar|docx?|xlsx?|pptx?|msg|eml)$'
-    return @($changes | Where-Object { $_.status -eq 'added' -and "$($_.path)" -match $kinds } | ForEach-Object { $_.path })
-}
-) { throw 'Invalid baseline SHA' }
-    $hash = [Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = [Text.Encoding]::UTF8.GetBytes("$source`n$sha")
-        return ([BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant())
-    } finally { $hash.Dispose() }
-}
-
+# This machine's agent id, kept in the work folder so it survives restarts.
 function Get-AgentId([string]$workRoot) {
     $file = Join-Path $workRoot 'agent-id.txt'
     $id = if (Test-Path $file) { (Get-Content -Raw $file).Trim() } else { '' }
