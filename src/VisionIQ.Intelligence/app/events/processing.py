@@ -64,6 +64,7 @@ PIPELINE_DISABLED = "analysis_pipeline_disabled"
 DEEP_ANALYSIS_NOT_IMPLEMENTED = "deep_analysis_not_implemented"
 # A deep request for an enhancement asks for a starter scaffold (ENH-02), never for a fix.
 STARTER_PIPELINE_DISABLED = "starter_pipeline_disabled"
+HISTORICAL_ISOLATION_NOT_READY = "historical_isolation_not_ready"
 
 _INSERT_REQUEST = (
     "INSERT INTO knowledge.analysis_requests (run_id, event_id, tenant_id, project_id, "
@@ -84,7 +85,11 @@ def handle_analysis_requested(
     is not set up to do is answered BLOCKED now."""
     request = AnalysisRequestedV1.model_validate(envelope.data)
     blocked: str | None
-    if request.analysis_mode != "brief" and request.ticket_kind == "enhancement":
+    # Fail closed until retrieval, task handover and agent restrictions are integrated.
+    # A historical request must never silently run with unrestricted present-day evidence.
+    if request.history_cutoff is not None or request.parent_brief_run_id is not None:
+        blocked = HISTORICAL_ISOLATION_NOT_READY
+    elif request.analysis_mode != "brief" and request.ticket_kind == "enhancement":
         blocked = None if context.starter_pipeline_enabled else STARTER_PIPELINE_DISABLED
     elif request.analysis_mode != "brief":
         blocked = None if context.defect_pipeline_enabled else DEEP_ANALYSIS_NOT_IMPLEMENTED
