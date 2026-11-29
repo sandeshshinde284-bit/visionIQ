@@ -64,7 +64,8 @@ ELIGIBLE_CHUNK_SQL = """
                       OR (i.kind = 'pull_request'
                           AND c.section = 'Description'
                           AND r.redacted_payload ->> 'status' = 'completed'
-                          AND r.redacted_payload ->> 'closedDate' IS NOT NULL
+                          AND (r.redacted_payload ->> 'closedDate')::timestamptz
+                              <= %(history_cutoff)s
                           AND lower(r.redacted_payload ->> 'mergeCommitId')
                               = ANY(%(history_ancestors)s::text[])
                           AND r.observed_at <= %(history_cutoff)s)
