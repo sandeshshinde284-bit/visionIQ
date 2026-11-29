@@ -227,6 +227,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved.brief_pipeline_enabled,
         resolved.defect_pipeline_enabled,
         resolved.starter_pipeline_enabled,
+        historical_execution_enabled=bool(
+            resolved.historical_execution_enabled
+            and resolved.historical_fix_task_bucket
+            and resolved.historical_fix_task_bucket != resolved.defect_fix_task_bucket
+            and resolved.defect_fix_mode == "local"
+        ),
     )
     app.state.event_processor = PostgresEventProcessor(resolved, app.state.event_context)
     app.dependency_overrides[get_settings] = lambda: resolved
