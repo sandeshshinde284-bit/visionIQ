@@ -300,6 +300,30 @@ def _fetch_commit(
     )
 
 
+def _fetch_historical(root: Path, source: str, base_sha: str, credentials: Mapping[str, str]) -> None:
+    """Fetch only the pinned baseline and its ancestors, without tags, caches or fallback."""
+    run_git(root, ["init", "--quiet", "candidate"])
+    candidate = root / "candidate"
+    run_git(
+        candidate,
+        ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", source, base_sha],
+        extra_environment=credentials,
+        timeout_seconds=GIT_NETWORK_TIMEOUT_SECONDS,
+    )
+    reachable = set(
+        run_git(candidate, ["rev-list", "--objects", "--no-object-names", base_sha]).splitlines()
+    )
+    objects = set(
+        run_git(
+            candidate, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]
+        ).splitlines()
+    )
+    if base_sha not in reachable or not objects or not objects <= reachable:
+        raise WorkspaceError("historical_git_objects_unverified")
+    if run_git(candidate, ["rev-parse", "--is-shallow-repository"]).strip() != "false":
+        raise WorkspaceError("historical_git_objects_unverified")
+
+
 def _remove_readonly(function, path, _error) -> None:
     os.chmod(path, stat.S_IWRITE)  # git marks pack files read-only on Windows
     function(path)
@@ -591,7 +615,10 @@ def prepare(
         try:
             credentials = clone_credentials(source, access_token, organization_url)
             fetched = False
-            if fetch == "commit":
+            if fetch == "historical":
+                _fetch_historical(root, source, base_sha, credentials)
+                fetched = True
+            elif fetch == "commit":
                 try:
                     _fetch_commit(root, source, base_sha, credentials, cache_dir)
                     fetched = True
