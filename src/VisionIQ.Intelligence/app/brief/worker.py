@@ -270,8 +270,8 @@ class AnalysisWorker:
             progress.record("brief_started", "intelligence", attempt=claimed.attempt)
             try:
                 sources = self._sources_for(claimed.security_scope_id)
-                event_data = AnalysisRequestedV1.model_validate(claimed.event.data)
-                if event_data.history_cutoff is not None:
+                if claimed.event.data.get("history_cutoff") is not None:
+                    event_data = AnalysisRequestedV1.model_validate(claimed.event.data)
                     bind = getattr(sources, "for_historical_run", None)
                     if bind is None:
                         raise RuntimeError("Historical source reader unavailable")
