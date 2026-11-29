@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -16,6 +17,7 @@ import structlog
 
 from app.knowledge import retrieval, snapshots
 from app.knowledge.embeddings import Embedder
+from app.knowledge.historical import ELIGIBLE_CHUNK_SQL, validate_cutoff
 
 TOOL_SEARCH = "retrieval.search"
 TOOL_FETCH = "evidence.fetch_authorized_source"
@@ -63,11 +65,15 @@ class KnowledgeTools:
         embedder: Embedder,
         scopes: Sequence[str],
         live_check: Callable[[str], bool],
+        history_cutoff: datetime | None = None,
     ) -> None:
         self._connect = connect
         self._embedder = embedder
         self._scopes = [scope for scope in scopes if scope]
         self._live_check = live_check
+        self._history_cutoff = (
+            validate_cutoff(history_cutoff) if history_cutoff is not None else None
+        )
 
     def search(
         self, query: str, limit: int = 10, exclude: Sequence[str] = ()
@@ -81,6 +87,10 @@ class KnowledgeTools:
             self._live_check,
             limit=limit,
             exclude=exclude,
+            **(
+                {"history_cutoff": self._history_cutoff}
+                if self._history_cutoff is not None else {}
+            ),
         )
 
     def fetch_authorized_source(self, item_key: str, max_chunks: int = 12) -> SourceText | None:
@@ -92,12 +102,18 @@ class KnowledgeTools:
             if served is None:
                 return None
             rows = connection.execute(
-                FETCH_SQL,
+                FETCH_SQL.replace(
+                    "ORDER BY c.chunk_index", f"AND ({ELIGIBLE_CHUNK_SQL})\nORDER BY c.chunk_index"
+                ) if self._history_cutoff is not None else FETCH_SQL,
                 {
                     "snapshot": served[0],
                     "scopes": self._scopes,
                     "key": item_key,
                     "limit": max_chunks + 1,
+                    **(
+                        {"history_cutoff": self._history_cutoff}
+                        if self._history_cutoff is not None else {}
+                    ),
                 },
             ).fetchall()
         if not rows:
@@ -106,6 +122,52 @@ class KnowledgeTools:
         rows = rows[:max_chunks]
         first = rows[0][1]
         title = first.split("\n", 1)[0]
+        text = "\n\n".join(_body(content) for _, content, _, _, _ in rows)
+        return SourceText(item_key, rows[0][4], title, text, rows[0][2], rows[0][3], truncated)
+
+    def fetch_benchmark_ticket(
+        self, item_key: str, revision: int, max_chunks: int = 12
+    ) -> SourceText | None:
+        """Read the explicitly approved task input, not the later ticket discussion.
+
+        The operator must supply a sanitized benchmark ticket. This permits only its
+        captured native work-item revision and approved fields, even when created after
+        the cutoff. A different revision or stale content hash never substitutes for it.
+        This method is deliberately not available through model tool dispatch.
+        """
+        if self._history_cutoff is None or not self._scopes or not self._live_check(item_key):
+            return None
+        with self._connect() as connection:
+            served = snapshots.current(connection)
+            if served is None:
+                return None
+            rows = connection.execute(
+                FETCH_SQL.replace(
+                    "ORDER BY c.chunk_index",
+                    """AND i.kind = 'work_item_current'
+                    AND c.provider_revision_id = r.provider_revision_id
+                    AND split_part(r.provider_revision_id, '#', 1) = %(revision)s
+                    AND c.section IN ('Description', 'Repro steps', 'Acceptance criteria')
+                    AND EXISTS (
+                        SELECT 1 FROM knowledge.index_entries AS e
+                        WHERE e.entry_key = c.entry_key AND e.item_key = i.item_key
+                          AND e.provider_revision_id = r.provider_revision_id
+                          AND e.source_content_sha256 = r.content_sha256)
+                    ORDER BY c.chunk_index""",
+                ),
+                {
+                    "snapshot": served[0],
+                    "scopes": self._scopes,
+                    "key": item_key,
+                    "revision": str(revision),
+                    "limit": max_chunks + 1,
+                },
+            ).fetchall()
+        if not rows:
+            return None
+        truncated = len(rows) > max_chunks
+        rows = rows[:max_chunks]
+        title = rows[0][1].split("\n", 1)[0]
         text = "\n\n".join(_body(content) for _, content, _, _, _ in rows)
         return SourceText(item_key, rows[0][4], title, text, rows[0][2], rows[0][3], truncated)
 
