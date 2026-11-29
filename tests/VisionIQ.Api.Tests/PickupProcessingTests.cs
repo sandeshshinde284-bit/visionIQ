@@ -54,6 +54,32 @@ public sealed class PickupProcessingTests
     }
 
     [Fact]
+    public async Task Historical_pickup_uses_the_exact_pinned_commit_date()
+    {
+        var store = new FakePickupStore();
+        await store.RecordAsync(Pickup(), default);
+        var historical = Policy with { Projects = Policy.Projects.Select(p => p with { HistoricalIsolation = true }).ToList() };
+        var commits = new FakeAdo { CommitDate = Now.AddDays(-30) };
+        await new PickupProcessor(store, commits, historical, Eventing, NullLogger.Instance).ProcessPendingAsync();
+
+        Assert.Equal(Now.AddDays(-30), Assert.Single(store.Runs).Data.HistoryCutoff);
+        Assert.Equal(Sha, commits.DatedCommit);
+    }
+
+    [Fact]
+    public async Task Historical_pickup_without_a_date_never_starts_a_normal_run()
+    {
+        var store = new FakePickupStore();
+        var pickup = Pickup();
+        await store.RecordAsync(pickup, default);
+        var historical = Policy with { Projects = Policy.Projects.Select(p => p with { HistoricalIsolation = true }).ToList() };
+        await new PickupProcessor(store, null, historical, Eventing, NullLogger.Instance).ProcessPendingAsync();
+
+        Assert.Empty(store.Runs);
+        Assert.Equal(("pending", "history_cutoff_unresolved", 1), Status(store, pickup));
+    }
+
+    [Fact]
     public async Task An_unresolvable_commit_is_retried_with_backoff_then_failed()
     {
         var store = new FakePickupStore();
@@ -350,6 +376,16 @@ public sealed class PickupProcessingTests
         public DateTimeOffset Since { get; private set; }
 
         public string Head { get; init; } = Sha;
+
+        public DateTimeOffset CommitDate { get; init; } = Now;
+
+        public string? DatedCommit { get; private set; }
+
+        public Task<DateTimeOffset> ResolveCommitDateAsync(ProjectPickupPolicy project, string sha, CancellationToken cancellationToken)
+        {
+            DatedCommit = sha;
+            return Task.FromResult(CommitDate);
+        }
 
         public Exception? Error { get; init; }
 
