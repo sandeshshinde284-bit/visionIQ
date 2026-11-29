@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.events.envelope import TargetBranch
 
@@ -81,6 +81,8 @@ class FixRequest(_Model):
     base_commit_sha: str
     security_scope_id: str
     target_branch: TargetBranch | None = None
+    history_cutoff: AwareDatetime | None = None
+    parent_brief_run_id: uuid.UUID | None = None
 
 
 class RunnerInfo(_Model):
