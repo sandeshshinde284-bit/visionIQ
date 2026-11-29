@@ -23,7 +23,7 @@ from app import progress
 from app.brief.history import BriefSources
 from app.brief.pipeline import BriefOutcome, BriefRequest, BriefSettings, build_brief
 from app.brief.schema import Brief, Generation, Risk, RiskFactor, TicketRef, Timings
-from app.events.envelope import AnalysisCompletedV1, EventEnvelope, follow_up
+from app.events.envelope import AnalysisCompletedV1, AnalysisRequestedV1, EventEnvelope, follow_up
 from app.events.outbox import enqueue
 from app.events.processing import EventContext
 from app.llm.gateway import Budget, ModelGateway, RunLedger
@@ -269,9 +269,16 @@ class AnalysisWorker:
         ):
             progress.record("brief_started", "intelligence", attempt=claimed.attempt)
             try:
+                sources = self._sources_for(claimed.security_scope_id)
+                event_data = AnalysisRequestedV1.model_validate(claimed.event.data)
+                if event_data.history_cutoff is not None:
+                    bind = getattr(sources, "for_historical_run", None)
+                    if bind is None:
+                        raise RuntimeError("Historical source reader unavailable")
+                    sources = bind(event_data.history_cutoff, claimed.request.ticket_revision)
                 outcome = build_brief(
                     claimed.request,
-                    self._sources_for(claimed.security_scope_id),
+                    sources,
                     self._gateway,
                     self._settings,
                 )
