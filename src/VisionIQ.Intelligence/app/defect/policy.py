@@ -139,7 +139,7 @@ class RepositoryPolicy(_Model):
     repository_id: str = Field(pattern=r"^[A-Za-z0-9_.:/-]{1,256}$")
     # Where the workspace is cloned from: a local path or a URL without credentials.
     source: str = Field(min_length=1)
-    # Deprecated: only for requests without a target branch.
+    # Deprecated and unused: the run's pickup branch is the target. Kept so older policies load.
     target_branch: str | None = None
     runner: RunnerPolicy = Field(default_factory=RunnerPolicy)
     # Allowlisted commands (argv, never a shell line). test_file runs one test file, named by

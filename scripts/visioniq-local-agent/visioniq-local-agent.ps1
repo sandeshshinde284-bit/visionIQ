@@ -29,19 +29,15 @@
 .PARAMETER Bucket
   The bucket VisionIQ writes fix tasks to (DEFECT_FIX_TASK_BUCKET; never the evidence bucket).
 
-.PARAMETER RepoPath
-  A checkout of the repository the tasks are for (for example C:\KIOSK_REPO\KIOSK_TVM).
-
-.PARAMETER RepositoryId
-  The repository id in the DEFECT policy (for example KIOSK_TVM); tasks for others are skipped.
+  Tasks for any repository are taken: the task names the repository and its commit, and the agent
+  fetches that commit and its history itself, into its own folder under -WorkRoot. No checkout is
+  needed; the machine must be able to build the repositories it gets tasks for.
 
 .EXAMPLE
-  .\visioniq-local-agent.ps1 -Bucket <fix-task bucket> -RepoPath C:\KIOSK_REPO\KIOSK_TVM -RepositoryId KIOSK_TVM
+  .\visioniq-local-agent.ps1 -Bucket <fix-task bucket>
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Bucket,
-    [Parameter(Mandatory = $true)][string]$RepoPath,
-    [Parameter(Mandatory = $true)][string]$RepositoryId,
     [int]$PollSeconds = 15,
     [int]$MaxTurns = 80,
     # Fallbacks only: a fix task names the model and turn budget VisionIQ chose for it (a model
@@ -101,13 +97,24 @@ if (-not (Test-Path $runTests)) { throw "run-tests.ps1 not found next to this sc
 # Found in review: powershell, dotnet, npm and npx were all allowed, so any command was.
 $testCommand = "powershell -File $($runTests -replace '\\', '/')"
 if ($runTests -match '\s') { throw "Move the scripts to a path without spaces: $runTests" }
-$RepoPath = (Resolve-Path $RepoPath).Path
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 $done = Join-Path $WorkRoot 'done.txt'
 if (-not (Test-Path $done)) { New-Item -ItemType File -Path $done | Out-Null }
 if (-not $env:VISIONIQ_NODE_CACHE) { $env:VISIONIQ_NODE_CACHE = Join-Path $WorkRoot 'node-cache' }
 # Worktrees an interrupted run left behind.
-& git -C $RepoPath worktree prune 2>$null | Out-Null
+Get-ChildItem -Path $WorkRoot -Directory -Filter 'repo-*' -ErrorAction SilentlyContinue |
+    ForEach-Object { & git -C $_.FullName worktree prune 2>$null | Out-Null }
+
+# The agent's own copy of a task's repository: only its tasks' base commits and their history, so
+# work done after a base (on any branch) is never on this machine.
+function Use-TaskRepo($task) {
+    $script:repo = Join-Path $WorkRoot "repo-$("$($task.repository.id)" -replace '[^A-Za-z0-9._-]', '_')"
+    if (-not (Test-Path (Join-Path $repo '.git'))) {
+        & git init --quiet -- $repo 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git init failed for $repo" }
+        & git -C $repo config core.longpaths true 2>$null | Out-Null
+    }
+}
 
 function Write-Step([string]$text) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $text) }
 
@@ -132,7 +139,7 @@ function Send-Object([string]$name, [string]$path) {
 # The heartbeat the cloud reads (by its upload time) to tell whether an agent is listening.
 function Send-Heartbeat([string]$name) {
     $file = Join-Path $WorkRoot 'heartbeat.json'
-    [IO.File]::WriteAllText($file, (New-Heartbeat $RepositoryId 'idle' '' $agentId), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($file, (New-Heartbeat 'idle' '' $agentId), [Text.UTF8Encoding]::new($false))
     try { Send-Object $name $file; return $true } catch { return $false }
 }
 
@@ -140,12 +147,12 @@ function Send-Heartbeat([string]$name) {
 function Start-BusyHeartbeat([string]$name, [string]$run) {
     $functions = Join-Path $PSScriptRoot 'visioniq-local-agent.functions.ps1'
     $file = Join-Path $WorkRoot 'heartbeat-busy.json'
-    return Start-Job -ArgumentList $functions, $file, "gs://$Bucket/$name", $RepositoryId, $run, $HeartbeatMinutes, $PID, $agentId -ScriptBlock {
-        param($functions, $file, $target, $repository, $run, $minutes, $agent, $agentId)
+    return Start-Job -ArgumentList $functions, $file, "gs://$Bucket/$name", $run, $HeartbeatMinutes, $PID, $agentId -ScriptBlock {
+        param($functions, $file, $target, $run, $minutes, $agent, $agentId)
         . $functions
         # Ends with the agent, so a killed agent is not reported busy.
         while (Get-Process -Id $agent -ErrorAction SilentlyContinue) {
-            [IO.File]::WriteAllText($file, (New-Heartbeat $repository 'busy' $run $agentId), [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText($file, (New-Heartbeat 'busy' $run $agentId), [Text.UTF8Encoding]::new($false))
             & gcloud storage cp --quiet $file $target 2>$null | Out-Null
             Start-Sleep -Seconds (60 * $minutes)
         }
@@ -231,13 +238,13 @@ function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$
 }
 
 function New-Worktree([string]$path, [string]$sha) {
-    if (Test-Path $path) { & git -C $RepoPath worktree remove --force -- $path 2>$null | Out-Null }
-    & git -c core.longpaths=true -C $RepoPath worktree add --detach --force -- $path $sha 2>&1 | Out-Null
+    if (Test-Path $path) { & git -C $repo worktree remove --force -- $path 2>$null | Out-Null }
+    & git -c core.longpaths=true -C $repo worktree add --detach --force -- $path $sha 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "git worktree add failed for $sha" }
 }
 
 function Remove-Worktree([string]$path) {
-    & git -C $RepoPath worktree remove --force -- $path 2>$null | Out-Null
+    & git -C $repo worktree remove --force -- $path 2>$null | Out-Null
 }
 
 # How Claude Code can read the whole ticket, or that it cannot (no token, or no organization).
@@ -338,12 +345,12 @@ function Get-Prompt($task, [bool]$ado = $false) {
     $t = { param($text) ConvertTo-PromptText ([string]$text) }
     $shown = @()
     $similar = @(Merge-SimilarFixes @($k.similar_fixes) | Where-Object {
-            # Only fixes in the base commit's history.
-            Test-InBaseCode $RepoPath (Resolve-PastFixCommit $RepoPath "$($_.fix)") "$($task.base_sha)"
+            # Only fixes in the base commit's history (all of it is fetched, nothing newer).
+            Resolve-PastFixCommit $repo "$($_.fix)" "$($task.base_sha)"
         } | ForEach-Object {
             $line = "- ticket $(& $t $_.ticket) ($(& $t $_.ticket_url)), $(& $t $_.fix): $(& $t (@($_.files) -join ', '))"
             # The change itself for the first few; a PR and its merge commit are shown once.
-            $diff = if ($shown.Count -lt $maxPastDiffs) { Get-PastFixDiff $RepoPath "$($_.fix)" @($_.files) 120 "$($task.base_sha)" }
+            $diff = if ($shown.Count -lt $maxPastDiffs) { Get-PastFixDiff $repo "$($_.fix)" @($_.files) "$($task.base_sha)" }
             $head = if ($diff) { @($diff -split "`n")[0] }
             if ($diff -and $shown -notcontains $head) { $shown += $head; $line += "`n<past_change>`n$(& $t $diff)`n</past_change>" }
             $line }) -join "`n"
@@ -442,7 +449,13 @@ function Invoke-Task($task) {
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $fixTree = Join-Path $work 'fix'
     Write-Step "task $run for ticket $(Limit "$($task.ticket.id)" 40): fetching $($task.base_sha)"
-    & git -C $RepoPath fetch --quiet origin -- $task.base_sha 2>&1 | Out-Null
+    $source = Get-TaskSource $task
+    if (-not $source) { throw "the task's repository address is not an Azure DevOps address of $($task.repository.id)" }
+    & git -C $repo remote remove origin 2>$null | Out-Null
+    & git -C $repo remote add origin $source 2>&1 | Out-Null
+    # The base commit and its own history only: later work on any branch is not part of it.
+    & git -C $repo fetch --quiet origin -- $task.base_sha 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fetching $($task.base_sha) failed (is git signed in to Azure DevOps?)" }
     New-Worktree $fixTree $task.base_sha
 
     # The service decides (its complexity rating, its policy); the parameters are only the fallback
@@ -754,6 +767,7 @@ if ($TaskFile) {
     $task = Get-Content -Raw -Encoding UTF8 $TaskFile | ConvertFrom-Json
     $problem = Test-TaskShape $task
     if ($problem) { throw "Not a fix task: $problem" }
+    Use-TaskRepo $task
     $result = Invoke-Task $task
     $out = Join-Path (Split-Path (Resolve-Path $TaskFile) -Parent) "$($task.run_id)-result.json"
     [IO.File]::WriteAllText($out, (ConvertTo-ResultJson $result))
@@ -769,9 +783,9 @@ if (-not $agentLock) {
     Write-Step "Another VisionIQ local agent is already using $WorkRoot (perhaps in another Windows session); this one ends."
     exit 2
 }
-Write-Step "VisionIQ local agent: bucket $Bucket, repository $RepositoryId at $RepoPath"
+Write-Step "VisionIQ local agent: bucket $Bucket (each task's code is fetched into $WorkRoot)"
 $lastWarned = [DateTime]::MinValue
-$heartbeat = Get-HeartbeatName $RepositoryId
+$heartbeat = $HeartbeatName
 $agentId = Get-AgentId $WorkRoot
 $lastBeat = [DateTime]::MinValue
 while ($true) {
@@ -799,7 +813,6 @@ while ($true) {
         $task = try { $raw | ConvertFrom-Json } catch { $null }
         $problem = Test-TaskShape $task
         if ($problem) { Write-Step "skipped $name, not a fix task: $problem"; Add-Content $done $name; continue }
-        if ($task.repository.id -ne $RepositoryId) { Add-Content $done $name; continue }
         if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -gt [int64]$task.deadline_epoch) { Write-Step "task $($task.run_id) expired"; Add-Content $done $name; continue }
         $claim = Request-Claim $task.run_id
         if ($claim -eq 'error') { Write-Step "task $($task.run_id): could not be claimed now; tried again at the next poll"; continue }
@@ -811,6 +824,7 @@ while ($true) {
         if (-not ($claim -eq 'mine' -and (Test-Path $file))) {
             $busy = Start-BusyHeartbeat $heartbeat $task.run_id
             try {
+                Use-TaskRepo $task
                 $result = Invoke-Task $task
             } catch {
                 Write-Step "task $($task.run_id) failed: $($_.Exception.Message)"

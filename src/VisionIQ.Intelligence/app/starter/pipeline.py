@@ -340,7 +340,7 @@ class _StarterRun:
                 "(starter_pr.enabled in the fix policy).",
             )
         self.repo = repo
-        self.target_branch = resolve_target_branch(request, repo) or ""
+        self.target_branch = resolve_target_branch(request) or ""
         ticket = self.sources.load_ticket(request.ticket.project, request.ticket.id)
         if ticket is None:
             return self._none(

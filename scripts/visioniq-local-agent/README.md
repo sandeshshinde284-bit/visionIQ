@@ -26,9 +26,13 @@ pull request for an incomplete fix (`draft_pr_on_incomplete`, as KIOSK_TVM does)
    as this account.
 2. Install Claude Code CLI and log in with the Claude Team account:
    `npm install -g @anthropic-ai/claude-code`, then `claude` once.
-3. Keep a checkout of the repository the tasks are for (for example `C:\KIOSK_REPO\KIOSK_TVM`),
-   able to fetch from its remote and to restore its NuGet and npm packages (private feeds included).
-   Keep these scripts in a path without spaces.
+3. No checkout is needed: for each task the agent fetches the task's base commit and its history
+   (nothing newer) into its own folder (`C:\viq\repo-<repository id>`). Tasks for any repository
+   are taken, so the machine must be able to build the repositories it gets. The first task takes about
+   a minute; later ones fetch only what is new. Git must be signed in to Azure DevOps for
+   this user (a normal `git clone` of the repository works), and the machine must restore the
+   repository's NuGet and npm packages (private feeds included). Keep these scripts in a path
+   without spaces.
 4. Sign in to Google Cloud once: `gcloud auth login`. The account needs read and write access to
    the fix-task bucket (`DEFECT_FIX_TASK_BUCKET`). Prefer a bucket for fix tasks only; the dev
    deployment shares the evidence bucket, which only suits accounts that can already write to it.
@@ -43,7 +47,7 @@ pull request for an incomplete fix (`draft_pr_on_incomplete`, as KIOSK_TVM does)
    an agent that is not running means a ticket waits an hour and ends with no fix:
 
 ```powershell
-.\install-autostart.ps1 -Bucket <fix-task bucket> -RepoPath <repository checkout> -RepositoryId <repository id> -StartNow
+.\install-autostart.ps1 -Bucket <fix-task bucket> -StartNow
 ```
 
 ## Keeping the agent running
@@ -74,13 +78,13 @@ Windows user. No administrator rights are needed.
   `WARNING: cannot read gs://<bucket> (signed_out): run gcloud auth login as this Windows user`.
   gcloud's sign-in expires; until it is renewed, no task is picked up.
 - While it can read the bucket, the agent writes a heartbeat every 5 minutes
-  (`fix-agents/<repository>.json`), saying `idle`, or `busy` while it works on a task
+  (`fix-agents/heartbeat.json`), saying `idle`, or `busy` while it works on a task
   (a background job keeps it going then). When a task is handed out and no agent has checked in for
   15 minutes, the run page says so at once and the ticket comment says why. When the heartbeat has
   gone stale, the cloud also stops waiting 15 minutes after the task instead of the full wait; with
   no heartbeat at all (an older agent writes none) it keeps the full wait. A busy agent is shown as busy. The
   cloud reads this one file by name, so it needs no permission beyond what it already has. Agents
-  of the same repository on several machines share the file: the newest heartbeat wins.
+  on several machines share the file: the newest heartbeat wins.
 - To see why Windows stopped the task, turn on Task Scheduler's history once (administrator):
   `wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true`.
 - A laptop that sleeps pauses the agent. Keep it awake while tickets may come in, or move the agent
@@ -90,9 +94,9 @@ Windows user. No administrator rights are needed.
 | --- | --- |
 | See whether it is running | `Get-ScheduledTask -TaskName 'VisionIQ-Agent' \| Get-ScheduledTaskInfo` |
 | Read what it is doing | `Get-Content (Get-ChildItem C:\viq\logs\agent-*.log \| Sort-Object LastWriteTime \| Select-Object -Last 1) -Wait` |
-| Check the setup without changing anything | `.\install-autostart.ps1 -Bucket ... -RepoPath ... -RepositoryId ... -WhatIf` |
+| Check the setup without changing anything | `.\install-autostart.ps1 -Bucket ... -WhatIf` |
 | Stop it and remove the task | `.\install-autostart.ps1 -Uninstall` |
-| Run it by hand instead (one session) | `.\visioniq-local-agent.ps1 -Bucket <fix-task bucket> -RepoPath <repository checkout> -RepositoryId <repository id>` |
+| Run it by hand instead (one session) | `.\visioniq-local-agent.ps1 -Bucket <fix-task bucket>` |
 
 ## Switching VisionIQ to local fixes
 
@@ -125,15 +129,15 @@ time.
 
 The fix task carries the ticket's text, VisionIQ's brief, similar past fixes and the rules.
 
-- Similar past fixes: each fix is listed once. The agent leaves out a fix that is not in the task's
-  base commit history (`git merge-base --is-ancestor`), since for a defect that fix solved it would
-  be the answer. The cloud makes the same check only when it holds the repository's history; with
-  `DEFECT_REPO_FETCH=commit` (one commit, as deployed) it cannot tell and keeps the fix. A pull
-  request the agent cannot find by its "Merged PR n:" commit is kept.
-- The brief inside the task, the Azure DevOps lookups and the reviewer's git commands are not yet
-  limited to the base: a later fix can still reach Claude Code there when the base is behind the
-  branch that has the fix (a copy of an older commit, used for tests). Test isolation is the next
-  change.
+- The machine holds only the task's base commit and its own history: work done after the base, on
+  any branch, is never fetched, so Claude Code and the reviewer's git commands (`git log`,
+  `git show`) cannot reach it.
+- Similar past fixes: each fix is listed once, with the change itself for the first few. A fix is
+  listed only when the base's history has it ("Merged PR n:" for a pull request, the commit for a
+  commit): for a defect, a fix made after the base would be the answer.
+- The brief inside the task and the Azure DevOps lookups are not yet limited to the base: a later
+  fix can still reach Claude Code there when the base is behind the branch that has the fix (a copy
+  of an older commit, used for tests). Limiting history to the base is the next change.
 - Comments VisionIQ itself posted on the ticket carry the `visioniq-brief` marker and are not
   evidence. `ado-mcp-filter.js` runs the server and removes them before Claude Code sees the answer;
   in any other field holding the marker (such as a work item's `System.History`) only that field

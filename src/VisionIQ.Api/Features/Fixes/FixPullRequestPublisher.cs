@@ -48,9 +48,6 @@ public sealed class FixPullRequestPublisher(
     internal static string ProjectName(PickupPolicy? policy, string projectId) =>
         policy?.Projects.FirstOrDefault(p => string.Equals(p.ProjectId, projectId, StringComparison.Ordinal))?.Project ?? projectId;
 
-    internal static string? PickupBranch(PickupPolicy? policy, string projectId) =>
-        policy?.Projects.FirstOrDefault(p => string.Equals(p.ProjectId, projectId, StringComparison.Ordinal))?.Branch;
-
     private async Task PublishAsync(PendingFixPullRequest pending, CancellationToken cancellationToken)
     {
         FixLog.Delivering(logger, pending.RunId, pending.ProjectId, pending.TicketId, pending.Attempt);
@@ -93,11 +90,10 @@ public sealed class FixPullRequestPublisher(
             return;
         }
 
-        // Only the run's pickup branch; older runs without one use the current pickup branch.
-        var expectedBranch = pending.TargetBranch ?? PickupBranch(policy, pending.ProjectId);
-        if (expectedBranch is null)
+        // Only the branch saved on the run at pickup. Older runs have none and are held, never guessed.
+        if (pending.TargetBranch is not { } expectedBranch)
         {
-            FixLog.TargetBranchUnknown(logger, pending.RunId, pending.ProjectId);
+            FixLog.TargetBranchUnknown(logger, pending.RunId);
             await FailAsync(pending.RunId, "target_branch_unknown", cancellationToken);
             return;
         }
@@ -478,8 +474,8 @@ internal static partial class FixLog
     [LoggerMessage(EventId = 690, Level = LogLevel.Warning, Message = "Run {RunId}: pull request target {TargetBranch} is not the run's branch {RunBranch}; not opened")]
     public static partial void TargetBranchMismatch(ILogger logger, Guid runId, string targetBranch, string runBranch);
 
-    [LoggerMessage(EventId = 693, Level = LogLevel.Warning, Message = "Run {RunId}: no target branch is recorded and project {ProjectId} is not in the pickup policy; not opened")]
-    public static partial void TargetBranchUnknown(ILogger logger, Guid runId, string projectId);
+    [LoggerMessage(EventId = 693, Level = LogLevel.Warning, Message = "Run {RunId}: no target branch was saved at pickup (a run from before it was); not opened")]
+    public static partial void TargetBranchUnknown(ILogger logger, Guid runId);
 
     [LoggerMessage(EventId = 691, Level = LogLevel.Information, Message = "Target branch {TargetBranch} moved from base {BaseSha} to {HeadSha}; the base is still in its history")]
     public static partial void TargetAdvanced(ILogger logger, string targetBranch, string baseSha, string headSha);

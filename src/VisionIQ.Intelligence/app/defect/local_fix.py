@@ -31,8 +31,8 @@ from app.defect.workspace import is_safe_path
 
 TASK_PREFIX = "fix-tasks/"
 RESULT_PREFIX = "fix-results/"
-# Running agents write fix-agents/<repository>.json every few minutes.
-AGENT_PREFIX = "fix-agents/"
+# Every running agent writes this every few minutes (the agent's $HeartbeatName); the newest wins.
+AGENT_HEARTBEAT = "fix-agents/heartbeat.json"
 # An agent beats every 5 minutes; silent for longer than this, it is not listening.
 MACHINE_SILENT_MINUTES = 15
 TASK_VERSION = 1
@@ -483,11 +483,6 @@ class BucketChannel:
         if response.status_code != 200:
             raise RuntimeError(f"metadata_http_{response.status_code}")
         return datetime.fromisoformat(str(response.json()["updated"]).replace("Z", "+00:00"))
-
-
-def agent_heartbeat(repository_id: str) -> str:
-    """The heartbeat of the agents for one repository (the agent uses the same rule)."""
-    return f"{AGENT_PREFIX}{re.sub(r'[^A-Za-z0-9._-]', '_', repository_id)}.json"
 
 
 def wait_for_result(

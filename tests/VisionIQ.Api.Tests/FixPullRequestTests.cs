@@ -1154,22 +1154,16 @@ public sealed class FixPullRequestTests
         Assert.Single(pullRequests.Published);
     }
 
-    [Theory]
-    [InlineData("main", true)]
-    [InlineData("release_copy", false)]
-    public async Task An_older_run_without_a_branch_may_only_target_the_current_pickup_branch(string pickupBranch, bool opened)
+    [Fact]
+    public async Task An_older_run_without_a_saved_branch_is_held_even_when_the_policy_matches()
     {
-        var store = new FakeFixStore(Pending(VerifiedJson));
+        var store = new FakeFixStore(Pending(VerifiedJson) with { TargetBranch = null });
         var pullRequests = new FakePullRequests(FixPullRequestMode.Ado);
-        var policy = PickupTestData.Policy with
-        {
-            Projects = PickupTestData.Policy.Projects.Select(p => p with { Branch = pickupBranch }).ToList(),
-        };
 
-        await new FixPullRequestPublisher(store, pullRequests, policy, NullLogger<FixPullRequestPublisher>.Instance).ProcessPendingAsync();
+        await Publisher(store, pullRequests).ProcessPendingAsync();
 
-        Assert.Equal(opened, pullRequests.Published.Count == 1);
-        Assert.Equal(opened ? [] : ["target_branch_mismatch"], store.Failed.Select(failed => failed.Reason));
+        Assert.Empty(pullRequests.Published);
+        Assert.Equal("target_branch_unknown", Assert.Single(store.Failed).Reason);
     }
 
     [Fact]

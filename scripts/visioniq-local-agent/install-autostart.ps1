@@ -17,7 +17,7 @@
   not see a terminal's session variables.
 
 .EXAMPLE
-  .\install-autostart.ps1 -Bucket <fix-task bucket> -RepoPath <repository checkout> -RepositoryId <repository id> -StartNow
+  .\install-autostart.ps1 -Bucket <fix-task bucket> -StartNow
 
 .EXAMPLE
   .\install-autostart.ps1 -Uninstall
@@ -25,8 +25,6 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$Bucket,
-    [string]$RepoPath,
-    [string]$RepositoryId,
     [string]$TaskName = 'VisionIQ-Agent',
     [string]$LogDir = (Join-Path $env:SystemDrive 'viq\logs'),
     [switch]$StartNow,
@@ -64,11 +62,9 @@ if ($Uninstall) {
     return
 }
 
-if (-not ($Bucket -and $RepoPath -and $RepositoryId)) {
-    throw 'Give -Bucket, -RepoPath and -RepositoryId (as for visioniq-local-agent.ps1), or -Uninstall.'
+if (-not $Bucket) {
+    throw 'Give -Bucket (as for visioniq-local-agent.ps1), or -Uninstall.'
 }
-if (-not (Test-Path (Join-Path $RepoPath '.git'))) { throw "Not a git checkout: $RepoPath" }
-$RepoPath = (Resolve-Path $RepoPath).Path
 # The task starts in the scripts folder; a relative log folder would land there.
 $LogDir = [IO.Path]::GetFullPath($LogDir)
 if ($PSScriptRoot -match '\s') { throw "Move the scripts to a path without spaces: $PSScriptRoot" }
@@ -86,7 +82,8 @@ if ([Environment]::GetEnvironmentVariable('ADO_READ_PAT', 'User')) {
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $arguments = ConvertTo-TaskArguments (Join-Path $PSScriptRoot 'start-agent.ps1') ([ordered]@{
-        Bucket = $Bucket; RepoPath = $RepoPath; RepositoryId = $RepositoryId; LogDir = $LogDir })
+        Bucket = $Bucket; LogDir = $LogDir
+ })
 $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $PSScriptRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 # No time limit, on battery too; restarted every minute if the task fails; one copy at a time.

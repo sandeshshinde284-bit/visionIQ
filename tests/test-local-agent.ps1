@@ -179,32 +179,30 @@ try {
     & git -C $history switch --quiet main 2>&1 | Out-Null
     & git -C $history merge --quiet --no-ff topic -m 'Merged PR 4242: Continue stays disabled' 2>&1 | Out-Null
     $fixSha = (& git -C $history rev-parse topic).Trim()
+    $startSha = (& git -C $history rev-list --max-parents=0 main).Trim()
+    $mergeSha = (& git -C $history rev-parse main).Trim()
 
-    $merged = Get-PastFixDiff $history 'PR 4242' @('screen.vue')
+    $merged = Get-PastFixDiff $history 'PR 4242' @('screen.vue') $mergeSha
     Check ($merged -match 'Merged PR 4242' -and $merged -match '\+if \(card\)' -and $merged -match '-if \(code\)') 'a PR is found by its merge commit, with its change'
     Check ($merged -notmatch 'other\.ts') 'only the files the fix is listed with are shown'
-    Check ((Get-PastFixDiff $history "commit $($fixSha.Substring(0, 12))" @('screen.vue')) -match '\+if \(card\)') 'a commit is shown directly'
-    Check ($null -eq (Get-PastFixDiff $history 'PR 4243' @('screen.vue'))) 'a PR not in the history shows nothing'
-    Check ($null -eq (Get-PastFixDiff $history 'PR 42' @('screen.vue'))) 'PR 42 does not match PR 4242'
-    Check ($null -eq (Get-PastFixDiff $history 'commit --output=x' @('screen.vue'))) 'only a real commit id reaches git'
-    Check ($null -eq (Get-PastFixDiff $history 'PR 4242' @('--output=x'))) 'a path that reads as an option is dropped'
-    Check ((Get-PastFixDiff $history 'PR 4242' @('/screen.vue')) -match '\+if \(card\)') 'a path from the repository root, as Azure DevOps writes it, is found'
+    Check ((Get-PastFixDiff $history "commit $($fixSha.Substring(0, 12))" @('screen.vue') $mergeSha) -match '\+if \(card\)') 'a commit is shown directly'
+    Check ($null -eq (Get-PastFixDiff $history 'PR 4243' @('screen.vue') $mergeSha)) 'a PR not in the history shows nothing'
+    Check ($null -eq (Get-PastFixDiff $history 'PR 42' @('screen.vue') $mergeSha)) 'PR 42 does not match PR 4242'
+    Check ($null -eq (Get-PastFixDiff $history 'commit --output=x' @('screen.vue') $mergeSha)) 'only a real commit id reaches git'
+    Check ($null -eq (Get-PastFixDiff $history 'PR 4242' @('--output=x') $mergeSha)) 'a path that reads as an option is dropped'
+    Check ((Get-PastFixDiff $history 'PR 4242' @('/screen.vue') $mergeSha) -match '\+if \(card\)') 'a path from the repository root, as Azure DevOps writes it, is found'
     $merged = @(Merge-SimilarFixes @(
             [pscustomobject]@{ ticket = '1'; ticket_url = 'u1'; fix = 'PR 4242'; files = @('/screen.vue') },
             [pscustomobject]@{ ticket = '1'; ticket_url = 'u1'; fix = 'PR 4242'; files = @('/other.ts', '/screen.vue') },
             [pscustomobject]@{ ticket = '2'; ticket_url = 'u2'; fix = 'commit abc1234'; files = @('a.ts') }))
     Check ($merged.Count -eq 2 -and $merged[0].fix -eq 'PR 4242' -and @($merged[0].files).Count -eq 2) 'a fix listed several times becomes one entry with all its files'
     Check ($merged[1].fix -eq 'commit abc1234') 'the order of the fixes is kept'
-    $short = Get-PastFixDiff $history 'PR 4242' @('screen.vue') 3
+    $short = Get-PastFixDiff $history 'PR 4242' @('screen.vue') $mergeSha 3
     Check ($short -match '\[cut: the change is longer\]$' -and @($short -split "`n").Count -eq 4) 'a long change is cut'
-    $startSha = (& git -C $history rev-list --max-parents=0 main).Trim()
-    $mergeSha = (& git -C $history rev-parse main).Trim()
-    Check (Test-InBaseCode $history $mergeSha $mergeSha) 'a fix in the base commit''s history is in the code'
-    Check (-not (Test-InBaseCode $history $mergeSha $startSha)) 'a fix merged after the base commit is not'
-    Check (Test-InBaseCode $history $null $startSha) 'a fix with no known commit is kept'
-    Check (Test-InBaseCode $history $mergeSha 'not-a-commit') 'without a base commit, nothing is left out'
-    Check ($null -eq (Get-PastFixDiff $history 'PR 4242' @('screen.vue') 120 $startSha)) 'its change is not shown for an older base'
-    Check ((Get-PastFixDiff $history 'PR 4242' @('screen.vue') 120 $mergeSha) -match '\+if \(card\)') 'and is shown when the base has it'
+    Check ((Resolve-PastFixCommit $history 'PR 4242' $mergeSha) -eq $mergeSha) 'a fix in the base commit''s history is found'
+    Check ($null -eq (Resolve-PastFixCommit $history 'PR 4242' $startSha)) 'a fix merged after the base commit is not'
+    Check ($null -eq (Resolve-PastFixCommit $history "commit $fixSha" $startSha)) 'nor is a fix commit made after it'
+    Check ($null -eq (Resolve-PastFixCommit $history 'PR 4242' 'not-a-commit')) 'without a base commit, no fix is used'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history }
 
 # A bucket that cannot be read is told apart from one with no tasks.
@@ -220,8 +218,8 @@ Check ((Get-RestartDelay 2) -eq 120 -and (Get-RestartDelay 3) -eq 240) 'repeated
 Check ((Get-RestartDelay 9) -eq 600) 'the wait stops at ten minutes'
 
 # The scheduled task's command line quotes every value and cannot be given extra arguments.
-$line = ConvertTo-TaskArguments 'C:\viq-agent\start-agent.ps1' ([ordered]@{ Bucket = 'b-1'; RepoPath = 'C:\MY REPO\my-repo' })
-Check ($line -eq '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\viq-agent\start-agent.ps1" -Bucket "b-1" -RepoPath "C:\MY REPO\my-repo"') 'every value is quoted'
+$line = ConvertTo-TaskArguments 'C:\viq-agent\start-agent.ps1' ([ordered]@{ Bucket = 'b-1'; LogDir = 'C:\MY LOGS\viq' })
+Check ($line -eq '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\viq-agent\start-agent.ps1" -Bucket "b-1" -LogDir "C:\MY LOGS\viq"') 'every value is quoted'
 $line = ConvertTo-TaskArguments 'C:\a.ps1' ([ordered]@{ LogDir = 'C:\viq\logs\' })
 Check ($line.EndsWith('-LogDir "C:\viq\logs\\"')) 'a trailing backslash cannot escape the closing quote'
 
@@ -422,18 +420,17 @@ $supervisorScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-ag
 Check ($supervisorScript -match 'SupervisorPid = \$PID' -and $supervisorScript -match 'supervisor started \(process \$PID\)') 'the supervisor passes its process id and logs its start'
 
 # The heartbeat the cloud reads.
-Check ((Get-HeartbeatName 'demo repo/x') -eq 'fix-agents/demo_repo_x.json') 'the heartbeat name uses the service''s rule'
 $service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
-Check ($service -match 'AGENT_PREFIX = "fix-agents/"' -and $service -match "\[\^A-Za-z0-9\._-\]") 'the agent and the service name heartbeats the same way'
+Check ($service -match "AGENT_HEARTBEAT = `"$([regex]::Escape($HeartbeatName))`"") 'the agent and the service use the same heartbeat'
 $idDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 try {
     $null = New-Item -ItemType Directory $idDir
     $first = Get-AgentId $idDir
     Check ($first -match '^[0-9a-f]{32}$' -and (Get-AgentId $idDir) -eq $first) 'the agent id is kept across restarts'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $idDir }
-$beat = New-Heartbeat 'repo' 'busy' 'run-1' | ConvertFrom-Json
+$beat = New-Heartbeat 'busy' 'run-1' | ConvertFrom-Json
 Check ($beat.state -eq 'busy' -and $beat.run_id -eq 'run-1' -and $beat.checked_at) 'a busy heartbeat names its task'
-Check ((New-Heartbeat 'repo' 'idle' '' | ConvertFrom-Json).state -eq 'idle') 'an idle heartbeat says so'
+Check ((New-Heartbeat 'idle' '' | ConvertFrom-Json).state -eq 'idle') 'an idle heartbeat says so'
 Check ($agentScript -match 'Start-BusyHeartbeat \$heartbeat \$task\.run_id' -and $agentScript -match 'while \(Get-Process -Id \$agent') 'the heartbeat goes on during a task and ends with the agent'
 
 # VisionIQ's own comments are removed from what the Azure DevOps server returns.
@@ -516,13 +513,18 @@ try {
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tokenDir }
 Check ((Get-AdoTokenPath) -eq (Join-Path $env:LOCALAPPDATA 'VisionIQ\ado-read-token.dpapi')) 'the token is kept in the user''s own folder'
 
+# The repository address is taken from a task only for this repository on Azure DevOps.
+$at = { param($source) [pscustomobject]@{ repository = [pscustomobject]@{ id = 'demo-repo'; source = $source } } }
+Check ((Get-TaskSource (& $at 'https://dev.azure.com/my-org/My%20Project/_git/demo-repo')) -eq 'https://dev.azure.com/my-org/My%20Project/_git/demo-repo') 'an Azure DevOps address of the task''s repository is used'
+Check (-not (Get-TaskSource (& $at 'https://evil.example/x/_git/demo-repo')) -and -not (Get-TaskSource (& $at 'https://dev.azure.com/my-org/P/_git/other')) -and -not (Get-TaskSource (& $at 'https://user:pw@dev.azure.com/my-org/P/_git/demo-repo'))) 'another host, another repository or an address with credentials is refused'
+
 # The prompts as Claude Code gets them, from the agent script's own functions.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1'), [ref]$null, [ref]$null)
 foreach ($name in 'Get-TicketAccess', 'Get-ReviewPrompt', 'Get-RevisePrompt', 'Get-Prompt') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
-$maxPastDiffs = 3; $RepoPath = $root; $testCommand = 'powershell -File C:/x/run-tests.ps1'
+$maxPastDiffs = 3; $repo = $root; $testCommand = 'powershell -File C:/x/run-tests.ps1'
 $sampleTask = [pscustomobject]@{ ticket = [pscustomobject]@{ id = '4711'; project = 'My Project'; title = 'Button stays disabled'; url = 'https://dev.azure.com/my-org/My%20Project/_workitems/edit/4711'; text = 'Select None: Continue stays disabled.' }
     rules = [pscustomobject]@{ writable_paths = @('src/**'); new_test_paths = @('src/**') }
     knowledge = [pscustomobject]@{ similar_fixes = @(); lessons = @(); brief = [pscustomobject]@{ risk = [pscustomobject]@{ band = 'HIGH'; explanation = 'x' }
@@ -540,13 +542,13 @@ try {
     Set-Content -Path (Join-Path $history 'screen.vue') -Value 'if (card) { go(); }'
     & git -C $history commit --quiet -am 'Merged PR 4242: Continue stays disabled' 2>&1 | Out-Null
     $mergeSha = (& git -C $history rev-parse HEAD).Trim()
-    $RepoPath = $history
+    $repo = $history
     $olderBase = [pscustomobject]@{ run_id = 'x'; base_sha = $startSha; ticket = $sampleTask.ticket; rules = $sampleTask.rules
         knowledge = [pscustomobject]@{ similar_fixes = @([pscustomobject]@{ ticket = '7'; ticket_url = 'u'; fix = 'PR 4242'; files = @('/screen.vue') }); lessons = @(); brief = $sampleTask.knowledge.brief } }
     Check ((Get-Prompt $olderBase $false) -notmatch 'PR 4242') 'a past fix the base does not have is not listed for Claude Code'
     $olderBase.base_sha = $mergeSha
     Check ((Get-Prompt $olderBase $false) -match 'PR 4242') 'one it has is listed'
-} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history; $RepoPath = $root }
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history; $repo = $root }
 
 # The revision prompt.
 $revise = Get-RevisePrompt @('src/screen.ts:41 always true; check the option instead') 1

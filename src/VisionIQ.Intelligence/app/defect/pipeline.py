@@ -59,6 +59,7 @@ from app.defect.generate import (
     select,
 )
 from app.defect.local_fix import (
+    AGENT_HEARTBEAT,
     BACKUP_RESERVE_SECONDS,
     MACHINE_SILENT_MINUTES,
     RESULT_PREFIX,
@@ -68,7 +69,6 @@ from app.defect.local_fix import (
     BucketChannel,
     LocalFixResult,
     LocalRun,
-    agent_heartbeat,
     brief_knowledge,
     build_task,
     parse_result,
@@ -637,16 +637,11 @@ def _subject(text: str, limit: int = 72) -> str:
 NO_TARGET_BRANCH = "No pull request was drafted: the run has no target branch."
 
 
-def resolve_target_branch(request: FixRequest, repo: RepositoryPolicy | None) -> str | None:
-    """The pickup branch; the fix policy's only for requests without one."""
-    if request.target_branch:
-        return request.target_branch
-    fallback = repo.target_branch if repo is not None else None
-    if fallback:
-        _log().warning("target_branch_from_fix_policy", target_branch=fallback)
-    else:
+def resolve_target_branch(request: FixRequest) -> str | None:
+    """The branch saved at pickup. Older requests have none: no draft, never a guess."""
+    if not request.target_branch:
         _log().warning("target_branch_unknown")
-    return fallback or None
+    return request.target_branch or None
 
 
 def _log() -> structlog.stdlib.BoundLogger:
@@ -933,10 +928,10 @@ class _FixRun:
         self.fix_ms += int((self.clock() - step) * 1000)
         return self._finish("PUBLISHED" if verdict == "VERIFIED" else "PARTIAL", verdict)
 
-    def _machine_state(self, channel: Any, repository_id: str) -> tuple[str, int | None]:
-        """Whether an agent for this repository is listening: ("idle" | "busy", None),
+    def _machine_state(self, channel: Any) -> tuple[str, int | None]:
+        """Whether an agent is listening: ("idle" | "busy", None),
         ("silent", minutes since it last checked in), ("never", None), or ("unknown", None)."""
-        name = agent_heartbeat(repository_id)
+        name = AGENT_HEARTBEAT
         try:
             seen = channel.written(name)
         except Exception:
@@ -952,7 +947,7 @@ class _FixRun:
             beat = {}
         return ("busy" if beat.get("state") == "busy" else "idle"), None
 
-    def _stop_waiting(self, channel: Any, repository_id: str, since: float) -> Callable[[], bool]:
+    def _stop_waiting(self, channel: Any, since: float) -> Callable[[], bool]:
         """Ends the wait early once the agents' heartbeat has gone stale for MACHINE_SILENT_MINUTES
         after the task was handed out; checked every few minutes. Not when there is no heartbeat
         at all: an older agent writes none and may still be working on the task."""
@@ -963,7 +958,7 @@ class _FixRun:
             if now - since < MACHINE_SILENT_MINUTES * 60 or now - checked["at"] < 300:
                 return False
             checked["at"] = now
-            state, _ = self._machine_state(channel, repository_id)
+            state, _ = self._machine_state(channel)
             self._gave_up = state == "silent"
             return self._gave_up
 
@@ -1141,7 +1136,7 @@ class _FixRun:
                 error=redact(str(error)[:_ERROR_MESSAGE_LIMIT]).text,
             )
             return None
-        state, minutes = self._machine_state(channel, repo.repository_id)
+        state, minutes = self._machine_state(channel)
         silent = (minutes or 0) if state == "silent" else -1 if state == "never" else None
         progress.record(
             "local_task_published",
@@ -1177,7 +1172,7 @@ class _FixRun:
             self.settings.local_poll_seconds,
             self.clock,
             self.sleep,
-            self._stop_waiting(channel, repo.repository_id, waiting),
+            self._stop_waiting(channel, waiting),
         )
         self.fix_ms = int((self.clock() - waiting) * 1000)
         # Answered or not, the task is done here: a machine that lists tasks later, or a second
@@ -3954,7 +3949,7 @@ class _FixRun:
             and self.patch is not None
             and self.patch.policy_status == "PASS"
         )
-        target_branch = resolve_target_branch(request, repo) if draft else None
+        target_branch = resolve_target_branch(request) if draft else None
         if draft and target_branch is None:
             # First, so the cut to MAX_LIMITATIONS keeps it.
             self.limitations.insert(0, NO_TARGET_BRANCH)

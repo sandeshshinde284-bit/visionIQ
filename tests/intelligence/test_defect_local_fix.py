@@ -7,8 +7,8 @@ from typing import Any
 
 from app.defect.guardrails import hides_tests
 from app.defect.local_fix import (
+    AGENT_HEARTBEAT,
     BucketChannel,
-    agent_heartbeat,
     brief_knowledge,
     build_task,
     parse_result,
@@ -249,9 +249,9 @@ def test_the_heartbeat_time_is_read_by_name() -> None:
             return type("R", (), {"status_code": 200, "json": lambda self: body})()
 
     session = Metadata()
-    written = BucketChannel("bucket", session).written(agent_heartbeat("demo repo"))
+    written = BucketChannel("bucket", session).written(AGENT_HEARTBEAT)
 
-    assert session.url.endswith("/o/fix-agents%2Fdemo_repo.json")
+    assert session.url.endswith("/o/fix-agents%2Fheartbeat.json")
     assert session.params == {"fields": "updated"}
     assert written is not None and written.isoformat().startswith("2026-11-28T15:05:16")
 
@@ -259,7 +259,7 @@ def test_the_heartbeat_time_is_read_by_name() -> None:
 def test_a_missing_heartbeat_is_none() -> None:
     session = Session()  # answers 404
 
-    assert BucketChannel("bucket", session).written(agent_heartbeat("r")) is None
+    assert BucketChannel("bucket", session).written(AGENT_HEARTBEAT) is None
 
 
 def test_the_wait_ends_when_told_to_stop() -> None:

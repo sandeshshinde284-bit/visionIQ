@@ -97,6 +97,7 @@ def claimed(demo, attempt: int = 1) -> ClaimedFix:
             repository_id="kiosk-demo",
             base_commit_sha=demo.base_sha,
             security_scope_id="project:Kiosk",
+            target_branch="main",
         ),
         "visioniq-dev",
         envelope,

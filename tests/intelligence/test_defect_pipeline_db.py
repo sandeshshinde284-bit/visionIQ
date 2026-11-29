@@ -209,6 +209,7 @@ def test_a_stored_fix_result_cannot_be_changed_or_answered_twice(tmp_path: Path)
             repository_id="kiosk-demo",
             base_commit_sha=demo.base_sha,
             security_scope_id="project:Kiosk",
+            target_branch="main",
         ),
         "visioniq-dev",
         envelope,

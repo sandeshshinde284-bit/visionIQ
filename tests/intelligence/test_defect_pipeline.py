@@ -1702,18 +1702,10 @@ def test_the_draft_targets_the_runs_branch_not_the_fix_policys(tmp_path: Path) -
     assert result.pull_request.target_branch == "release_copy"
 
 
-def test_an_older_request_without_a_branch_uses_the_fix_policys(tmp_path: Path) -> None:
+def test_an_older_request_without_a_branch_gets_no_draft_even_if_the_policy_names_one(
+    tmp_path: Path,
+) -> None:
     demo = make_demo(tmp_path, target_branch="release_copy")
-
-    asked = request(demo, target_branch=None)
-
-    result = run(tmp_path, [TEST_ANSWER, SAFE_FIX], demo=demo, request=asked)
-
-    assert result.pull_request.target_branch == "release_copy"
-
-
-def test_without_any_branch_no_draft_is_made_and_never_main(tmp_path: Path) -> None:
-    demo = make_demo(tmp_path, target_branch=None)
 
     asked = request(demo, target_branch=None)
 

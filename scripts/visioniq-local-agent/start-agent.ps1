@@ -12,12 +12,10 @@
   -KeepLogDays are removed.
 
 .EXAMPLE
-  .\start-agent.ps1 -Bucket <fix-task bucket> -RepoPath <repository checkout> -RepositoryId <repository id>
+  .\start-agent.ps1 -Bucket <fix-task bucket>
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Bucket,
-    [Parameter(Mandatory = $true)][string]$RepoPath,
-    [Parameter(Mandatory = $true)][string]$RepositoryId,
     [string]$LogDir = (Join-Path $env:SystemDrive 'viq\logs'),
     [int]$KeepLogDays = 14
 )
@@ -61,7 +59,7 @@ try {
         $stamp = '{0:yyyyMMdd-HHmmss}' -f (Get-Date)
         $out = Join-Path $LogDir "agent-$stamp.log"
         $err = Join-Path $LogDir "agent-$stamp.err"
-        $arguments = ConvertTo-TaskArguments $agent ([ordered]@{ Bucket = $Bucket; RepoPath = $RepoPath; RepositoryId = $RepositoryId; SupervisorPid = $PID })
+        $arguments = ConvertTo-TaskArguments $agent ([ordered]@{ Bucket = $Bucket; SupervisorPid = $PID })
         Write-Supervisor "starting the agent (log $out)"
         $started = Get-Date
         $code = $null

@@ -44,29 +44,26 @@ function Merge-SimilarFixes($fixes) {
                 files = @($_.Group | ForEach-Object { @($_.files) } | Where-Object { $_ } | Select-Object -Unique) } })
 }
 
-# The commit that carries a past fix in this repository's history: "PR <n>" by its merge commit
-# ("Merged PR <n>: ..."), "commit <sha>" directly. $null when it is not in the history here.
-function Resolve-PastFixCommit([string]$repo, [string]$fix) {
+# The commit that carries a past fix in the base commit's history: "PR <n>" by its merge commit
+# ("Merged PR <n>: ..."), "commit <sha>" directly. $null when the base's history does not have it:
+# for a defect, a fix made after the base would be the answer.
+function Resolve-PastFixCommit([string]$repo, [string]$fix, [string]$base) {
+    if ("$base" -notmatch '^[0-9a-fA-F]{7,64}$') { return $null }
     $sha = $null
-    if ($fix -match '^commit ([0-9a-fA-F]{7,40})$') { $sha = $Matches[1] }
-    elseif ($fix -match '^PR ([0-9]{1,9})$') {
-        $sha = @(& git -C $repo log --all -1 --format=%H --fixed-strings "--grep=Merged PR $($Matches[1]):" 2>$null)[0]
+    if ($fix -match '^commit ([0-9a-fA-F]{7,40})$') {
+        & git -C $repo merge-base --is-ancestor $Matches[1] $base 2>$null
+        if ($LASTEXITCODE -eq 0) { $sha = $Matches[1] }
+    } elseif ($fix -match '^PR ([0-9]{1,9})$') {
+        $sha = @(& git -C $repo log $base -1 --format=%H --fixed-strings "--grep=Merged PR $($Matches[1]):" 2>$null)[0]
     }
     if ("$sha" -notmatch '^[0-9a-fA-F]{7,40}$') { return $null }
     return "$sha"
 }
 
-# Whether a commit is in the base commit's history. $true when it cannot tell.
-function Test-InBaseCode([string]$repo, [string]$sha, [string]$base) {
-    if (-not $sha -or "$base" -notmatch '^[0-9a-fA-F]{7,64}$') { return $true }
-    & git -C $repo merge-base --is-ancestor $sha $base 2>$null
-    return $LASTEXITCODE -ne 1
-}
-
-# A past fix's change to the files it names; $null when it is not in the (base's) history.
-function Get-PastFixDiff([string]$repo, [string]$fix, [string[]]$files, [int]$maxLines = 120, [string]$base = '') {
-    $sha = Resolve-PastFixCommit $repo $fix
-    if (-not $sha -or -not (Test-InBaseCode $repo $sha $base)) { return $null }
+# A past fix's change to the files it names; $null when the base's history does not have it.
+function Get-PastFixDiff([string]$repo, [string]$fix, [string[]]$files, [string]$base, [int]$maxLines = 120) {
+    $sha = Resolve-PastFixCommit $repo $fix $base
+    if (-not $sha) { return $null }
     # Azure DevOps names files from the repository root ("/src/a.vue"); git refuses such a path (seen
     # live: no past change was found).
     $paths = @($files | ForEach-Object { "$_".Replace('\', '/').TrimStart('/') } | Where-Object { $_ -and $_ -notmatch '^-' } | Select-Object -Unique)
@@ -573,6 +570,16 @@ function ConvertTo-ResultRules($rules) {
 # The fix-quality policy this agent follows: the service's QUALITY_POLICY (app/defect/local_fix.py).
 $SupportedQualityPolicy = 'fix-quality-v1'
 
+# The task's repository address, used only when it is an Azure DevOps https address of the task's
+# own repository: the task comes from a bucket, and the agent runs the code it fetches.
+function Get-TaskSource($task) {
+    $source = "$($task.repository.source)"
+    $pattern = '^https://(dev\.azure\.com/[A-Za-z0-9-]+|[A-Za-z0-9-]+\.visualstudio\.com)/[^\s@?#]+/_git/([^/\s@?#]+)$'
+    if ($source -notmatch $pattern) { return $null }
+    if ([Uri]::UnescapeDataString($Matches[2]) -ne "$($task.repository.id)") { return $null }
+    return $source
+}
+
 # Marker on every comment VisionIQ posts (BriefCommentRenderer.MarkerPrefix).
 $VisionIqCommentMarker = 'visioniq-brief'
 
@@ -588,16 +595,15 @@ function Get-AgentId([string]$workRoot) {
 }
 
 # The heartbeat's content: idle, or busy with a task (the cloud reads "state").
-function New-Heartbeat([string]$repositoryId, [string]$state, [string]$run, [string]$agentId = '') {
-    $beat = [ordered]@{ repository_id = $repositoryId; agent_id = $agentId; state = $state; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
+function New-Heartbeat([string]$state, [string]$run, [string]$agentId = '') {
+    $beat = [ordered]@{ agent_id = $agentId; state = $state; checked_at = [DateTimeOffset]::UtcNow.ToString('o') }
     if ($run) { $beat.run_id = $run }
     return ($beat | ConvertTo-Json -Compress)
 }
 
-# One heartbeat per repository, read by name (same rule as agent_heartbeat in app/defect/local_fix.py).
-function Get-HeartbeatName([string]$repositoryId) {
-    return "fix-agents/$($repositoryId -replace '[^A-Za-z0-9._-]', '_').json"
-}
+# One heartbeat for every agent, read by name (AGENT_HEARTBEAT in app/defect/local_fix.py): the
+# newest one wins.
+$HeartbeatName = 'fix-agents/heartbeat.json'
 
 # Same as MAX_FINDING_CHARS in app/defect/local_fix.py.
 $MaxFindingChars = 1500

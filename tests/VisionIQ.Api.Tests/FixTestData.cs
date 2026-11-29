@@ -22,7 +22,7 @@ internal static class FixTestData
     public static FixDocument Verified { get; } = FixDocument.Parse(VerifiedJson)!;
 
     public static PendingFixPullRequest Pending(string? json, int attempt = 1) =>
-        new(RunId, ResultId, "payments-core", "4711", attempt, json);
+        new(RunId, ResultId, "payments-core", "4711", attempt, json, TargetBranch: "main");
 
     public static HttpResponseMessage Reply(string json, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
