@@ -102,6 +102,9 @@ public static partial class EventContracts
         Require(
             data.TicketKind is AnalysisRequestedV1.Defect or AnalysisRequestedV1.Enhancement, "data/ticket_kind");
         Require(data.TargetBranch is null || IsBranch(data.TargetBranch), "data/target_branch");
+        Require(data.HistoryCutoff is null || data.HistoryCutoff <= envelope.OccurredAt, "data/history_cutoff");
+        Require(data.ParentBriefRunId is null || (data.HistoryCutoff is not null &&
+            data.AnalysisMode == AnalysisMode.Deep && data.ParentBriefRunId != Guid.Empty), "data/parent_brief_run_id");
     }
 
     private static void ValidateAnalysisCompleted(EventEnvelope envelope)
