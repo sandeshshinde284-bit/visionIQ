@@ -589,7 +589,10 @@ def retrieve(
     ]
     status, reasons, suggestions = judge(signals, results)
     if historical:
-        reasons = [*reasons, HISTORICAL_LIMITATION]
+        reasons = [
+            *reasons, HISTORICAL_LIMITATION,
+            "lessons search unavailable: historical aggregate provenance is not verified.",
+        ]
     if degraded:
         reasons = [*reasons, *degraded, "Results may be incomplete."]
         if status == "answered" and len(degraded) >= 2:
