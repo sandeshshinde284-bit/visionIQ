@@ -16,7 +16,7 @@ import psycopg
 
 from app.brief.guidance import Dependents
 from app.knowledge.embeddings import Embedder
-from app.knowledge.historical import validate_cutoff
+from app.knowledge.historical import HistoricalCodeScope, validate_cutoff
 from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.retrieval import _READABLE, EvidenceBundle
 from app.llm.tools import KnowledgeTools
@@ -324,6 +324,8 @@ class PostgresBriefSources:
         live_check: Callable[[str], bool],
         history_cutoff: datetime | None = None,
         benchmark_revision: int | None = None,
+        historical_code: HistoricalCodeScope | None = None,
+        ancestry_for: Callable[[str, str], HistoricalCodeScope] | None = None,
     ) -> None:
         self._connect = connect
         self._scopes = [scope for scope in scopes if scope]
@@ -333,14 +335,19 @@ class PostgresBriefSources:
             validate_cutoff(history_cutoff) if history_cutoff is not None else None
         )
         self._benchmark_revision = benchmark_revision
+        self._ancestry_for = ancestry_for
+        self._historical_code = historical_code
         self._tools = KnowledgeTools(
-            connect, embedder, self._scopes, live_check, history_cutoff=self._history_cutoff
+            connect, embedder, self._scopes, live_check,
+            history_cutoff=self._history_cutoff, historical_code=historical_code
         )
 
     def for_historical_run(
-        self, cutoff: datetime, ticket_revision: int
+        self, cutoff: datetime, ticket_revision: int,
+        repository_id: str = "", base_sha: str = "",
     ) -> PostgresBriefSources:
         """Create a run-local source reader; never mutate the shared normal reader."""
+        code_scope = self._ancestry_for(repository_id, base_sha) if self._ancestry_for else None
         return PostgresBriefSources(
             self._connect,
             self._embedder,
@@ -348,6 +355,8 @@ class PostgresBriefSources:
             self._live_check,
             history_cutoff=cutoff,
             benchmark_revision=ticket_revision,
+            historical_code=code_scope,
+            ancestry_for=self._ancestry_for,
         )
 
     def load_ticket(self, project_id: str, ticket_id: str) -> TicketText | None:
