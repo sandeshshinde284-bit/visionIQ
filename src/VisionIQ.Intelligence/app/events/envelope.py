@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 import structlog
-from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, StringConstraints
 
 PRODUCER = "VisionIQ.Intelligence"
 
@@ -75,6 +75,8 @@ class AnalysisRequestedV1(BaseModel):
     ticket_kind: Literal["defect", "enhancement"] = "defect"
     # Pickup branch; older events have none.
     target_branch: TargetBranch | None = None
+    history_cutoff: AwareDatetime | None = None
+    parent_brief_run_id: uuid.UUID | None = None
 
 
 class AnalysisCompletedV1(BaseModel):
