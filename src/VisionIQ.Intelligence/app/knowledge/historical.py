@@ -1,23 +1,37 @@
 """Conservative point-in-time eligibility for archived evidence.
 
-The baseline date is not proof of Git ancestry. Until ancestry and derived
-provenance are available, omit code, PRs, lessons, and graph-derived facts.
-A work-item revision's ChangedDate does not date its comments: only fields of
-the exact indexed revision are eligible; discussion is intentionally excluded.
+Commit SHA ancestry is stronger than a timestamp. Mutable PR descriptions are
+eligible only when the exact archived revision was observed by the cutoff.
+Never date discussion, lessons or graph aggregates using the parent record's date.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
-# The current access revision is checked separately from the exact indexed
-# content revision. Hash equality matters because some providers reuse IDs.
-# No SQL here depends on the branch name or ingestion date alone.
+
+@dataclass(frozen=True)
+class HistoricalCodeScope:
+    """Ancestry of one authorized repository and exact baseline, obtained from Git."""
+
+    repository_url: str
+    ancestors: tuple[str, ...]
+
+
+def code_parameters(scope: HistoricalCodeScope | None) -> dict:
+    return {
+        "history_repo_url": scope.repository_url.rstrip("/") if scope else "",
+        "history_ancestors": list(scope.ancestors) if scope else [],
+    }
+
+
+# Current access is checked separately from the exact indexed revision. Hash
+# equality matters because providers can reuse IDs. The cutoff is a bound, not
+# proof that a mutable object has not changed since then.
 ELIGIBLE_CHUNK_SQL = """
-    c.kind IN ('work_item_current', 'design_page')
+    c.kind IN ('work_item_current', 'design_page', 'commit', 'pull_request')
     AND c.source_updated_at <= %(history_cutoff)s
-    AND (c.kind <> 'work_item_current'
-         OR c.section IN ('Description', 'Repro steps', 'Acceptance criteria'))
     AND EXISTS (
         SELECT 1 FROM evidence.source_items AS i
         JOIN evidence.source_revisions AS r
@@ -35,13 +49,36 @@ ELIGIBLE_CHUNK_SQL = """
           AND r.acl_verified AND current_acl.acl_verified
           AND r.acl_principals ?| %(scopes)s
           AND current_acl.acl_principals ?| %(scopes)s
+          AND (
+              (i.kind = 'work_item_current'
+               AND c.section IN ('Description', 'Repro steps', 'Acceptance criteria'))
+              OR i.kind = 'design_page'
+              OR (
+                  i.provider = 'azure_devops'
+                  AND %(history_repo_url)s <> ''
+                  AND lower(left(r.source_url, length(%(history_repo_url)s) + 1))
+                        = lower(%(history_repo_url)s || '/')
+                  AND (
+                      (i.kind = 'commit'
+                       AND lower(i.external_id) = ANY(%(history_ancestors)s::text[]))
+                      OR (i.kind = 'pull_request'
+                          AND c.section = 'Description'
+                          AND r.redacted_payload ->> 'status' = 'completed'
+                          AND r.redacted_payload ->> 'closedDate' IS NOT NULL
+                          AND lower(r.redacted_payload ->> 'mergeCommitId')
+                              = ANY(%(history_ancestors)s::text[])
+                          AND r.observed_at <= %(history_cutoff)s)
+                  )
+              )
+          )
     )
 """
 
 HISTORICAL_LIMITATION = (
-    "Historical retrieval excludes PRs, commits, discussions, lessons and graph-derived "
-    "facts until their baseline eligibility can be established. The retained index may "
-    "not contain the historical revision of every source."
+    "Historical retrieval includes eligible indexed fields, pages and verified ancestor "
+    "commits; completed PR text also requires a pre-cutoff archive observation. "
+    "Discussions, lessons and graph-derived facts without historical provenance are omitted. "
+    "The retained index may not contain every historical revision."
 )
 
 
