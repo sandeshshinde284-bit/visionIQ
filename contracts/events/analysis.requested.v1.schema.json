@@ -21,6 +21,8 @@
         "security_scope_id"
       ],
       "properties": {
+        "history_cutoff": { "type": "string", "format": "date-time" },
+        "parent_brief_run_id": { "$ref": "envelope.v1.schema.json#/$defs/uuid" },
         "project_id": { "$ref": "envelope.v1.schema.json#/$defs/identifier" },
         "ticket_id": { "$ref": "envelope.v1.schema.json#/$defs/identifier" },
         "ticket_revision": { "type": "integer", "minimum": 1 },
