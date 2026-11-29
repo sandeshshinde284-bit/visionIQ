@@ -42,10 +42,11 @@ from app.defect.schema import (
     Timings,
 )
 from app.defect.sources import FixSources
-from app.events.envelope import AnalysisCompletedV1, EventEnvelope, follow_up
+from app.events.envelope import AnalysisCompletedV1, AnalysisRequestedV1, EventEnvelope, follow_up
 from app.events.outbox import enqueue
 from app.events.processing import (
     DEEP_ANALYSIS_NOT_IMPLEMENTED,
+    HISTORICAL_ISOLATION_NOT_READY,
     STARTER_PIPELINE_DISABLED,
     EventContext,
 )
@@ -111,6 +112,8 @@ def claim(
                 base_commit_sha=base_sha,
                 security_scope_id=scope,
                 target_branch=event.get("data", {}).get("target_branch"),
+                history_cutoff=event.get("data", {}).get("history_cutoff"),
+                parent_brief_run_id=event.get("data", {}).get("parent_brief_run_id"),
             ),
             tenant,
             EventEnvelope.model_validate(event),
@@ -524,6 +527,25 @@ class FixWorker:
 
     def _run(self, claimed: ClaimedFix) -> FixOutcome:
         sources = self._sources_for(claimed.request.security_scope_id)
+        if claimed.request.history_cutoff is not None:
+            if not self._context.historical_execution_enabled or claimed.starter:
+                return failed_fix(
+                    claimed, self._settings, HISTORICAL_ISOLATION_NOT_READY,
+                    "Historical execution is disabled or unsupported for this ticket kind.",
+                )
+            bind = getattr(sources, "for_historical_run", None)
+            if bind is None:
+                return failed_fix(
+                    claimed, self._settings, HISTORICAL_ISOLATION_NOT_READY,
+                    "Historical evidence reader is unavailable.",
+                )
+            try:
+                sources = bind(AnalysisRequestedV1.model_validate(claimed.event.data), claimed.tenant_id)
+            except (ValueError, PermissionError):
+                return failed_fix(
+                    claimed, self._settings, "historical_parent_unavailable",
+                    "The exact historical parent brief or its execution context is unavailable.",
+                )
         if claimed.starter:
             if not self._starters_enabled:
                 return failed_fix(
