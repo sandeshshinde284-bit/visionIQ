@@ -208,6 +208,10 @@ class PostgresFixSources:
             historical_parent=row[0],
         )
 
+    @property
+    def historical_context_bound(self) -> bool:
+        return self._historical_parent is not None
+
     def load_ticket(self, project_id: str, ticket_id: str) -> TicketText | None:
         return self._brief_sources.load_ticket(project_id, ticket_id)
 
