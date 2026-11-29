@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from app.defect.guardrails import hides_tests
@@ -281,3 +282,19 @@ def test_the_wait_ends_when_told_to_stop() -> None:
     )
 
     assert found is None and clock["now"] == 900
+
+
+def test_historical_tasks_have_a_distinct_version_and_cutoff() -> None:
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
+    task = build_task(
+        run_id=RUN, ticket={}, repository={}, base_sha=BASE,
+        knowledge={}, rules={}, deadline_epoch=1_800_000_000, history_cutoff=cutoff,
+    )
+    assert task["task_version"] == 2
+    assert task["history_cutoff"] == cutoff.isoformat()
+    assert parse_result(raw(result()), RUN, BASE, task_version=2)[0] is None
+    assert parse_result(raw(result(task_version=2)), RUN, BASE)[0] is None
+    assert parse_result(raw(result(task_version=2)), RUN, BASE, task_version=2)[0] is not None
+    assert parse_result(
+        raw(result(task_version=2, context={"ado": "used"})), RUN, BASE, task_version=2
+    )[0] is None
