@@ -327,8 +327,28 @@ class PostgresFixSources:
 
     def historical_fixes(self, ticket: TicketText, paths: Sequence[str]) -> list[HistoricalFix]:
         names = sorted({path.replace("\\", "/").lstrip("/").lower() for path in paths} - {""})
-        if self._historical_parent is not None or not names or not self._scopes:
+        if not names or not self._scopes:
             return []
+        if self._historical_parent is not None:
+            read = getattr(self._brief_sources, "historical_fix_rows", None)
+            if read is None:
+                return []
+            rows = read(files=names, self_key=ticket.item_key)
+            distinct: dict[tuple[str, str], HistoricalFix] = {}
+            for ticket_id, _, kind, fix_id, classification, paths, sha, _ in rows:
+                if not sha:
+                    continue
+                distinct.setdefault(
+                    (kind, fix_id),
+                    HistoricalFix(
+                        ticket_id,
+                        f"PR {fix_id}" if kind == "pull_request" else f"commit {fix_id[:12]}",
+                        tuple(paths),
+                        "inferred" if classification == "inferred" else "explicit",
+                        (sha,),
+                    ),
+                )
+            return list(distinct.values())[:MAX_HISTORICAL_FIXES]
         with self._connect() as connection:
             # nosemgrep: sqlalchemy-execute-raw-query
             rows = connection.execute(
