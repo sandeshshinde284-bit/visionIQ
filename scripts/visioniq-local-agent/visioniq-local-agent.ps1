@@ -58,6 +58,8 @@ param(
     # Set by start-agent.ps1: the agent ends at its next poll once that process is gone.
     [int]$SupervisorPid = 0,
     [switch]$Once,
+    # Historical runs use a dedicated isolated machine/account, task bucket and fresh work root.
+    [switch]$Historical,
     # A task file to work on instead of the bucket: the result is written next to it, nothing is
     # uploaded. For a dry run or a demo.
     [string]$TaskFile = ''
@@ -75,8 +77,16 @@ $env:TF_BUILD = 'true'
 # a warning: every program the user starts can read it (found in review). Either way it is taken
 # out of this process's environment at once: Claude Code and the tests it writes and runs never
 # inherit it; only the MCP server gets it, for the length of a Claude call.
-$adoReadPat = Read-AdoTokenFile (Get-AdoTokenPath)
-if (-not $adoReadPat -and $env:ADO_READ_PAT) {
+if ($Historical) {
+    if (-not $Once -or -not $PSBoundParameters.ContainsKey('WorkRoot')) {
+        throw 'Historical mode requires -Once and an explicit fresh -WorkRoot on an isolated runner.'
+    }
+    if ((Test-Path $WorkRoot) -and @(Get-ChildItem -Force -LiteralPath $WorkRoot).Count -gt 0) {
+        throw 'Historical work root must be empty; never reuse a previous execution workspace.'
+    }
+}
+$adoReadPat = if (-not $Historical) { Read-AdoTokenFile (Get-AdoTokenPath) } else { $null }
+if (-not $Historical -and -not $adoReadPat -and $env:ADO_READ_PAT) {
     $adoReadPat = "$env:ADO_READ_PAT"
     Write-Warning 'ADO_READ_PAT is read from the environment, where every program can see it: run set-ado-token.ps1 and remove the variable.'
 }
@@ -108,7 +118,11 @@ Get-ChildItem -Path $WorkRoot -Directory -Filter 'repo-*' -ErrorAction SilentlyC
 # The agent's own copy of a task's repository: only its tasks' base commits and their history, so
 # work done after a base (on any branch) is never on this machine.
 function Use-TaskRepo($task) {
-    $script:repo = Join-Path $WorkRoot "repo-$("$($task.repository.id)" -replace '[^A-Za-z0-9._-]', '_')"
+    if ($Historical) {
+        $script:repo = Join-Path $WorkRoot ("repo-" + [guid]::NewGuid().ToString('N'))
+    } else {
+        $script:repo = Join-Path $WorkRoot "repo-$("$($task.repository.id)" -replace '[^A-Za-z0-9._-]', '_')"
+    }
     if (-not (Test-Path (Join-Path $repo '.git'))) {
         & git init --quiet -- $repo 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "git init failed for $repo" }
@@ -557,11 +571,22 @@ function Invoke-TaskSteps($task) {
     Write-Step "task $run for ticket $(Limit "$($task.ticket.id)" 40): fetching $($task.base_sha)"
     $source = Get-TaskSource $task
     if (-not $source) { throw "the task's repository address is not an Azure DevOps address of $($task.repository.id)" }
-    & git -C $repo remote remove origin 2>$null | Out-Null
-    & git -C $repo remote add origin $source 2>&1 | Out-Null
-    # The base commit and its own history only: later work on any branch is not part of it.
-    & git -C $repo fetch --quiet origin -- $task.base_sha 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "fetching $($task.base_sha) failed (is git signed in to Azure DevOps?)" }
+    if ($Historical) {
+        # No origin, tags, shared objects or fallback. The caller must enforce OS/network isolation
+        # for Claude and the generated tests; tool permissions alone are not that boundary.
+        & git -C $repo -c http.followRedirects=false fetch --quiet --no-tags --no-recurse-submodules -- $source $task.base_sha 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Historical baseline fetch failed' }
+        if ((& git -C $repo rev-parse --is-shallow-repository) -ne 'false' -or
+            -not (Test-HistoricalGitObjects $repo $task.base_sha)) {
+            throw 'Historical Git objects could not be verified'
+        }
+        & git -C $repo config credential.helper '' 2>$null | Out-Null
+    } else {
+        & git -C $repo remote remove origin 2>$null | Out-Null
+        & git -C $repo remote add origin $source 2>&1 | Out-Null
+        & git -C $repo fetch --quiet origin -- $task.base_sha 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "fetching $($task.base_sha) failed (is git signed in to Azure DevOps?)" }
+    }
     New-Worktree $fixTree $task.base_sha
     Send-Progress 'code_fetched'
     Start-BaseSuite $task $work $logs
@@ -580,7 +605,7 @@ function Invoke-TaskSteps($task) {
     # the result fields that go with it (found in review: no safe order to update agent and service).
     $wantsQuality = Test-QualityRequested $task
     $organization = Get-AdoOrganization "$($task.ticket.url)"
-    $ado = [bool]($adoReadPat -and $organization)
+    $ado = [bool](-not $Historical -and $adoReadPat -and $organization)
     $mcpArgs = @('--strict-mcp-config')  # never the user's own MCP servers
     $tokenFile = Join-Path $work 'ado-token.dpapi'
     if ($ado) {
@@ -593,6 +618,9 @@ function Invoke-TaskSteps($task) {
     $deny = 'WebFetch,WebSearch,Bash(git push:*),Bash(git commit:*),Bash(curl:*),' + ($AdoWriteTools -join ',')
     # The reviewer may read history and run the tests, but not edit.
     $reviewTools = "Read,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git blame:*),Bash($($testCommand):*)$readTools"
+    if ($Historical) {
+        $deny += ',Bash(git fetch:*),Bash(git pull:*),Bash(git clone:*),Bash(git remote:*),mcp__ado__*'
+    }
     $reviewDeny = "Edit,Write,NotebookEdit,$deny"
     $summaryPath = Join-Path $fixTree 'visioniq-fix.json'
     $readSummary = { if (Test-Path $summaryPath) { try { Get-Content -Raw -Encoding UTF8 $summaryPath | ConvertFrom-Json } catch { $null } } else { $null } }
@@ -723,7 +751,8 @@ function Invoke-TaskSteps($task) {
     $agent = @{ name = 'claude-code'; version = (Limit ((& $Claude --version 2>$null) -join '').Trim() 60); model = (Limit "$(@($meta.modelUsage.PSObject.Properties.Name) -join ',')" 80); turns = [int]($meta.num_turns) }
     # The fix-quality policy this agent follows, only when the task asks for it.
     if ($wantsQuality) { $agent.quality_policy = $SupportedQualityPolicy }
-    $result = [ordered]@{ task_version = 1; run_id = $run; base_sha = $task.base_sha; machine = $machine; agent = $agent }
+    $taskVersion = if ($Historical) { 2 } else { 1 }
+    $result = [ordered]@{ task_version = $taskVersion; run_id = $run; base_sha = $task.base_sha; machine = $machine; agent = $agent }
     $fail = { param($detail) $result.status = 'failed'; $result.detail = (Limit $detail 2000); $result }
 
     if (-not $summary -or $summary.status -eq 'not_reproduced') {
@@ -877,7 +906,7 @@ function Invoke-TaskSteps($task) {
 function ConvertTo-ResultJson($result) {
     $json = $result | ConvertTo-Json -Depth 10
     if ([Text.Encoding]::UTF8.GetByteCount($json) -le $maxResultBytes) { return $json }
-    $small = [ordered]@{ task_version = 1; run_id = $result.run_id; base_sha = $result.base_sha; status = 'failed'
+    $small = [ordered]@{ task_version = $result.task_version; run_id = $result.run_id; base_sha = $result.base_sha; status = 'failed'
         detail = 'The result was larger than VisionIQ accepts (8 MB); the fix is too big to send.'
         machine = $result.machine; agent = $result.agent }
     return ($small | ConvertTo-Json -Depth 10)
@@ -885,7 +914,7 @@ function ConvertTo-ResultJson($result) {
 
 if ($TaskFile) {
     $task = Get-Content -Raw -Encoding UTF8 $TaskFile | ConvertFrom-Json
-    $problem = Test-TaskShape $task
+    $problem = Test-TaskShape $task ([bool]$Historical)
     if ($problem) { throw "Not a fix task: $problem" }
     Use-TaskRepo $task
     $result = Invoke-Task $task
@@ -913,7 +942,8 @@ while ($true) {
         Write-Step "the supervisor (process $SupervisorPid) has stopped; this agent ends"
         exit 3
     }
-    $listing = @(& gcloud storage ls "gs://$Bucket/fix-tasks/*.json" 2>&1 | ForEach-Object { "$_" })
+    $taskPrefix = if ($Historical) { 'historical-fix-tasks' } else { 'fix-tasks' }
+    $listing = @(& gcloud storage ls "gs://$Bucket/$taskPrefix/*.json" 2>&1 | ForEach-Object { "$_" })
     $names = @($listing | Where-Object { $_ -like "gs://*" })
     $unreadable = Get-ListingProblem $LASTEXITCODE @($listing | Where-Object { $_ -notlike "gs://*" })
     if ($unreadable -and ((Get-Date) - $lastWarned).TotalMinutes -ge 10) {
@@ -931,7 +961,7 @@ while ($true) {
         $raw = Get-Object $name
         if (-not $raw) { continue }  # not readable now: tried again at the next poll
         $task = try { $raw | ConvertFrom-Json } catch { $null }
-        $problem = Test-TaskShape $task
+        $problem = Test-TaskShape $task ([bool]$Historical)
         if ($problem) { Write-Step "skipped $name, not a fix task: $problem"; Add-Content $done $name; continue }
         if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -gt [int64]$task.deadline_epoch) { Write-Step "task $($task.run_id) expired"; Add-Content $done $name; continue }
         $claim = Request-Claim $task.run_id
@@ -951,7 +981,8 @@ while ($true) {
                 $result = Invoke-Task $task
             } catch {
                 Write-Step "task $($task.run_id) failed: $($_.Exception.Message)"
-                $result = [ordered]@{ task_version = 1; run_id = $task.run_id; base_sha = $task.base_sha; status = 'failed'
+                $taskVersion = if ($Historical) { 2 } else { 1 }
+                $result = [ordered]@{ task_version = $taskVersion; run_id = $task.run_id; base_sha = $task.base_sha; status = 'failed'
                     detail = "The local agent failed: $($_.Exception.GetType().Name)."
                     machine = @{ os = 'windows'; architecture = (Limit ("$env:PROCESSOR_ARCHITECTURE".ToLower()) 40) }; agent = @{ name = 'claude-code' } }
             }
@@ -962,11 +993,15 @@ while ($true) {
             [IO.File]::WriteAllText($file, (ConvertTo-ResultJson $result))
             Remove-Worktree (Join-Path $work 'fix')
         }
-        if (-not (Send-Result $task.run_id)) { continue }
+        if (-not (Send-Result $task.run_id)) {
+            if ($Historical) { throw "Historical result upload failed; preserve this runner for manual recovery." }
+            continue
+        }
         Send-Progress 'result_sent'
         $script:progressRun = $null
         Add-Content $done $name
         Write-Step "task $($task.run_id): result sent"
+        if ($Historical) { break } # one benchmark per isolated runner
     }
     if ($Once) { break }
     Start-Sleep -Seconds $PollSeconds

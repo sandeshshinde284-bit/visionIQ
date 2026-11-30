@@ -20,6 +20,10 @@ public interface IPickupSource
 public interface IBaseCommitResolver
 {
     Task<string> ResolveAsync(ProjectPickupPolicy project, CancellationToken cancellationToken);
+
+    // Older resolvers must not silently substitute a current date for a historical baseline.
+    Task<DateTimeOffset> ResolveCommitDateAsync(ProjectPickupPolicy project, string sha, CancellationToken cancellationToken) =>
+        Task.FromException<DateTimeOffset>(new NotSupportedException("Historical baseline date is unavailable."));
 }
 
 /// <summary>One revision of a work item, reduced to what the pickup rules read.</summary>
@@ -129,6 +133,24 @@ public sealed class AdoPickupSource(AdoClient client) : IPickupSource, IBaseComm
         return Text(head, "objectId") is { Length: 40 } sha
             ? sha.ToLowerInvariant()
             : throw new InvalidOperationException("The configured branch was not found in the repository.");
+    }
+
+    /// <summary>Read the committer timestamp of the exact baseline, never the branch creation time.</summary>
+    public async Task<DateTimeOffset> ResolveCommitDateAsync(ProjectPickupPolicy project, string sha, CancellationToken cancellationToken)
+    {
+        var uri = client.BuildUri(project.Project,
+            "_apis/git/repositories/" + Uri.EscapeDataString(project.RepositoryId) + "/commits/" + Uri.EscapeDataString(sha));
+        using var response = await client.GetAsync(uri, cancellationToken);
+        var root = response.Root;
+        if (!string.Equals(Text(root, "commitId"), sha, StringComparison.OrdinalIgnoreCase) ||
+            !root.TryGetProperty("committer", out var committer) ||
+            !DateTimeOffset.TryParse(Text(committer, "date"), CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var date) || date > DateTimeOffset.UtcNow)
+        {
+            throw new InvalidOperationException("The exact baseline has no usable committer timestamp.");
+        }
+
+        return date.ToUniversalTime();
     }
 
     /// <summary>

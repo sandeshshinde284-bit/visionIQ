@@ -19,6 +19,16 @@ Check ($null -ne (Test-TaskShape $task)) 'a run id that is a path is refused'
 $task = $good.PSObject.Copy(); $task.repository = [pscustomobject]@{ id = 'x; rm -rf /' }
 Check ($null -ne (Test-TaskShape $task)) 'a repository id with a command is refused'
 
+# Historical tasks cannot be consumed by a normal or old-version execution path.
+$historical = $good.PSObject.Copy()
+$historical | Add-Member -NotePropertyName task_version -NotePropertyValue 2
+$historical | Add-Member -NotePropertyName history_cutoff -NotePropertyValue '2026-01-01T00:00:00Z'
+Check ($null -ne (Test-TaskShape $historical)) 'normal agent refuses historical task'
+Check ($null -eq (Test-TaskShape $historical $true)) 'historical agent accepts a version 2 cutoff'
+Check ($null -ne (Test-TaskShape $good $true)) 'historical agent refuses old task'
+$historical.history_cutoff = '2026-01-01T00:00:00'
+Check ($null -ne (Test-TaskShape $historical $true)) 'historical agent refuses naive cutoff'
+
 # Paths Claude Code names: only plain paths inside the worktree.
 $tree = Join-Path ([IO.Path]::GetTempPath()) ("viq-test-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tree | Out-Null

@@ -46,6 +46,32 @@
       "title": "Base Commit Sha",
       "type": "string"
     },
+    "history_cutoff": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "History Cutoff"
+    },
+    "parent_brief_run_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Brief Run Id"
+    },
     "repository_id": {
       "pattern": "^[A-Za-z0-9_.:/-]{1,256}$",
       "title": "Repository Id",

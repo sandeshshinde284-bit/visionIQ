@@ -19,6 +19,9 @@ import psycopg
 
 from app.knowledge import search, snapshots
 from app.knowledge.embeddings import Embedder
+from app.knowledge.historical import (
+    ELIGIBLE_CHUNK_SQL, HISTORICAL_LIMITATION, HistoricalCodeScope, code_parameters, validate_cutoff,
+)
 from app.knowledge.landed import LANDED_CHANGE
 from app.knowledge.redaction import redact
 
@@ -348,6 +351,8 @@ def retrieve(
     live_check: Callable[[str], bool],
     limit: int = 10,
     exclude: Sequence[str] = (),
+    history_cutoff: datetime | None = None,
+    historical_code: HistoricalCodeScope | None = None,
 ) -> EvidenceBundle:
     """Run the hybrid retrieval for one caller. ``connect`` opens a DB connection per lane.
 
@@ -359,6 +364,11 @@ def retrieve(
     means that choice -- even a deliberate ``lambda key: True`` to skip it -- has to be made
     visibly at the call site, not fallen into by omission.
     """
+    historical = history_cutoff is not None
+    history_args = (
+        {"history_cutoff": validate_cutoff(history_cutoff), "historical_code": historical_code}
+        if history_cutoff is not None else {}
+    )
     started = time.perf_counter()
     scopes = [s for s in scopes if s]
     clean = redact(query).text
@@ -414,7 +424,8 @@ def retrieve(
                 h.item_key
                 for h in _per_item(
                     search.keyword(
-                        conn, terms, scopes, LANE_LIMIT, match="any", snapshot=snapshot_id
+                        conn, terms, scopes, LANE_LIMIT, match="any", snapshot=snapshot_id,
+                        **history_args
                     )
                 )
             ]
@@ -424,12 +435,15 @@ def retrieve(
             return [
                 h.item_key
                 for h in _per_item(
-                    search.vector(conn, embedder, clean, scopes, LANE_LIMIT, snapshot=snapshot_id)
+                    search.vector(
+                        conn, embedder, clean, scopes, LANE_LIMIT, snapshot=snapshot_id,
+                        **history_args,
+                    )
                 )
             ]
 
     def code_path_lane():
-        if not files and not signals.symbols:
+        if historical or (not files and not signals.symbols):
             return []
         with connect() as conn:
             # nosemgrep: sqlalchemy-execute-raw-query
@@ -444,7 +458,7 @@ def retrieve(
             ).fetchall()
 
     def lesson_lane():
-        if not files:
+        if historical or not files:
             return []
         with connect() as conn:
             return [
@@ -492,8 +506,17 @@ def retrieve(
         chunks = {
             row[0]: row
             for row in conn.execute(
-                BEST_CHUNKS_SQL,
-                {"keys": list(readable), "scopes": scopes, "q": terms, "snapshot": snapshot_id},
+                BEST_CHUNKS_SQL.replace(
+                    "ORDER BY c.item_key", f"AND ({ELIGIBLE_CHUNK_SQL})\nORDER BY c.item_key"
+                ) if historical else BEST_CHUNKS_SQL,
+                {
+                    "keys": list(readable), "scopes": scopes, "q": terms,
+                    "snapshot": snapshot_id,
+                    **(
+                        {"history_cutoff": history_cutoff, **code_parameters(historical_code)}
+                        if historical else {}
+                    ),
+                },
             )
         }
     # The callback is mandatory and fail-closed. Cache its outcome across result/lesson checks
@@ -565,6 +588,11 @@ def retrieve(
         if member_keys and all(access_allowed(key) for key in member_keys)
     ]
     status, reasons, suggestions = judge(signals, results)
+    if historical:
+        reasons = [
+            *reasons, HISTORICAL_LIMITATION,
+            "lessons search unavailable: historical aggregate provenance is not verified.",
+        ]
     if degraded:
         reasons = [*reasons, *degraded, "Results may be incomplete."]
         if status == "answered" and len(degraded) >= 2:

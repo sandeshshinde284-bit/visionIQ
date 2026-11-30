@@ -53,7 +53,8 @@ public sealed record ProjectPickupPolicy(
     string RepositoryId,
     string Branch,
     string? BaseCommitSha,
-    string SecurityScopeId)
+    string SecurityScopeId,
+    bool HistoricalIsolation = false)
 {
     public TicketKind? KindOf(string workItemType) =>
         DefectTypes.Contains(workItemType, StringComparer.OrdinalIgnoreCase) ? TicketKind.Defect
@@ -258,7 +259,8 @@ public sealed partial record PickupPolicy(
                 entry.RepositoryId ?? string.Empty,
                 entry.Branch?.Trim() ?? string.Empty,
                 entry.BaseCommitSha,
-                entry.SecurityScopeId ?? string.Empty));
+                entry.SecurityScopeId ?? string.Empty,
+                entry.HistoricalIsolation ?? false));
         }
 
         if (projects.Count == 0)
@@ -310,5 +312,6 @@ public sealed partial record PickupPolicy(
         string? RepositoryId,
         string? Branch,
         string? BaseCommitSha,
-        string? SecurityScopeId);
+        string? SecurityScopeId,
+        bool? HistoricalIsolation);
 }

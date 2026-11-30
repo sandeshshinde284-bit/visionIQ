@@ -8,8 +8,22 @@ function Limit([string]$text, [int]$length) {
 
 # A fix task as VisionIQ writes it, or why it is not one. Found in review: base_sha went to
 # `git fetch` unchecked, so a task with '--upload-pack=...' ran a command on the laptop.
-function Test-TaskShape($task) {
+function Test-TaskShape($task, [bool]$historical = $false) {
     if (-not $task) { return 'the task could not be read' }
+    $version = "$($task.task_version)"
+    if ($historical) {
+        if ($version -ne '2' -or "$($task.history_cutoff)" -notmatch '(Z|[+-][0-9]{2}:[0-9]{2})$') {
+            return 'historical agent requires a version 2 task with a timezone-aware cutoff'
+        }
+        $cutoff = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse("$($task.history_cutoff)", [ref]$cutoff) -or $cutoff -gt [DateTimeOffset]::UtcNow) {
+            return 'invalid historical cutoff'
+        }
+    } elseif ($null -ne $task.history_cutoff -or $version -eq '2') {
+        return 'historical task requires the dedicated historical agent'
+    } elseif ($version -and $version -ne '1') {
+        return 'unsupported task version'
+    }
     if ("$($task.run_id)" -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { return 'run_id is not a run id' }
     if ("$($task.base_sha)" -cnotmatch '^[0-9a-f]{40}$') { return 'base_sha is not a commit id' }
     if ("$($task.repository.id)" -notmatch '^[A-Za-z0-9._-]{1,100}$') { return 'repository.id is not a repository id' }
@@ -582,6 +596,22 @@ function Get-TaskSource($task) {
 
 # Marker on every comment VisionIQ posts (BriefCommentRenderer.MarkerPrefix).
 $VisionIqCommentMarker = 'visioniq-brief'
+
+# Prove all objects fetched into the fresh Git database are reachable from the baseline.
+# Check before giving the worktree to Claude; even an unexpected extra blob is refused.
+function Test-HistoricalGitObjects([string]$repo, [string]$sha) {
+    if ("$sha" -cnotmatch '^[0-9a-f]{40}$') { return $false }
+    $reachable = @(& git -C $repo rev-list --objects --no-object-names $sha 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $reachable) { return $false }
+    $objects = @(& git -C $repo cat-file --batch-all-objects '--batch-check=%(objectname)' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $objects) { return $false }
+    $allowed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($object in $reachable) { [void]$allowed.Add("$object") }
+    foreach ($object in $objects) {
+        if (-not $allowed.Contains("$object")) { return $false }
+    }
+    return $true
+}
 
 # This machine's agent id, kept in the work folder so it survives restarts.
 function Get-AgentId([string]$workRoot) {

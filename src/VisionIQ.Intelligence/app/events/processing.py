@@ -49,6 +49,7 @@ class EventContext:
     # STARTER_PIPELINE_ENABLED: accepted deep requests of an ENHANCEMENT ticket are answered by
     # the same worker with a starter scaffold (ENH-02).
     starter_pipeline_enabled: bool = False
+    historical_execution_enabled: bool = False
 
 
 Handler = Callable[[psycopg.Connection, EventEnvelope, EventContext], None]
@@ -64,6 +65,7 @@ PIPELINE_DISABLED = "analysis_pipeline_disabled"
 DEEP_ANALYSIS_NOT_IMPLEMENTED = "deep_analysis_not_implemented"
 # A deep request for an enhancement asks for a starter scaffold (ENH-02), never for a fix.
 STARTER_PIPELINE_DISABLED = "starter_pipeline_disabled"
+HISTORICAL_ISOLATION_NOT_READY = "historical_isolation_not_ready"
 
 _INSERT_REQUEST = (
     "INSERT INTO knowledge.analysis_requests (run_id, event_id, tenant_id, project_id, "
@@ -84,7 +86,15 @@ def handle_analysis_requested(
     is not set up to do is answered BLOCKED now."""
     request = AnalysisRequestedV1.model_validate(envelope.data)
     blocked: str | None
-    if request.analysis_mode != "brief" and request.ticket_kind == "enhancement":
+    historical = request.history_cutoff is not None
+    if historical and (
+        not context.historical_execution_enabled
+        or request.history_cutoff > envelope.occurred_at
+        or request.ticket_kind != "defect"
+        or (request.analysis_mode == "deep" and request.parent_brief_run_id is None)
+    ):
+        blocked = HISTORICAL_ISOLATION_NOT_READY
+    elif request.analysis_mode != "brief" and request.ticket_kind == "enhancement":
         blocked = None if context.starter_pipeline_enabled else STARTER_PIPELINE_DISABLED
     elif request.analysis_mode != "brief":
         blocked = None if context.defect_pipeline_enabled else DEEP_ANALYSIS_NOT_IMPLEMENTED

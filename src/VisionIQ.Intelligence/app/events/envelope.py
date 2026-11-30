@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 import structlog
-from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, StringConstraints, model_validator
 
 PRODUCER = "VisionIQ.Intelligence"
 
@@ -75,6 +75,18 @@ class AnalysisRequestedV1(BaseModel):
     ticket_kind: Literal["defect", "enhancement"] = "defect"
     # Pickup branch; older events have none.
     target_branch: TargetBranch | None = None
+    history_cutoff: AwareDatetime | None = None
+    parent_brief_run_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _historical_parent(self) -> "AnalysisRequestedV1":
+        if self.parent_brief_run_id is not None and (
+            self.history_cutoff is None
+            or self.analysis_mode != "deep"
+            or self.parent_brief_run_id.int == 0
+        ):
+            raise ValueError("historical parent requires a cutoff and a deep request")
+        return self
 
 
 class AnalysisCompletedV1(BaseModel):

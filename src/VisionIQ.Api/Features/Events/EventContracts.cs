@@ -16,7 +16,9 @@ public sealed record AnalysisRequestedV1(
     // brief or enhancement guidance. Optional in the contract: an event without it is a defect, as before.
     string TicketKind = AnalysisRequestedV1.Defect,
     // Pickup branch; optional because older events have none.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetBranch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetBranch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? HistoryCutoff = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ParentBriefRunId = null)
 {
     public const string Defect = "defect";
 
@@ -100,6 +102,9 @@ public static partial class EventContracts
         Require(
             data.TicketKind is AnalysisRequestedV1.Defect or AnalysisRequestedV1.Enhancement, "data/ticket_kind");
         Require(data.TargetBranch is null || IsBranch(data.TargetBranch), "data/target_branch");
+        Require(data.HistoryCutoff is null || data.HistoryCutoff <= envelope.OccurredAt, "data/history_cutoff");
+        Require(data.ParentBriefRunId is null || (data.HistoryCutoff is not null &&
+            data.AnalysisMode == AnalysisMode.Deep && data.ParentBriefRunId != Guid.Empty), "data/parent_brief_run_id");
     }
 
     private static void ValidateAnalysisCompleted(EventEnvelope envelope)

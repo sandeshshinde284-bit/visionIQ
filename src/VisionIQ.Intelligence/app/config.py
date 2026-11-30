@@ -159,6 +159,9 @@ class Settings(BaseSettings):
     # ends BLOCKED (local_fix_unavailable) with no cloud fix and no pull request.
     defect_local_backup: bool = True
     defect_fix_task_bucket: str | None = None
+    # Enable only after the dedicated historical runner and bucket are isolated.
+    historical_execution_enabled: bool = False
+    historical_fix_task_bucket: str | None = None
     defect_local_wait_seconds: float = Field(default=2400.0, gt=0, le=10_800)
     defect_local_poll_seconds: float = Field(default=10.0, gt=0, le=300)
     # The Claude Code model a fix task asks for, by the run's complexity tier (the same rating

@@ -30,7 +30,7 @@ import textwrap
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -61,6 +61,7 @@ from app.defect.generate import (
 from app.defect.local_fix import (
     AGENT_HEARTBEAT,
     BACKUP_RESERVE_SECONDS,
+    HISTORICAL_TASK_PREFIX,
     MACHINE_SILENT_MINUTES,
     MACHINE_STEPS,
     PROGRESS_PREFIX,
@@ -288,6 +289,8 @@ class FixSettings:
     # False: no cloud fixer after the machine (DEFECT_LOCAL_BACKUP); the run ends BLOCKED instead.
     local_backup: bool = True
     fix_task_bucket: str | None = None
+    historical_execution_enabled: bool = False
+    historical_fix_task_bucket: str | None = None
     local_wait_seconds: float = 2400.0
     local_poll_seconds: float = 10.0
     # The Claude Code model a fix task asks for, by complexity tier, and its turn budget; the
@@ -349,6 +352,8 @@ class FixSettings:
             # Its own bucket, never the evidence bucket (found in review: a developer's machine
             # would then need access to all evidence). None: laptop fixing stays off.
             fix_task_bucket=app.defect_fix_task_bucket,
+            historical_execution_enabled=app.historical_execution_enabled,
+            historical_fix_task_bucket=app.historical_fix_task_bucket,
             local_wait_seconds=app.defect_local_wait_seconds,
             local_poll_seconds=app.defect_local_poll_seconds,
             local_models={
@@ -695,7 +700,26 @@ class _FixRun:
         self.sources = sources
         self.gateway = gateway
         self.policy = policy
-        self.settings = settings
+        self.historical = request.history_cutoff is not None
+        self.historical_ready = (
+            settings.historical_execution_enabled
+            and bool(settings.historical_fix_task_bucket)
+            and settings.historical_fix_task_bucket != settings.fix_task_bucket
+            and settings.fix_mode == "local"
+            and request.parent_brief_run_id is not None
+            and getattr(sources, "historical_context_bound", False) is True
+        )
+        self.settings = (
+            replace(
+                settings,
+                fix_task_bucket=settings.historical_fix_task_bucket,
+                local_backup=False,
+                repo_fetch="historical",
+                repo_cache_dir=None,
+                keep_workspace=False,
+            )
+            if self.historical else settings
+        )
         self.runner_for = runner_for
         self.clock = clock
         # Phase 2: where fix tasks and results are exchanged with a developer's machine.
@@ -810,6 +834,9 @@ class _FixRun:
             base_sha=request.base_commit_sha,
             policy_revision=self.policy.revision if self.policy else None,
         )
+        if self.historical and not self.historical_ready:
+            self.limitations.append("The isolated historical execution environment is not available.")
+            return self._blocked("historical_isolation_not_ready")
         repo = self.policy.repository(request.repository_id) if self.policy else None
         if repo is None:
             self.limitations.append(
@@ -996,6 +1023,8 @@ class _FixRun:
         kept: list[HistoricalFix] = []
         for fix in fixes:
             seen = [workspace.contains(commit) for commit in fix.commits]
+            if self.historical and not any(found is True for found in seen):
+                continue
             if seen and all(found is False for found in seen):
                 continue
             kept.append(fix)
@@ -1122,6 +1151,7 @@ class _FixRun:
             },
             deadline_epoch=time.time() + wait,
             agent=self._agent(),
+            history_cutoff=request.history_cutoff,
         )
         _log().info(
             "fix_task_agent",
@@ -1129,7 +1159,8 @@ class _FixRun:
             tier=task["agent"]["tier"],
             max_turns=task["agent"]["max_turns"],
         )
-        task_name = f"{TASK_PREFIX}{run_id}.json"
+        prefix = HISTORICAL_TASK_PREFIX if self.historical else TASK_PREFIX
+        task_name = f"{prefix}{run_id}.json"
         result_name = f"{RESULT_PREFIX}{run_id}/result.json"
         if wait <= 0:
             # Found in review: with the default budget this happened silently.
@@ -1246,7 +1277,9 @@ class _FixRun:
             )
             _log().warning("fix_task_unanswered", waited_ms=self.fix_ms)
             return None
-        result, problem = parse_result(raw, run_id, request.base_commit_sha)
+        result, problem = parse_result(
+            raw, run_id, request.base_commit_sha, task_version=task["task_version"]
+        )
         if result is None:
             return self._local_unused(problem)
         progress.record(

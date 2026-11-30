@@ -86,12 +86,35 @@ public sealed class PickupProcessor(
             return;
         }
 
+        DateTimeOffset? historyCutoff = null;
+        if (project.HistoricalIsolation)
+        {
+            try
+            {
+                if (commits is null)
+                {
+                    throw new InvalidOperationException("Historical pickup needs a baseline date resolver.");
+                }
+
+                historyCutoff = await commits.ResolveCommitDateAsync(project, baseCommit, cancellationToken);
+                if (historyCutoff > DateTimeOffset.UtcNow)
+                {
+                    throw new InvalidOperationException("Historical cutoff is in the future.");
+                }
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+            {
+                await RetryOrFailAsync(pickup, attempts, "history_cutoff_unresolved", error, cancellationToken);
+                return;
+            }
+        }
+
         var run = new NewAnalysisRun(
             Guid.NewGuid(),
             eventing.TenantId,
             new AnalysisRequestedV1(
                 project.ProjectId, pickup.TicketId, pickup.TicketRevision, project.RepositoryId, baseCommit,
-                AnalysisMode.Brief, project.SecurityScopeId, TicketPickup.KindCode(pickup.Kind), project.Branch),
+                AnalysisMode.Brief, project.SecurityScopeId, TicketPickup.KindCode(pickup.Kind), project.Branch, historyCutoff),
             pickup.TraceId,
             TicketPickup.TriggerCode(pickup.Trigger),
             TicketPickup.KindCode(pickup.Kind),
