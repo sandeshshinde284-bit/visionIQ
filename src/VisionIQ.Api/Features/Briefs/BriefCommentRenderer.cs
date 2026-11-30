@@ -154,7 +154,7 @@ public static class BriefCommentRenderer
             return;
         }
 
-        html.Append("<hr><h4>Risk assessment &middot; ").Append(RiskBadge(risk.Band)).Append("</h4>");
+        html.Append("<hr><br><h4>Risk assessment &middot; ").Append(RiskBadge(risk.Band)).Append("</h4>");
         if (!string.IsNullOrWhiteSpace(risk.Explanation))
         {
             html.Append("<p><i>").Append(Encode(risk.Explanation)).Append("</i></p>");
@@ -380,11 +380,19 @@ public static class BriefCommentRenderer
         StringBuilder html, IEnumerable<BriefAdvice> items, Dictionary<string, BriefEvidence> evidence,
         ILookup<string, BriefDisagreement> disputes)
     {
-        html.Append("<table><tr><th>ID</th><th>Type</th><th>Advice</th><th>Evidence</th></tr>");
-        foreach (var item in items)
+        var rows = items.ToList();
+        // Said once: repeated in every row it wrapped over three lines (seen on a real ticket).
+        if (rows.Count > 0 && rows.All(item => string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal)))
         {
-            html.Append("<tr><td><b>").Append(Encode(item.AdviceId)).Append("</b></td><td>").Append(KindCell(item.Kind))
-                .Append("</td><td>").Append(Encode(item.Statement));
+            html.Append("<p><small>The evidence links are not yet verified.</small></p>");
+        }
+
+        // Two columns: in a column of its own the advice id wrapped ("ADV-" / "001").
+        html.Append("<table><tr><th>Advice</th><th>Evidence</th></tr>");
+        foreach (var item in rows)
+        {
+            html.Append("<tr><td><b>").Append(Encode(item.AdviceId)).Append("</b> &middot; ").Append(KindCell(item.Kind))
+                .Append("<br>").Append(Encode(item.Statement));
             foreach (var dispute in disputes[item.AdviceId])
             {
                 html.Append("<br><i>A second review found this ").Append(Encode(dispute.Verdict)).Append(": ")
@@ -392,9 +400,10 @@ public static class BriefCommentRenderer
             }
 
             html.Append("</td><td>").Append(Sources(item, evidence));
-            if (string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal))
+            if (string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal) &&
+                !rows.All(other => string.Equals(other.EvidenceState, "UNVERIFIED", StringComparison.Ordinal)))
             {
-                html.Append("<br><small>not yet verified</small>");
+                html.Append(" <small>(not yet verified)</small>");
             }
 
             html.Append("</td></tr>");
@@ -424,7 +433,7 @@ public static class BriefCommentRenderer
             html.Append("<tr><td><code>").Append(Encode(name)).Append("</code></td><td>");
             if (slash > 0)
             {
-                html.Append("<small>").Append(Encode(path[..slash])).Append("</small>");
+                html.Append("<small>").Append(Encode(path[..slash].TrimStart('/'))).Append("</small>");
             }
 
             html.Append("</td><td><small>")
@@ -524,7 +533,8 @@ public static class BriefCommentRenderer
         return html.Append(marker).ToString();
     }
 
-    private static string Section(string title) => "<hr><h4>" + Encode(title) + "</h4>";
+    // Azure DevOps drops a heading's margin, so a blank line keeps the title off the rule.
+    private static string Section(string title) => "<hr><br><h4>" + Encode(title) + "</h4>";
 
     // "work_item_current" is the current state of a work item; readers only need the kind.
     private static string EvidenceKind(string kind) =>

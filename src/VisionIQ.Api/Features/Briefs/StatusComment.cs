@@ -78,19 +78,20 @@ public sealed partial record StatusStage(string Kind, string? Detail = null)
 }
 
 /// <summary>
-/// Renders the status comment: one short comment per ticket that says where VisionIQ's work on it is and, when the
+/// Renders the status comment: one short comment per run that says where VisionIQ's work on it is and, when the
 /// run page is on, links to it. Only fixed sentences, the pull request number and the link go in; nothing from the
 /// ticket or a model.
 /// </summary>
 public static class StatusCommentRenderer
 {
     /// <summary>
-    /// The marker that identifies the status comment of a ticket. It starts with the brief's prefix, so VisionIQ
-    /// never reads its own comment back as a rating, a starter request or history, and it is not the marker of any
-    /// run's brief, so the brief publisher never mistakes it for a brief.
+    /// The marker that identifies the status comment of one run: a later run of the ticket posts its own, so an
+    /// earlier run's outcome stays readable. It starts with the brief's prefix, so VisionIQ never reads its own
+    /// comment back as a rating, a starter request or history, and it is not the marker of any run's brief, so the
+    /// brief publisher never mistakes it for a brief.
     /// </summary>
-    public static string Marker(string projectId, string ticketId) =>
-        $"{BriefCommentRenderer.MarkerPrefix} status={projectId}/{ticketId}";
+    public static string Marker(string projectId, string ticketId, Guid runId) =>
+        $"{BriefCommentRenderer.MarkerPrefix} status={projectId}/{ticketId} run={runId:D}";
 
     public static string Render(StatusSnapshot snapshot, StatusStage stage, Uri? runPage)
     {
@@ -114,7 +115,7 @@ public static class StatusCommentRenderer
         }
 
         // Kept for VisionIQ to find the comment again, hidden from readers.
-        html.Append("<span style=\"display:none\">").Append(Encode(Marker(snapshot.ProjectId, snapshot.TicketId))).Append("</span>");
+        html.Append("<span style=\"display:none\">").Append(Encode(Marker(snapshot.ProjectId, snapshot.TicketId, snapshot.RunId))).Append("</span>");
         return html.ToString();
     }
 

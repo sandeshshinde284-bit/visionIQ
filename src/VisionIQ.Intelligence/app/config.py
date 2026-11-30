@@ -168,6 +168,8 @@ class Settings(BaseSettings):
     defect_local_model_standard: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     defect_local_model_complex: str = Field(default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     defect_local_max_turns: int = Field(default=80, ge=5, le=400)
+    # The model of the second-pass review, which only reads and judges the change.
+    defect_local_review_model: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     # RPT-02 proof of concept: when set, the report of a ticket is written to this private
     # bucket each time one of its runs is answered (reports/<project>/<ticket>/report.html).
     # Empty (the default) writes nothing. The bucket must exist; it is never created.

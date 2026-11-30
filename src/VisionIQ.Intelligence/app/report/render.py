@@ -394,8 +394,11 @@ def _proof(fix: Mapping[str, Any]) -> str:
         if kept
         else step(3, "Old tests on the fix", [], "unknown", "none replayed")
     )
+    # The same verdict as the run: red, then green on a developer's machine is not verified.
     headline = (
-        '<span class="tag ok">proven: red, then green, nothing broken</span>'
+        '<span class="tag ok">verified: red, then green, nothing broken</span>'
+        if proof["proven"] and fix["verdict"] == "VERIFIED"
+        else '<span class="tag wait">red, then green, but not verified by VisionIQ</span>'
         if proof["proven"]
         else '<span class="tag unknown">not proven by tests</span>'
     )
@@ -481,6 +484,13 @@ def _gates(fix: Mapping[str, Any]) -> str:
     return f'<div class="gates">{"".join(boxes)}</div>'
 
 
+def _replayed(regression: Mapping[str, Any] | None) -> str:
+    """Related old tests replayed on the fix; none found is said as such, never as a pass."""
+    if not regression or not regression["tests"]:
+        return "Related old tests: none found for this area."
+    return f"Related old tests replayed: {regression['tests']} ({_tag(regression['status'])})"
+
+
 def _fix_run(fix: Mapping[str, Any]) -> str:
     if fix["result"] != "STORED":
         return (
@@ -540,8 +550,7 @@ def _fix_run(fix: Mapping[str, Any]) -> str:
 {"<ul>" + reasons + "</ul>" if reasons else ""}
 <details><summary>Details of this run</summary>
 <h3>What it verified</h3>{tested}
-<p>Reproduction: {_tag(fix["reproducibility"])} Old tests replayed:
-{fix["regression"]["tests"] if fix["regression"] else 0} ({_tag(fix["regression"]["status"]) if fix["regression"] else _tag(None)})</p>
+<p>Reproduction: {_tag(fix["reproducibility"])} {_replayed(fix["regression"])}</p>
 {changed or '<p class="soft">No change was proposed in this run.</p>'}
 {delivered}
 <h3>Test executions</h3><div class="scroll"><table><tr><th>Id</th><th>Purpose</th><th>Code</th>
@@ -623,8 +632,10 @@ def _summary(ticket: Mapping[str, Any]) -> str:
     )
     if not fix:
         did = "has not run a fix"
-    elif proof["proven"]:
+    elif proof["proven"] and fix["verdict"] == "VERIFIED":
         did = "proved the defect and a fix: red, then green, nothing broken"
+    elif proof["proven"]:
+        did = "showed the defect and a fix with tests (red, then green), but did not verify the fix"
     elif fix["reproducibility"] == "REPRODUCED":
         did = "reproduced the defect, but its fix is not proven"
     else:
@@ -665,21 +676,25 @@ def _summary(ticket: Mapping[str, Any]) -> str:
             for label, ok in steps
         ]
         proof_status = (
-            '<span class="tag ok">proven</span>'
+            '<span class="tag ok">verified</span>'
+            if proof["proven"] and fix["verdict"] == "VERIFIED"
+            else '<span class="tag wait">not verified</span>'
             if proof["proven"]
             else '<span class="tag unknown">not proven</span>'
         )
     else:
         proof_lines, proof_status = ["No fix run stored."], _tag(None)
     hits, changed = check["predicted_and_changed"], check["changed_files"]
+    named = len(check["predicted_files"])
     scope_tile = _tile(
         "Where it looked",
         f'<span class="tag {"ok" if hits else "unknown"}">'
-        f"{len(hits)} of {len(changed)} file(s)</span>"
+        f"{len(hits)} of {len(changed)} changed file(s) named</span>"
         if changed
         else '<span class="tag unknown">nothing to compare</span>',
         [
-            "The brief named these files before the fix changed them."
+            f"The brief named {named} file(s); the fix changed {len(changed)}, "
+            f"and {len(hits)} of those {'was' if len(hits) == 1 else 'were'} among them."
             if hits
             else "The brief and the fix name no common file."
             if changed

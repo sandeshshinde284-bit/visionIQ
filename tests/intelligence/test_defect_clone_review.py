@@ -159,6 +159,7 @@ def service_configuration(**overrides) -> SimpleNamespace:
         "defect_local_model_standard": "sonnet-x",
         "defect_local_model_complex": "opus-x",
         "defect_local_max_turns": 55,
+        "defect_local_review_model": "review-x",
         "report_bucket": "some-reports-bucket",
         "report_prefix": "visioniq-reports",
         "llm_data_classification": "RESTRICTED",

@@ -91,8 +91,13 @@ class PatchProposal:
 
 
 def clean(text: object, limit: int = MAX_TEXT_CHARS) -> str:
-    """Model text for a person: one line, bounded, and empty if it is not safe to show."""
-    line = " ".join(str(text or "").split())[:limit]
+    """Model text for a person: one line, bounded, and empty if it is not safe to show. Text over
+    the limit ends at its last full sentence, or with "...", never in the middle of a word."""
+    line = " ".join(str(text or "").split())
+    if len(line) > limit:
+        cut = line[:limit]
+        stop = cut.rfind(". ")
+        line = cut[: stop + 1] if stop > limit // 3 else cut[: limit - 3].rsplit(" ", 1)[0] + "..."
     if not line or looks_like_instruction(line) or redact(line).counts:
         return ""
     return line

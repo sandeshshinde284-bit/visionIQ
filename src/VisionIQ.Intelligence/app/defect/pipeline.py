@@ -294,6 +294,8 @@ class FixSettings:
     # values come from the configuration (DEFECT_LOCAL_MODEL_*, DEFECT_LOCAL_MAX_TURNS).
     local_models: dict[str, str] = field(default_factory=dict)
     local_max_turns: int = 80
+    # The second-pass review's model (DEFECT_LOCAL_REVIEW_MODEL); None: the fixer's model.
+    local_review_model: str | None = None
 
     @staticmethod
     def local_runner_refused(app: Any) -> bool:
@@ -355,6 +357,7 @@ class FixSettings:
                 "complex": app.defect_local_model_complex,
             },
             local_max_turns=app.defect_local_max_turns,
+            local_review_model=app.defect_local_review_model,
         )
 
 
@@ -951,6 +954,16 @@ class _FixRun:
 
         return stop
 
+    def _still_working(self, channel: Any, run_id: str) -> bool:
+        """Whether the agents' heartbeat says a machine is busy with this very run."""
+        try:
+            beat = json.loads(channel.get(AGENT_HEARTBEAT) or b"{}")
+        except Exception:
+            return False
+        return (
+            isinstance(beat, dict) and beat.get("state") == "busy" and beat.get("run_id") == run_id
+        )
+
     def _watch_machine(self, channel: Any, run_id: str) -> Callable[[], None]:
         """Records each new step the developer machine reports, so the run page follows its
         work within one poll instead of only when the result arrives."""
@@ -1196,7 +1209,15 @@ class _FixRun:
         with contextlib.suppress(Exception):
             channel.delete(task_name)
         if raw is None:
-            if self._gave_up:
+            if self._still_working(channel, run_id):
+                # Seen live: the result came 64 seconds after the wait, and the run said that no
+                # machine had produced a usable fix.
+                self.limitations.append(
+                    "The developer machine was still working on this fix when VisionIQ's wait of "
+                    f"{int(wait // 60)} minutes ended, so {self._instead}. Its result, if it "
+                    f"arrives, is kept in {RESULT_PREFIX}{run_id}/ but not used."
+                )
+            elif self._gave_up:
                 self.limitations.append(
                     f"No developer machine checked in for {MACHINE_SILENT_MINUTES} minutes after "
                     f"the task was handed out, so VisionIQ stopped waiting and {self._instead}."
@@ -1772,6 +1793,8 @@ class _FixRun:
         }
         if model := self.settings.local_models.get(complexity.tier):
             agent["model"] = model
+        if self.settings.local_review_model:
+            agent["review_model"] = self.settings.local_review_model
         return agent
 
     def _tier(self, attempt: int) -> str | None:

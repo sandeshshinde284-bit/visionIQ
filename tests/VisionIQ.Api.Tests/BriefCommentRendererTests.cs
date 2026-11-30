@@ -46,11 +46,11 @@ public sealed class BriefCommentRendererTests
         var html = Render();
 
         Assert.Contains(
-            "<tr><td><b>ADV-001</b></td><td>\U0001F9ED Approach</td><td>Make the payment retry idempotent before changing the printer." +
+            "<tr><td><b>ADV-001</b> &middot; \U0001F9ED Approach<br>Make the payment retry idempotent before changing the printer." +
             "</td><td><a href=\"https://dev.azure.com/contoso/Payments%20Core/_workitems/edit/101\">E1</a>",
             html,
             StringComparison.Ordinal);
-        Assert.Contains("<td><b>ADV-002</b></td><td>⛔ Don&#39;t</td>", html, StringComparison.Ordinal);
+        Assert.Contains("<td><b>ADV-002</b> &middot; ⛔ Don&#39;t<br>", html, StringComparison.Ordinal);
         Assert.Contains("A second review found this conflicting: E2 only says the fix was merged.", html, StringComparison.Ordinal);
         Assert.Contains("<code>ADV-001 accepted</code>", html, StringComparison.Ordinal); // how to rate, inside ADO
     }
@@ -88,7 +88,7 @@ public sealed class BriefCommentRendererTests
         var html = Render();
 
         Assert.Contains("<td><code>RetryPolicy.cs</code></td><td></td><td><small>Named in the ticket</small></td>", html, StringComparison.Ordinal);
-        Assert.Contains("<td><code>ReceiptPrinter.cs</code></td><td><small>/src/Kiosk</small></td><td><small>Changed by past fixes of similar tickets</small></td>", html, StringComparison.Ordinal);
+        Assert.Contains("<td><code>ReceiptPrinter.cs</code></td><td><small>src/Kiosk</small></td><td><small>Changed by past fixes of similar tickets</small></td>", html, StringComparison.Ordinal);
         Assert.Contains("<small>work item &middot; strong match</small><br><i>A fix linked to this ticket was later reverted.</i>", html, StringComparison.Ordinal);
         Assert.Contains("<h4>Limitations</h4>", html, StringComparison.Ordinal);
         Assert.Contains("It was treated as data and not followed.", html, StringComparison.Ordinal);
@@ -327,7 +327,8 @@ public sealed class BriefCommentRendererTests
         var html = RenderGuidance(brief);
 
         Assert.Contains("<h3>VisionIQ | Engineering Brief</h3><hr>", html, StringComparison.Ordinal);
-        Assert.Contains("<h4>Engineering advice</h4><table>", html, StringComparison.Ordinal);
+        Assert.Contains("<h4>Engineering advice</h4>", html, StringComparison.Ordinal);
+        Assert.Contains("<table><tr><th>Advice</th><th>Evidence</th></tr>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Enhancement Guidance", html, StringComparison.Ordinal);
     }
 
@@ -352,7 +353,7 @@ public sealed class BriefCommentRendererTests
         Assert.True(risk > 0 && figures > risk);
         Assert.True(figures < html.IndexOf("<h4>Engineering advice</h4>", StringComparison.Ordinal));
         Assert.Contains("<p><i>2 defect fix(es) changed these files in the last 90 days, 1 of them later reverted.</i></p>", html, StringComparison.Ordinal);
-        Assert.Contains("</table><hr><h4>Understanding the defect</h4>", html, StringComparison.Ordinal);
+        Assert.Contains("</table><hr><br><h4>Understanding the defect</h4>", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -397,9 +398,9 @@ public sealed class BriefCommentRendererTests
 
         var advice = html.IndexOf("<h4>Engineering advice</h4>", StringComparison.Ordinal);
         var disputed = html.IndexOf("<h4>Not confirmed by a second review</h4>", StringComparison.Ordinal);
-        Assert.Equal(1, html.Split("<td><b>ADV-002</b></td>", StringSplitOptions.None).Length - 1);
-        Assert.True(html.IndexOf("<td><b>ADV-002</b></td>", StringComparison.Ordinal) > disputed);
-        Assert.True(html.IndexOf("<td><b>ADV-001</b></td>", StringComparison.Ordinal) is var first && first > advice && first < disputed);
+        Assert.Equal(1, html.Split("<td><b>ADV-002</b> &middot;", StringSplitOptions.None).Length - 1);
+        Assert.True(html.IndexOf("<td><b>ADV-002</b> &middot;", StringComparison.Ordinal) > disputed);
+        Assert.True(html.IndexOf("<td><b>ADV-001</b> &middot;", StringComparison.Ordinal) is var first && first > advice && first < disputed);
     }
 
     [Fact]

@@ -564,7 +564,7 @@ def test_a_verified_fix_shows_red_then_green_with_its_old_tests() -> None:
     }
     assert built["scorecard"]["fixes_proven_red_to_green"]["run_ids"] == ["fix-verified"]
     page = render(built)
-    assert "proven: red, then green, nothing broken" in page
+    assert "verified: red, then green, nothing broken" in page
 
 
 def test_a_fix_that_broke_an_old_test_is_not_proven() -> None:

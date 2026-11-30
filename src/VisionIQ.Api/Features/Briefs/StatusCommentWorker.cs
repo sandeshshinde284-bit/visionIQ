@@ -69,7 +69,7 @@ public sealed class StatusCommentReconciler(
                 ? null
                 : snapshot.CommentId;
             var commentId = await comments.UpsertAsync(
-                project, workItemId, html, StatusCommentRenderer.Marker(snapshot.ProjectId, snapshot.TicketId),
+                project, workItemId, html, StatusCommentRenderer.Marker(snapshot.ProjectId, snapshot.TicketId, snapshot.RunId),
                 known, cancellationToken);
             await store.MarkPublishedAsync(
                 snapshot.RunId, comments.Mode, commentId, stage.Key,

@@ -107,7 +107,7 @@ In the Intelligence service:
 | `DEFECT_FIX_MODE` | `local` (default `cloud`) |
 | `DEFECT_LOCAL_BACKUP` | `false`: no cloud fixer, a developer's machine is the only fixer (the dev deployment). Default `true` |
 | `DEFECT_FIX_TASK_BUCKET` | where tasks and results go (`fix-tasks/`, `fix-claims/`, `fix-results/`); preferably a bucket for fix tasks only. Empty: local fixing stays off |
-| `DEFECT_LOCAL_WAIT_SECONDS` | how long to wait for a machine (default 2400; 3600 for KIOSK_TVM) |
+| `DEFECT_LOCAL_WAIT_SECONDS` | how long to wait for a machine (default 2400; 5400 for KIOSK_TVM, where a fix with one review round took 61 minutes) |
 | `DEFECT_MAX_SECONDS_PER_RUN` | the run's whole budget; with the backup, the wait leaves the cloud fixer 30 minutes, so raise it (7200 with a 3600 wait; with the default 1800, no task is handed out). Without it, 5 minutes are kept to check the result |
 
 Laptop fixing is used only for data classified INTERNAL or lower. When no machine answers in time,
@@ -120,10 +120,16 @@ run's complexity tier, the same rating that picks the cloud fixer's model
 (`DEFECT_LOCAL_MODEL_SIMPLE`, `DEFECT_LOCAL_MODEL_STANDARD`, `DEFECT_LOCAL_MODEL_COMPLEX`, default
 `sonnet`, `sonnet`, `opus`), and the turn budget (`DEFECT_LOCAL_MAX_TURNS`, default 80). The
 agent's `-Model`, `-HighRiskModel` and `-MaxTurns` are used only for a task that names none.
+The second-pass review only reads and judges the change, so it has its own model
+(`DEFECT_LOCAL_REVIEW_MODEL`, default `sonnet`); a task that names none reviews with the fixer's.
 
-Size the wait to the repository: the referee alone runs the whole suite twice. On KIOSK_TVM
-(7,071 tests) red, green and the two suite runs took about 22 minutes, before Claude Code's own
-time.
+The suite on the original code starts in the background as soon as the code is fetched, while
+Claude Code works, and its result is kept per repository and commit in `<WorkRoot>\suite-cache`:
+a later run on the same commit reuses it, and only the suite with the fix runs in the referee. A
+result the runner could not produce is not kept. Delete the folder to run it again.
+
+Size the wait to the repository: the referee runs red, green and the suite with the fix after
+Claude Code; on a suite of several thousand tests that is about 15 minutes.
 
 ## Reading the whole ticket
 
@@ -256,7 +262,7 @@ the reviewer checks it.
 
 The referee's time is protected with a hard limit: every Claude Code call runs in its own process
 (`invoke-claude.ps1`) and is stopped, with everything it started, when it reaches the task's
-deadline minus `-RefereeReserveMinutes` (default 25). A fix stopped that way is not taken; a review
+deadline minus `-RefereeReserveMinutes` (default 45). A fix stopped that way is not taken; a review
 stopped that way counts as not made, and the fix is held. A review or revision is not started at
 all when less than the reserve is left. The review adds one or two shorter Claude Code calls (up to
 30 turns each) to a task. A task given with `-TaskFile` (a dry run, or a quality benchmark) needs a

@@ -233,10 +233,19 @@ function Invoke-Node([string]$nodeDir, [string[]]$filter, [string]$junitPath) {
 # A .NET TRX report as JUnit <testcase> elements, named exactly as VisionIQ names TRX cases
 # (results.py _trx_cases): class from the test definition, method without the class prefix,
 # parameterised arguments kept on the name.
+# An XML report as written: the XML reader follows the file's own encoding. Get-Content in Windows
+# PowerShell reads UTF-8 without a byte order mark as the ANSI code page, so "·" became "Â·".
+function Read-Xml([string]$path) {
+    $xml = New-Object Xml.XmlDocument
+    # Resolved against PowerShell's location: .NET's current folder does not follow Push-Location.
+    $xml.Load((Resolve-Path -LiteralPath $path).ProviderPath)
+    return , $xml
+}
+
 function ConvertFrom-Trx([string]$trxPath, [xml]$target) {
     $suite = $target.CreateElement('testsuite'); $suite.SetAttribute('name', 'dotnet')
     if (-not (Test-Path $trxPath)) { return $suite }
-    [xml]$trx = Get-Content -Raw $trxPath
+    $trx = Read-Xml $trxPath
     $ns = New-Object Xml.XmlNamespaceManager $trx.NameTable
     $ns.AddNamespace('t', $trx.DocumentElement.NamespaceURI)
     $methods = @{}
@@ -315,7 +324,7 @@ if ($Mode -eq 'test-file') {
 function Add-Report([xml]$merged, [string]$path, [bool]$trx) {
     if (-not (Test-Path $path)) { return }
     if ($trx) { [void]$merged.DocumentElement.AppendChild((ConvertFrom-Trx $path $merged)); return }
-    [xml]$report = Get-Content -Raw $path
+    $report = Read-Xml $path
     $suites = if ($report.DocumentElement.LocalName -eq 'testsuite') { @($report.DocumentElement) } else { @($report.DocumentElement.SelectNodes('testsuite')) }
     foreach ($s in $suites) { [void]$merged.DocumentElement.AppendChild($merged.ImportNode($s, $true)) }
 }
@@ -417,7 +426,7 @@ try {
         $junit = Join-Path $scratch "node-$index.xml"
         $codes += Invoke-Node $nodeDir '' $junit
         if (Test-Path $junit) {
-            [xml]$nodeReport = Get-Content -Raw $junit
+            $nodeReport = Read-Xml $junit
             $suites = if ($nodeReport.DocumentElement.LocalName -eq 'testsuite') { @($nodeReport.DocumentElement) } else { @($nodeReport.DocumentElement.SelectNodes('testsuite')) }
             foreach ($s in $suites) { [void]$merged.DocumentElement.AppendChild($merged.ImportNode($s, $true)) }
         }

@@ -91,7 +91,7 @@ public sealed class StatusCommentTests
         Assert.Contains("<tr><td>Pull request</td><td>✅ Draft 38805</td></tr>", html, StringComparison.Ordinal);
         Assert.Contains(">▶ Track live execution</a>", html, StringComparison.Ordinal);
         Assert.Contains("href=\"" + page.AbsoluteUri + "\"", html, StringComparison.Ordinal);
-        Assert.Contains("<span style=\"display:none\">visioniq-brief status=payments-core/4711</span>", html, StringComparison.Ordinal);
+        Assert.Contains("<span style=\"display:none\">visioniq-brief status=payments-core/4711 run=" + Run.ToString("D") + "</span>", html, StringComparison.Ordinal);
         Assert.StartsWith("<h3>VisionIQ | Draft pull request ready for review</h3>", html, StringComparison.Ordinal);
     }
 
@@ -147,22 +147,23 @@ public sealed class StatusCommentTests
     }
 
     [Fact]
-    public async Task A_new_run_of_the_ticket_reuses_the_status_comment_an_earlier_run_left()
+    public async Task A_new_run_of_the_ticket_posts_its_own_status_comment_and_leaves_the_earlier_one()
     {
+        var earlier = StatusCommentRenderer.Marker("payments-core", "4711", FixRun);
         var handler = new FakeHandler(
             Reply($$"""
                 {"comments": [
                   {"id": 90, "text": "ADV-001 accepted"},
                   {"id": 85, "text": "<p>brief</p><p><small>visioniq-brief run={{Run}} result={{Run}}</small></p>"},
-                  {"id": 81, "text": "<div>VisionIQ</div><p><small>{{Marker}}</small></p>"}
+                  {"id": 81, "text": "<div>VisionIQ</div><p><small>{{earlier}}</small></p>"}
                 ]}
                 """),
-            Reply("""{"id": 81}"""));
+            Reply("""{"id": 82}"""));
 
         var id = await Ado(handler).UpsertAsync("Payments Core", 4711, "<p>now</p>", Marker, null, default);
 
-        Assert.Equal("81", id); // the status comment, not the brief and not the engineer's reply
-        Assert.Equal([HttpMethod.Get, HttpMethod.Patch], handler.Requests.Select(r => r.Method));
+        Assert.Equal("82", id); // not the earlier run's comment, the brief or the engineer's reply
+        Assert.Equal([HttpMethod.Get, HttpMethod.Post], handler.Requests.Select(r => r.Method));
     }
 
     [Fact]
@@ -344,7 +345,7 @@ public sealed class StatusCommentTests
 
     // ---- Helpers ------------------------------------------------------------------------------------
 
-    private static string Marker => StatusCommentRenderer.Marker("payments-core", "4711");
+    private static string Marker => StatusCommentRenderer.Marker("payments-core", "4711", Run);
 
     private static StatusSnapshot Snapshot(string? brief, bool fixRun, string? pullRequest, string? pullRequestId) =>
         new(Run, "tenant-a", "payments-core", "4711", "defect", brief, fixRun ? FixRun : null,

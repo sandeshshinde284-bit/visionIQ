@@ -50,7 +50,7 @@ param(
     [string]$Claude = 'claude',
     # Minutes the referee needs after Claude Code (red, green and the suite twice; size it to the
     # repository's suite). The review and the revision run only while more than this is left.
-    [int]$RefereeReserveMinutes = 25,
+    [int]$RefereeReserveMinutes = 45,
     # How many times a fix goes back to Claude Code with the second-pass review's findings.
     [ValidateRange(1, 3)][int]$MaxRevisions = 2,
     # Minutes between heartbeats in the bucket, so the cloud can tell no agent is listening.
@@ -198,9 +198,15 @@ function Request-Claim([string]$run) {
 function Send-Result([string]$run) {
     $work = Get-WorkDir $run
     try {
-        foreach ($log in Get-ChildItem (Join-Path $work 'logs') -Filter *.log -ErrorAction SilentlyContinue) {
-            Protect-Log $log.FullName
-            Send-Object "fix-results/$run/logs/$($log.Name)" $log.FullName
+        # The result first: the service waits only for it. Seen live, the logs went first, one
+        # upload each, and the result arrived 64 seconds after the wait had ended.
+        Send-Object "fix-results/$run/result.json" (Join-Path $work 'result.json')
+        $logs = @(Get-ChildItem (Join-Path $work 'logs') -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        foreach ($log in $logs) { Protect-Log $log }
+        if ($logs) {
+            # One upload for every log: each gcloud start costs seconds on Windows.
+            & gcloud storage cp --quiet @logs "gs://$Bucket/fix-results/$run/logs/" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'upload of the logs failed' }
         }
         # The task as received, kept for review: the service deletes it from fix-tasks/ once used.
         $copy = Join-Path $work 'task.json'
@@ -208,7 +214,6 @@ function Send-Result([string]$run) {
             Protect-Log $copy
             Send-Object "fix-results/$run/task.json" $copy
         }
-        Send-Object "fix-results/$run/result.json" (Join-Path $work 'result.json')
         return $true
     } catch {
         Write-Step "task $run`: the result could not be sent ($($_.Exception.Message)); it is sent again at the next poll"
@@ -244,11 +249,93 @@ function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$
             $code = $LASTEXITCODE
         } finally { $writer.Dispose() }
     } finally { Pop-Location }
+    return ConvertTo-TestRun $report $code ([int]$watch.ElapsedMilliseconds) $log
+}
+
+function ConvertTo-TestRun([string]$report, [int]$code, [int]$ms, [string]$log) {
     $cases = Read-Cases $report
     # Skipped cases are neither passed nor failed.
     $failed = @($cases.GetEnumerator() | Where-Object { $null -ne $_.Value -and $_.Value -ne $SkippedCase })
     $outcome = if ($cases.Count -eq 0) { 'ENVIRONMENT_ERROR' } elseif ($failed) { 'FAIL_DIFFERENT_SIGNATURE' } elseif ($code -ne 0) { 'ENVIRONMENT_ERROR' } else { 'PASS' }
-    return @{ outcome = $outcome; cases = $cases; ms = [int]$watch.ElapsedMilliseconds; log = $log }
+    return @{ outcome = $outcome; cases = $cases; ms = $ms; log = $log }
+}
+
+# The suite on the original code, kept per repository and commit: every run on that commit gets
+# the same answer, so it runs once.
+function Get-SuiteCachePath($task, [string]$extension) {
+    $name = ("$($task.repository.id)" -replace '[^A-Za-z0-9._-]', '_') + '-' + ("$($task.base_sha)" -replace '[^0-9a-fA-F]', '')
+    Join-Path (Join-Path $WorkRoot 'suite-cache') "$name.$extension"
+}
+
+# Starts the suite on the original code in its own worktree while Claude Code works, unless a
+# result for the commit is kept. Sets $script:baseSuite.
+function Start-BaseSuite($task, [string]$work, [string]$logs) {
+    $report = Join-Path $logs 'suite-base.xml'; $log = Join-Path $logs 'suite-base.log'
+    Remove-Item -Force -ErrorAction SilentlyContinue $report, $log, "$log.err.log"
+    $kept = Get-SuiteCachePath $task 'xml'; $keptMeta = Get-SuiteCachePath $task 'json'
+    if ((Test-Path $kept) -and (Test-Path $keptMeta)) {
+        try {
+            $meta = Get-Content -Raw -Encoding UTF8 $keptMeta | ConvertFrom-Json
+            Copy-Item -Force $kept $report
+            [IO.File]::WriteAllText($log, "Suite on the original code reused: run $($meta.run) at $($meta.at) on commit $($task.base_sha).", [Text.UTF8Encoding]::new($false))
+            $script:baseSuite = @{ done = (ConvertTo-TestRun $report ([int]$meta.code) 0 $log); reused = $true }
+            Write-Step "suite on the original code: reused the result of $($meta.at)"
+            return
+        } catch { Write-Step "suite on the original code: the kept result could not be read ($($_.Exception.Message))" }
+    }
+    $tree = Join-Path $work 'base'
+    try {
+        New-Worktree $tree $task.base_sha
+        $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$runTests`"", '-Mode', 'suite', '-Report', '..\logs\suite-base.xml') `
+            -WorkingDirectory $tree -RedirectStandardOutput $log -RedirectStandardError "$log.err.log" -WindowStyle Hidden -PassThru
+        $null = $process.Handle
+        $script:baseSuite = @{ process = $process; tree = $tree; report = $report; log = $log; watch = [Diagnostics.Stopwatch]::StartNew(); reused = $false }
+        Write-Step 'suite on the original code: started in the background'
+    } catch {
+        Write-Step "suite on the original code: not started in the background ($($_.Exception.Message))"
+        Remove-Worktree $tree
+    }
+}
+
+# The original code's suite result: the kept one, the background run once it ends (by the
+# deadline), or a run now. $null when the deadline passed first.
+function Wait-BaseSuite($task, [string]$work, [string]$logs) {
+    $suite = $script:baseSuite
+    if ($suite -and $suite.done) { return $suite.done }
+    if ($suite -and $suite.process) {
+        $seconds = [int64]$task.deadline_epoch - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if (-not $suite.process.WaitForExit([int]([Math]::Max(0, [Math]::Min($seconds, 86400)) * 1000))) { Stop-BaseSuite; return $null }
+        $done = ConvertTo-TestRun $suite.report $suite.process.ExitCode ([int]$suite.watch.ElapsedMilliseconds) $suite.log
+        Remove-Worktree $suite.tree
+    } else {
+        $tree = Join-Path $work 'base'
+        try {
+            New-Worktree $tree $task.base_sha
+            $done = Invoke-Tests $tree @() 'suite-base' $logs
+        } finally { Remove-Worktree $tree }
+    }
+    $script:baseSuite = @{ done = $done; reused = $false }
+    # A run that could not run the suite is not kept.
+    if ($done.outcome -ne 'ENVIRONMENT_ERROR') {
+        try {
+            $kept = Get-SuiteCachePath $task 'xml'
+            New-Item -ItemType Directory -Force -Path (Split-Path $kept -Parent) | Out-Null
+            Copy-Item -Force (Join-Path $logs 'suite-base.xml') $kept
+            $meta = @{ run = "$($task.run_id)"; at = (Get-Date).ToUniversalTime().ToString('o'); code = $(if ($done.outcome -eq 'PASS') { 0 } else { 1 }) }
+            [IO.File]::WriteAllText((Get-SuiteCachePath $task 'json'), ($meta | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+        } catch { Write-Step "suite on the original code: not kept ($($_.Exception.Message))" }
+    }
+    return $done
+}
+
+# Stops a background suite still running, with every process it started.
+function Stop-BaseSuite {
+    $suite = $script:baseSuite
+    $script:baseSuite = $null
+    if (-not $suite -or -not $suite.process) { return }
+    if (-not $suite.process.HasExited) { try { & taskkill.exe /PID $suite.process.Id /T /F 2>&1 | Out-Null } catch { } }
+    Remove-Worktree $suite.tree
 }
 
 function New-Worktree([string]$path, [string]$sha) {
@@ -457,6 +544,11 @@ If you cannot reproduce the defect, write {"status":"not_reproduced","detail":"w
 }
 
 function Invoke-Task($task) {
+    $script:baseSuite = $null
+    try { Invoke-TaskSteps $task } finally { Stop-BaseSuite }
+}
+
+function Invoke-TaskSteps($task) {
     $run = $task.run_id
     $work = Get-WorkDir $run
     $logs = Join-Path $work 'logs'
@@ -472,11 +564,14 @@ function Invoke-Task($task) {
     if ($LASTEXITCODE -ne 0) { throw "fetching $($task.base_sha) failed (is git signed in to Azure DevOps?)" }
     New-Worktree $fixTree $task.base_sha
     Send-Progress 'code_fetched'
+    Start-BaseSuite $task $work $logs
 
     # The service decides (its complexity rating, its policy); the parameters are only the fallback
     # for a task that names no model.
     $chosen = if ("$($task.agent.model)" -match '^[A-Za-z0-9._-]{1,80}$') { "$($task.agent.model)" }
         elseif ("$($task.knowledge.risk_band)" -eq 'HIGH') { $HighRiskModel } else { $Model }
+    # The review only reads and judges the change: the task may name a lighter model for it.
+    $reviewModel = if ("$($task.agent.review_model)" -match '^[A-Za-z0-9._-]{1,80}$') { "$($task.agent.review_model)" } else { $chosen }
     $turns = if ("$($task.agent.max_turns)" -match '^[0-9]{1,3}$' -and [int]$task.agent.max_turns -gt 0) { [int]$task.agent.max_turns } else { $MaxTurns }
     # Read-only Azure DevOps access, when this machine has the token and the ticket names its
     # organization. Neither the configuration file nor Claude Code's environment holds the token:
@@ -510,9 +605,9 @@ function Invoke-Task($task) {
     $adoRead = @{ ok = @{}; failed = @{}; items = @() }  # the fix and revision calls, merged
     $callState = @{ timedOut = $false }  # whether the last call ran out of time
     $callClaude = {
-        param([string]$prompt, [int]$maxTurns, [string]$allowed, [string]$denied, [string]$name, [string]$resume, [bool]$stream)
+        param([string]$prompt, [int]$maxTurns, [string]$allowed, [string]$denied, [string]$name, [string]$resume, [bool]$stream, [string]$model = $chosen)
         $format = if ($stream) { @('--output-format', 'stream-json', '--verbose') } else { @('--output-format', 'json') }
-        $arguments = @('-p') + $format + @('--max-turns', $maxTurns, '--model', $chosen,
+        $arguments = @('-p') + $format + @('--max-turns', $maxTurns, '--model', $model,
             '--permission-mode', 'acceptEdits', '--allowedTools', $allowed, '--disallowedTools', $denied) + $mcpArgs
         if ($resume) { $arguments += @('--resume', $resume) }
         # A hard limit: the call is stopped, with everything it started, when it would eat into the
@@ -562,7 +657,7 @@ function Invoke-Task($task) {
         $reviewOnce = {
             param([string]$name)
             Move-Item -Force -LiteralPath $summaryPath -Destination $hiddenSummary -ErrorAction SilentlyContinue
-            try { & $callClaude (Get-ReviewPrompt $task $ado $summary) 30 $reviewTools $reviewDeny $name '' $false }
+            try { & $callClaude (Get-ReviewPrompt $task $ado $summary) 30 $reviewTools $reviewDeny $name '' $false $reviewModel }
             finally { if (Test-Path $hiddenSummary) { Move-Item -Force -LiteralPath $hiddenSummary -Destination $summaryPath } }
         }
         # Only a task that asks for the fix-quality policy gets the review (and the new result
@@ -731,13 +826,10 @@ function Invoke-Task($task) {
     # 22 minutes on a large repository (found in review): the result goes back without it.
     $runSuite = -not ($wantsQuality -and $review -and $review.verdict -ne 'ok')
     if ($runSuite) {
-        $baseTree = Join-Path $work 'base'
-        try {
-            Write-Step 'referee: full suite on the original code and with the fix'
-            Send-Progress 'suite_started'
-            New-Worktree $baseTree $task.base_sha
-            $before = Invoke-Tests $baseTree @() 'suite-base' $logs
-        } finally { Remove-Worktree $baseTree }
+        Write-Step 'referee: full suite on the original code and with the fix'
+        Send-Progress 'suite_started' @{ base_reused = [bool]($script:baseSuite -and $script:baseSuite.reused) }
+        $before = Wait-BaseSuite $task $work $logs
+        if (-not $before) { return & $fail 'The task''s deadline passed before the suite on the original code ended; VisionIQ no longer waits for it.' }
         $after = Invoke-Tests $fixTree @() 'suite-fix' $logs
         $suite = Get-SuiteBreaks $before $after $ownKeys
         $broken = @($suite.broken); $already = @($suite.already); $suiteOutcome = $suite.outcome

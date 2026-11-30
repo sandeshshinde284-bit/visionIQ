@@ -22,58 +22,66 @@ public static class RunPageHtml
 <meta name="robots" content="noindex, nofollow">
 <title>VisionIQ run</title>
 <style nonce="__NONCE__">
-:root{--bg:#f6f7f9;--card:#fff;--ink:#16202b;--soft:#5b6b7b;--line:#dfe4ea;--blue:#1f6feb;--green:#1a7f4b;--red:#c0352b;--amber:#b7791f;--glow:rgba(31,111,235,.18);--okbg:rgba(26,127,75,.12);--warnbg:rgba(183,121,31,.14)}
-@media (prefers-color-scheme:dark){:root{--bg:#0e141b;--card:#161f29;--ink:#e6edf3;--soft:#93a1b0;--line:#283544;--blue:#58a6ff;--green:#3fb950;--red:#f47067;--amber:#d29922;--glow:rgba(88,166,255,.22);--okbg:rgba(63,185,80,.16);--warnbg:rgba(210,153,34,.18)}}
+:root{--bg:#f6f7f9;--card:#fff;--ink:#16202b;--soft:#5b6b7b;--line:#dfe4ea;--blue:#1f6feb;--green:#1a7f4b;--red:#c0352b;--amber:#b7791f;--glow:rgba(31,111,235,.18);--okbg:rgba(26,127,75,.12);--warnbg:rgba(183,121,31,.14);--badbg:rgba(192,53,43,.1);--code:#eef1f5}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141b;--card:#161f29;--ink:#e6edf3;--soft:#93a1b0;--line:#283544;--blue:#58a6ff;--green:#3fb950;--red:#f47067;--amber:#d29922;--glow:rgba(88,166,255,.22);--okbg:rgba(63,185,80,.16);--warnbg:rgba(210,153,34,.18);--badbg:rgba(244,112,103,.14);--code:#0f1720}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:1400px;margin:0 auto;padding:20px 16px 48px}
-header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:10px}
+a{color:var(--blue)}
+code,pre{font-family:ui-monospace,"Cascadia Code",Consolas,monospace}
+code{font-size:12.5px;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+header{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;margin-bottom:12px}
 h1{font-size:20px;margin:0}
+header .title{flex-basis:100%;margin:2px 0 0;font-size:16px;font-weight:600;overflow-wrap:anywhere}
 h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft);margin:0 0 10px}
+h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
 .sub{color:var(--soft)}
-.pill{display:flex;align-items:center;gap:12px;margin-bottom:14px;padding:12px 16px;border-radius:12px;border:1px solid var(--line);border-left:8px solid var(--soft);background:var(--card);font-size:19px;font-weight:700;line-height:1.3}
-.pill .tag{flex:none;padding:2px 10px;border-radius:999px;background:var(--soft);color:var(--card);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
-.pill.live{color:var(--blue);border-color:var(--blue);background:linear-gradient(var(--glow),var(--glow)),var(--card)}
-.pill.live .tag{background:var(--blue)}
-.pill.ok{color:var(--green);border-color:var(--green);background:linear-gradient(var(--okbg),var(--okbg)),var(--card)}
-.pill.ok .tag{background:var(--green)}
-.pill.warn{color:var(--amber);border-color:var(--amber);background:linear-gradient(var(--warnbg),var(--warnbg)),var(--card)}
-.pill.warn .tag{background:var(--amber)}
-[hidden]{display:none!important}
-.pill.bad{color:var(--red);border-color:var(--red)}
-.pill.bad .tag{background:var(--red)}
-.why{margin:-6px 0 14px;display:grid;gap:8px}
-.why p{margin:0}
-.why .next{font-weight:600}
-.btn{justify-self:start;display:inline-block;padding:7px 14px;border-radius:8px;background:var(--blue);color:#fff;font-weight:700;text-decoration:none}
-.git{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--soft)}
-code{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
-.found dl{margin:0;display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px 14px}
-.found dt{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--soft);padding-top:2px}
-.found dd{margin:0;overflow-wrap:anywhere;white-space:pre-line}
-.checks ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}
-.checks li::before{content:"\2610  ";color:var(--soft)}
-.side>section+section,.side>section{margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
 .banner{display:none;margin-bottom:12px;padding:8px 12px;border-radius:8px;border:1px solid var(--amber);color:var(--amber);background:var(--card);font-weight:600}
 .banner.on{display:block}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
-.pill.live::before{content:"";flex:none;width:12px;height:12px;border-radius:50%;background:var(--blue);animation:blink 1.4s ease-in-out infinite}
+.verdict{margin-bottom:14px;padding:14px 16px;border-radius:12px;border:1px solid var(--line);border-left:8px solid var(--soft);background:var(--card)}
+.verdict .vrow{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px}
+.verdict .tag{padding:2px 10px;border-radius:999px;background:var(--soft);color:var(--card);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.verdict .what{font-size:19px;font-weight:700;overflow-wrap:anywhere;min-width:0}
+.verdict p{margin:6px 0 0;font-size:14px;overflow-wrap:anywhere}
+.verdict .next{font-weight:600}
+.verdict .dot{width:12px;height:12px;margin:0;border-radius:50%;background:var(--blue);animation:blink 1.4s ease-in-out infinite}
+.verdict.live{border-left-color:var(--blue);background:linear-gradient(var(--glow),var(--glow)),var(--card)}
+.verdict.live .tag{background:var(--blue)}.verdict.live .what{color:var(--blue)}
+.verdict.ok{border-left-color:var(--green);background:linear-gradient(var(--okbg),var(--okbg)),var(--card)}
+.verdict.ok .tag{background:var(--green)}.verdict.ok .what{color:var(--green)}
+.verdict.warn{border-left-color:var(--amber);background:linear-gradient(var(--warnbg),var(--warnbg)),var(--card)}
+.verdict.warn .tag{background:var(--amber)}.verdict.warn .what{color:var(--amber)}
+.verdict.bad{border-left-color:var(--red);background:linear-gradient(var(--badbg),var(--badbg)),var(--card)}
+.verdict.bad .tag{background:var(--red)}.verdict.bad .what{color:var(--red)}
+.btn{display:inline-block;margin-top:10px;padding:7px 14px;border-radius:8px;background:var(--blue);color:#fff;font-weight:700;text-decoration:none}
+.git{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:10px;font-size:13px;color:var(--soft)}
 @keyframes blink{50%{opacity:.25}}
 @keyframes pulse{50%{box-shadow:0 0 0 8px var(--glow)}}
-.cols{display:grid;grid-template-columns:minmax(290px,360px) minmax(0,1fr);gap:14px;align-items:start}
-.side,.steps{min-width:0}
-.steps{position:sticky;top:12px;display:flex;flex-direction:column;max-height:calc(100vh - 24px)}
-.steps ol{flex:1;min-height:0;overflow-y:auto;padding-right:6px}
 .top{display:grid;gap:16px;margin-bottom:14px}
 .phases{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
-.phase{padding-top:10px;border-top:6px solid var(--line);border-radius:3px;font-size:12px;color:var(--soft);text-align:center;transition:border-color .4s,color .4s}
+.phase{padding-top:8px;border-top:6px solid var(--line);border-radius:3px;font-size:12px;color:var(--soft);text-align:center;transition:border-color .4s,color .4s}
+.phase b{display:block;font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}
 .phase.done{border-color:var(--green);color:var(--ink)}
-.phase.active{border-color:var(--blue);color:var(--blue);font-weight:700;animation:blink 1.4s ease-in-out infinite}
+.phase.active{border-color:var(--blue);color:var(--blue);font-weight:700}
+.phase.active b{color:var(--blue)}
 .phase.skipped{opacity:.45}
 .stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;text-align:center}
 .stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .stat span{display:block;font-size:10px;color:var(--soft);text-transform:uppercase;letter-spacing:.05em}
-.flowcard{margin-bottom:14px;overflow-x:auto;padding:10px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,400px);gap:14px;align-items:start}
+.main{display:grid;gap:14px;min-width:0}
+.steps{position:sticky;top:12px;display:flex;flex-direction:column;max-height:calc(100vh - 24px)}
+.steps ol{flex:1;min-height:0;overflow-y:auto;padding-right:6px}
+.found dl{margin:0;display:grid;grid-template-columns:80px minmax(0,1fr);gap:12px 14px}
+.found dt{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--soft);padding-top:2px}
+.found dt.c{color:var(--red)}.found dt.f{color:var(--green)}
+.found dd{margin:0;overflow-wrap:anywhere;white-space:pre-line}
+.checks ul{margin:0;padding:0;list-style:none;display:grid;gap:10px}
+.checks li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:6px;font-size:14px;overflow-wrap:anywhere}
+.checks li::before{content:"\2610";color:var(--soft)}
+.flowcard{overflow-x:auto;padding:10px}
 .flow{display:block;width:100%;min-width:760px;height:auto}
 .flow text{text-anchor:middle;font-family:inherit}
 .node rect{fill:var(--card);stroke:var(--line);stroke-width:1.5;transition:stroke .4s}
@@ -82,6 +90,7 @@ code{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);padding:1p
 .node .ns{font-size:11px;fill:var(--soft)}
 .node.seen rect{stroke:var(--green)}
 .node.seen .ns{fill:var(--green)}
+.node.off{opacity:.55}.node.off rect{stroke-dasharray:4 4}
 .node.active rect{stroke:var(--blue);stroke-width:2.5}
 .node.active .halo{animation:halo 1.4s ease-in-out infinite}
 .node.active .ns{fill:var(--blue);font-weight:700}
@@ -93,39 +102,39 @@ code{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);padding:1p
 .edge .runner{display:none;fill:var(--blue)}
 .edge.active .runner{display:inline}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}
-.tile{position:relative;border:1px solid var(--line);border-top:5px solid var(--line);border-radius:10px;padding:12px 14px;min-height:112px;background:var(--bg)}
+.tile{position:relative;border:1px solid var(--line);border-top:5px solid var(--line);border-radius:10px;padding:12px 14px;min-height:112px;background:var(--bg);min-width:0}
 .tile:not(:last-child)::after{content:"\2192";position:absolute;right:-19px;top:40%;color:var(--soft);font-size:16px}
 .tile .n{font-size:11px;color:var(--soft);text-transform:uppercase;letter-spacing:.05em}
-.tile .big{font-size:24px;font-weight:800;letter-spacing:.02em;margin:2px 0 4px;color:var(--soft)}
+.tile .big{font-size:22px;font-weight:800;margin:2px 0 4px;color:var(--soft)}
 .tile .big::first-letter{text-transform:uppercase}
-.tile.red{border-top-color:var(--red)}
-.tile.red .big{color:var(--red)}
-.tile.green{border-top-color:var(--green)}
-.tile.green .big{color:var(--green)}
-.tile.wait{border-top-color:var(--blue)}
-.tile.wait .big{color:var(--blue);animation:blink 1.4s ease-in-out infinite}
+.tile .what{font-weight:600}
+.tile .more{color:var(--soft);font-size:13px;overflow-wrap:anywhere}
+.tile.red{border-top-color:var(--red)}.tile.red .big{color:var(--red)}
+.tile.green{border-top-color:var(--green)}.tile.green .big{color:var(--green)}
+.tile.wait{border-top-color:var(--blue)}.tile.wait .big{color:var(--blue);animation:blink 1.4s ease-in-out infinite}
 .tile.flip{animation:flip .6s ease-out}
 @keyframes flip{0%{transform:perspective(600px) rotateX(88deg);opacity:.2}100%{transform:none;opacity:1}}
+pre{margin:12px 0 0;padding:10px 12px;border-radius:8px;background:var(--code);border-left:4px solid var(--red);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
 .note{color:var(--soft)}
-@media (prefers-reduced-motion:reduce){.phase.active,.pill.live::before,.node.active .halo,.edge.active path,.tile.wait .big,.tile.flip{animation:none}.edge.active .runner{display:none}.node.active .halo{opacity:.2}}
-@media (max-width:1180px){.cols{grid-template-columns:1fr}.steps{position:static;max-height:none;order:2}.steps ol{overflow:visible}.side{order:1}}
-@media (max-width:860px){.pill{font-size:16px}.stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}.stat b{font-size:17px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tile::after{display:none}.phase{font-size:10px}}
 ol{list-style:none;margin:0;padding:0}
-.row{display:grid;grid-template-columns:60px 12px minmax(0,1fr);gap:8px;padding:7px 0;border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:62px 12px minmax(0,1fr);gap:8px;padding:7px 0;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
-.time{color:var(--soft);font-variant-numeric:tabular-nums;font-size:13px;padding-top:1px}
+.time{color:var(--soft);font-variant-numeric:tabular-nums;font-size:12.5px;padding-top:1px}
 .dot{width:10px;height:10px;border-radius:50%;margin-top:6px;background:var(--green)}
 .row.started .dot{background:var(--blue);animation:pulse 1.4s ease-in-out infinite}
 .row.failed .dot{background:var(--red)}
-.what{font-weight:600}
+.row .what{font-weight:600;font-size:14px}
 .row.minor .what{font-weight:400}
-.chip{display:inline-block;margin-left:6px;white-space:nowrap;padding:0 8px;border-radius:999px;border:1px solid var(--line);color:var(--soft);font-size:11px;font-weight:400;vertical-align:1px}
-.more{color:var(--soft);font-size:13px;overflow-wrap:anywhere}
-.group{display:flex;justify-content:space-between;gap:8px;margin:14px 0 2px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft)}
+.chip{display:inline-block;margin-left:6px;white-space:nowrap;padding:0 7px;border-radius:999px;border:1px solid var(--line);color:var(--soft);font-size:10.5px;font-weight:400;vertical-align:1px}
+.more{color:var(--soft);font-size:12.5px;overflow-wrap:anywhere}
+.more summary{cursor:pointer;color:var(--blue)}
+.group{display:flex;justify-content:space-between;gap:8px;margin:14px 0 2px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft)}
 .group .day{letter-spacing:0;text-transform:none}
 .group:first-child{margin-top:0}
-pre{margin:12px 0 0;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line);font:12px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
 footer{margin-top:16px;color:var(--soft);font-size:12px}
+@media (prefers-reduced-motion:reduce){.verdict .dot,.node.active .halo,.edge.active path,.tile.wait .big,.tile.flip{animation:none}.edge.active .runner{display:none}.node.active .halo{opacity:.2}}
+@media (max-width:1100px){.cols{grid-template-columns:1fr}.steps{position:static;max-height:none}.steps ol{overflow:visible}}
+@media (max-width:860px){.verdict .what{font-size:16px}.stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}.stat b{font-size:17px}.phases{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:10px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tile::after{display:none}.found dl{grid-template-columns:1fr;gap:2px}.found dd{margin-bottom:8px}}
 </style>
 </head>
 <body>
@@ -133,15 +142,16 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   <header>
     <h1>VisionIQ</h1>
     <span class="sub" id="ticket">Loading the run</span>
+    <p class="title" id="title" hidden></p>
   </header>
-  <div class="pill" id="state" role="status"><span class="tag" id="statetag">Status</span><span id="statetext">Loading</span></div>
-  <div class="card why" id="why" hidden><p id="whytext"></p><p class="next" id="next"></p><a class="btn" id="openpr" hidden rel="noopener noreferrer" target="_blank"></a><div class="git" id="git"></div></div>
+  <div class="verdict" id="verdict" role="status">
+    <div class="vrow"><span class="dot" id="vdot" hidden></span><span class="tag" id="vtag">Status</span><span class="what" id="vwhat">Loading</span></div>
+    <p id="vwhy" hidden></p>
+    <p class="next" id="vnext" hidden></p>
+    <a class="btn" id="openpr" hidden rel="noopener noreferrer" target="_blank"></a>
+    <div class="git" id="git" hidden></div>
+  </div>
   <div class="banner" id="banner"></div>
-  <div class="cols">
-  <section class="card steps"><h2>What happened, step by step</h2><ol id="rows"></ol></section>
-  <div class="side">
-  <section class="card found" id="found" hidden><h2>The defect and the fix</h2><dl id="foundlist"></dl></section>
-  <section class="card checks" id="checks" hidden><h2>Before you merge</h2><ul id="checklist"></ul></section>
   <section class="card top">
     <div class="phases" id="phases"></div>
     <div class="stats">
@@ -152,34 +162,39 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       <div class="stat"><b id="s-files">-</b><span>files changed</span></div>
     </div>
   </section>
-  <section class="card flowcard">
-    <svg class="flow" viewBox="0 0 1070 320" role="img" aria-label="Which part of VisionIQ is working">
-      <g class="edge" id="e-api"><path d="M170,127 H215"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M170,127 H215"/></circle></g>
-      <g class="edge" id="e-pubsub"><path d="M375,127 H420"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M375,127 H420"/></circle></g>
-      <g class="edge" id="e-intelligence"><path d="M580,127 H625"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M580,127 H625"/></circle></g>
-      <g class="edge" id="e-database"><path d="M785,127 C845,127 840,37 900,37"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,37 900,37"/></circle></g>
-      <g class="edge" id="e-model"><path d="M785,127 C845,127 840,119 900,119"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,119 900,119"/></circle></g>
-      <g class="edge" id="e-sandbox"><path d="M785,127 C845,127 840,201 900,201"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,201 900,201"/></circle></g>
-      <g class="edge" id="e-developer_machine"><path d="M785,127 C845,127 840,283 900,283"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,283 900,283"/></circle></g>
-      <g class="edge" id="e-pr"><path d="M295,154 V240"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M295,154 V240"/></circle></g>
-      <g class="node" id="n-ticket" transform="translate(10,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Ticket</text><text class="ns" x="80" y="41">Azure DevOps</text></g>
-      <g class="node" id="n-api" transform="translate(215,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">VisionIQ service</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-pubsub" transform="translate(420,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Event queue</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-intelligence" transform="translate(625,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Analysis engine</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-database" transform="translate(900,10)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Knowledge base</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-model" transform="translate(900,92)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">AI model</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-sandbox" transform="translate(900,174)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Test sandbox</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-developer_machine" transform="translate(900,256)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Developer machine</text><text class="ns" x="80" y="41"></text></g>
-      <g class="node" id="n-pr" transform="translate(215,240)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Pull request</text><text class="ns" x="80" y="41"></text></g>
-    </svg>
-  </section>
-  <section class="card proof">
-    <h2>The proof</h2>
-    <div class="note" id="proofnote" hidden></div>
-    <div class="tiles" id="proof"></div>
-    <pre id="failure" hidden></pre>
-  </section>
+  <div class="cols">
+  <div class="main">
+    <section class="card found" id="found" hidden><h2>The defect and the fix</h2><dl id="foundlist"></dl><p class="note" id="foundnote" hidden></p></section>
+    <section class="card proof">
+      <h2>The proof</h2>
+      <div class="note" id="proofnote" hidden></div>
+      <div class="tiles" id="proof"></div>
+      <pre id="failure" hidden></pre>
+    </section>
+    <section class="card checks" id="checks" hidden><h2>Before you merge</h2><ul id="checklist"></ul></section>
+    <section class="card flowcard">
+      <svg class="flow" viewBox="0 0 1070 320" role="img" aria-label="Which part of VisionIQ is working">
+        <g class="edge" id="e-api"><path d="M170,127 H215"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M170,127 H215"/></circle></g>
+        <g class="edge" id="e-pubsub"><path d="M375,127 H420"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M375,127 H420"/></circle></g>
+        <g class="edge" id="e-intelligence"><path d="M580,127 H625"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M580,127 H625"/></circle></g>
+        <g class="edge" id="e-database"><path d="M785,127 C845,127 840,37 900,37"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,37 900,37"/></circle></g>
+        <g class="edge" id="e-model"><path d="M785,127 C845,127 840,119 900,119"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,119 900,119"/></circle></g>
+        <g class="edge" id="e-sandbox"><path d="M785,127 C845,127 840,201 900,201"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,201 900,201"/></circle></g>
+        <g class="edge" id="e-developer_machine"><path d="M785,127 C845,127 840,283 900,283"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M785,127 C845,127 840,283 900,283"/></circle></g>
+        <g class="edge" id="e-pr"><path d="M295,154 V240"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M295,154 V240"/></circle></g>
+        <g class="node" id="n-ticket" transform="translate(10,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Ticket</text><text class="ns" x="80" y="41">Azure DevOps</text></g>
+        <g class="node" id="n-api" transform="translate(215,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">VisionIQ service</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-pubsub" transform="translate(420,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Event queue</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-intelligence" transform="translate(625,100)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Analysis engine</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-database" transform="translate(900,10)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Knowledge base</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-model" transform="translate(900,92)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">AI model</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-sandbox" transform="translate(900,174)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Test sandbox</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-developer_machine" transform="translate(900,256)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Developer machine</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-pr" transform="translate(215,240)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Pull request</text><text class="ns" x="80" y="41"></text></g>
+      </svg>
+    </section>
   </div>
+  <section class="card steps"><h2>What happened, step by step <span class="n" id="zone"></span></h2><ol id="rows"></ol></section>
   </div>
   <footer id="foot">This page shows stages, counts, file names, test results and the fix explained in words. It never shows source code or the change itself; those are in the pull request.</footer>
 </main>
@@ -204,14 +219,18 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   function words(code) { return String(code == null ? "" : code).replace(/_/g, " ").toLowerCase(); }
   function count(n, noun) { n = Number(n) || 0; return n + " " + noun + (n === 1 ? "" : "s"); }
   function secs(ms) { ms = Number(ms) || 0; return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + " s"; }
+  function span(ms) { var s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60 < 10 ? "0" : "") + (s % 60) + " s"; }
   function clock(iso) { var d = new Date(iso); return isNaN(d) ? "" : d.toLocaleTimeString([], { hour12: false }); }
   function day(iso) { var d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }); }
-  function status(kind, tag, text) {
-    document.getElementById("state").className = "pill " + kind;
-    document.getElementById("statetag").textContent = tag;
-    document.getElementById("statetext").textContent = text;
-  }
   function list(items) { return Array.isArray(items) ? items : []; }
+  function now() { return Date.now() + skew; }
+  function minutesSince(iso) { var t = Date.parse(iso); return isNaN(t) ? 0 : Math.max(0, Math.round((now() - t) / 60000)); }
+  function zone() {
+    try {
+      var part = new Intl.DateTimeFormat([], { timeZoneName: "short" }).formatToParts(new Date()).filter(function (p) { return p.type === "timeZoneName"; })[0];
+      return part ? "· times in " + part.value : "";
+    } catch (e) { return ""; }
+  }
 
   var PURPOSE = { reproduction: "the new test on the current code", candidate: "the new test with the fix",
     regression: "related tests", suite: "the full test suite", performance: "the benchmark" };
@@ -228,6 +247,13 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     candidate_test_failed: "the new test still fails with the change",
     fix_budget_exhausted: "no attempt passed every check within the attempts allowed" };
   var REVIEW = { ok: "no problems found", concerns: "found problems", not_reviewed: "not reviewed" };
+  function reason(code) { return REASON[code] || words(code); }
+  function onMachine(r) { return ((r && r.facts) || {}).on === "developer_machine"; }
+  function silence(r) {
+    var m = ((r && r.facts) || {}).silent_minutes;
+    return m == null ? "no heartbeat yet (an older agent writes none and may still take the task)"
+      : "none has checked in for " + m + " min (is the agent running and signed in to gcloud?)";
+  }
   // The developer machine's own steps, sent while it works (fix-progress), and the step each one ends.
   var ENDS = { machine_fix_done: "machine_fix_started", machine_review_done: "machine_review_started",
     machine_red_green_done: "machine_referee_started", machine_suite_done: "machine_suite_started" };
@@ -252,9 +278,10 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     }
   }
   // What happens next, in words, once the run has ended.
-  function next(o, pull, heldFix, silent) {
+  function next(o, pull, heldFix, silent, late) {
     var has = function (code) { return list(o && o.reasons).indexOf(code) >= 0; };
     if (pull) { return "Review it like a colleague's pull request: check the points below, then let your pipeline run."; }
+    if (late) { return "Its result came after VisionIQ stopped waiting, so it was not used. Set the ticket active again to start a new run; nothing needs fixing on the machine."; }
     if (o && o.pull_request_problem) { return "The fix was ready, but the pull request could not be opened (" + words(o.pull_request_problem) + "). The result is kept; an administrator can check VisionIQ's Azure DevOps access."; }
     if (heldFix || has("local_fix_held")) { return "The second-pass review found problems in the change. An engineer should read the findings in the comment on the ticket and finish the fix by hand."; }
     if (has("local_fix_unavailable")) {
@@ -264,13 +291,6 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     if (o && (o.verdict === "BLOCKED" || o.reproducibility === "NOT_REPRODUCED")) { return "VisionIQ could not show the defect with a test, so it proposed no change. An engineer should reproduce it; exact steps or data in the ticket help the next run."; }
     if (o && o.verdict === "FAIL") { return "VisionIQ's change did not pass its checks. An engineer should take the ticket from here; the brief's advice still applies."; }
     return "An engineer should take the ticket from here; the brief's advice still applies.";
-  }
-  function reason(code) { return REASON[code] || words(code); }
-  function onMachine(r) { return ((r && r.facts) || {}).on === "developer_machine"; }
-  function silence(r) {
-    var m = ((r && r.facts) || {}).silent_minutes;
-    return m == null ? "no heartbeat yet (an older agent writes none and may still take the task)"
-      : "none has checked in for " + m + " min (is the agent running and signed in to gcloud?)";
   }
 
   function label(r) {
@@ -314,15 +334,21 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       default: return machine(r) || words(r.stage);
     }
   }
-  function detail(r) {
+  // The step's details: its files folded behind a count, the rest on one line.
+  function detail(r, body) {
     var f = r.facts || {}, bits = [];
     var files = list(f.files).concat(list(f.context_files), list(f.tests), list(f.changes));
-    if (files.length) { bits.push(files.slice(0, 6).join(", ") + (files.length > 6 ? " and " + (files.length - 6) + " more" : "")); }
-    if (f.test_path && r.stage !== "sandbox_run") { bits.push(f.test_path); }
+    if (f.test_path && r.stage !== "sandbox_run" && !files.length) { bits.push(String(f.test_path).split("/").pop()); }
     if (f.execution_id) { bits.push("run " + f.execution_id); }
     if (f.input_tokens != null && r.status !== "started") { bits.push(f.input_tokens + " tokens in, " + (f.output_tokens || 0) + " out"); }
     if (f.duration_ms != null && r.status !== "started") { bits.push(secs(f.duration_ms)); }
-    return bits.join(" · ");
+    if (bits.length) { body.appendChild(el("div", "more", bits.join(" · "))); }
+    if (files.length) {
+      var box = el("details", "more");
+      box.appendChild(el("summary", null, count(files.length, "file")));
+      box.appendChild(el("div", null, files.map(function (p) { return String(p).split("/").pop(); }).join(", ")));
+      body.appendChild(box);
+    }
   }
   var MINOR = { model_call: 1, sandbox_run: 1, brief_stored: 1, fix_stored: 1, fix_started: 1, request_sent: 1, result_received: 1 };
 
@@ -334,10 +360,10 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       var f = r.facts || {}, stage = ENDS[r.stage] || r.stage, key = [r.run, r.attempt, stage, f.execution_id || f.task || ""].join("|");
       var mine = r.stage.indexOf("machine_") === 0;
       // The task was handed out until a machine reports or the wait ends.
-      var handed = open[[r.run, r.attempt, "local_task_published", ""].join("|")];
+      var handedKey = [r.run, r.attempt, "local_task_published", ""].join("|"), handed = open[handedKey];
       if (handed !== undefined && (mine || r.stage === "local_result_received" || r.stage === "local_fallback_cloud")) {
         out[handed] = Object.assign({}, out[handed], { status: "done" });
-        delete open[[r.run, r.attempt, "local_task_published", ""].join("|")];
+        delete open[handedKey];
       }
       if (mine && machineOpen >= 0 && open[key] === undefined) {
         out[machineOpen] = Object.assign({}, out[machineOpen], { status: "done" });
@@ -349,16 +375,25 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     });
     return out;
   }
-  function minutesSince(iso) { var t = Date.parse(iso); return isNaN(t) ? 0 : Math.max(0, Math.round((Date.now() + skew - t) / 60000)); }
+
+  function verdict(kind, tag, text, live) {
+    document.getElementById("verdict").className = "verdict " + kind;
+    document.getElementById("vtag").textContent = tag;
+    document.getElementById("vwhat").textContent = text;
+    document.getElementById("vdot").hidden = !live;
+  }
+  function line(id, text) { var p = document.getElementById(id); p.textContent = text || ""; p.hidden = !text; }
 
   function render() {
     if (!data) { return; }
     var all = data.stages || [], rows = replay ? all.slice(0, shown) : all;
     var done = replay ? shown >= all.length && data.finished : data.finished;
     var items = entries(rows), last = items[items.length - 1];
-    var run = data.run || {};
-    document.getElementById("ticket").textContent = run.ticket ? "Ticket " + run.ticket + " · " + (run.project || "") + (run.kind ? " · " + run.kind : "") : "Run";
+    var run = data.run || {}, o = data.outcome || null;
+    document.getElementById("ticket").textContent = run.ticket ? "Ticket #" + run.ticket + (run.kind ? " · " + run.kind : "") : "Run";
     document.title = "VisionIQ · " + (run.ticket ? "ticket " + run.ticket : "run");
+    line("title", o && o.title ? String(o.title).replace(new RegExp("^[A-Za-z ]{0,30}" + (run.ticket || "-") + "\\s*:\\s*"), "") : "");
+    document.getElementById("zone").textContent = zone();
 
     var banner = document.getElementById("banner");
     banner.className = "banner" + (replay ? " on" : "");
@@ -374,7 +409,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       activeModel = current.stage === "model_call" ? (current.facts || {}).model : null;
     }
 
-    var pull = null, noPull = false, heldFix = false, silent = null, busy = false, waiting = null, attempts = 1;
+    var pull = null, noPull = false, heldFix = false, silent = null, busy = false, waiting = null, attempts = 1, onMachineNow = null;
     items.forEach(function (r) {
       if (r.stage === "pull_request_opened") { pull = (r.facts || {}).pull_request || "opened"; }
       if (r.stage === "fix_held") { heldFix = true; }
@@ -383,35 +418,83 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       if (r.stage === "no_pull_request") { noPull = true; }
       if (r.stage === "local_task_published") { waiting = r; }
       if (r.stage === "local_result_received" || r.stage === "local_fallback_cloud") { waiting = null; }
+      if (r.stage.indexOf("machine_") === 0) { onMachineNow = r; }
       if (r.run === "fix") { attempts = Math.max(attempts, Number(r.attempt) || 1); }
     });
-    var o = data.outcome || null;
-    var onMachineNow = null;
-    items.forEach(function (r) { if (r.stage.indexOf("machine_") === 0) { onMachineNow = r; } });
+    // The wait ended while the machine was still on this task: its last step is not an end.
+    var fellBack = items.some(function (r) { return r.stage === "local_fallback_cloud"; });
+    var late = fellBack && onMachineNow && ["machine_ended", "machine_result_sent"].indexOf(onMachineNow.stage) < 0;
+
+    // The verdict: what is happening now, or how the run ended, why, and what comes next.
+    var why = "", nextStep = "";
     if (done) {
       var verified = o && o.verdict === "VERIFIED";
       if (pull) {
-        status(verified ? "ok" : "warn", "Ready for review", "Draft pull request " + pull + (verified ? ", verified in the sandbox" : o ? ", not verified by VisionIQ" : " opened"));
+        verdict(verified ? "ok" : "warn", "Ready for review", "Draft pull request " + pull + (verified ? ", verified in the sandbox" : o ? ", not verified by VisionIQ" : " opened"));
       } else if (data.has_fix_run || noPull) {
-        status("bad", "No pull request", heldFix ? "The fix was held for an engineer" : o && list(o.reasons).indexOf("local_fix_unavailable") >= 0 ? (silent ? "No developer machine answered" : "No usable fix came back from the developer machine")
+        verdict("bad", "No pull request", heldFix ? "The fix was held for an engineer" : late ? "The developer machine was still working when the wait ended"
+          : o && list(o.reasons).indexOf("local_fix_unavailable") >= 0 ? (silent ? "No developer machine answered" : "No usable fix came back from the developer machine")
           : o && o.pull_request_problem ? "The fix was ready, but the pull request could not be opened" : o && o.verdict === "BLOCKED" ? "The defect could not be shown with a test" : "No pull request was opened");
       } else {
-        status("ok", "Finished", "The brief is posted on the ticket");
+        verdict("ok", "Finished", "The brief is posted on the ticket");
+      }
+      if (data.has_fix_run) {
+        var reasons = list(o && o.reasons).filter(function (c) { return c !== "local_fix_unavailable" || !(silent || late); });
+        why = late ? "Why: the fix with its tests took longer than VisionIQ's wait for a developer machine."
+          : reasons.length ? "Why: " + reasons.map(reason).join("; ") + "." : "";
+        nextStep = next(o, pull, heldFix, silent, late);
       }
     } else if (waiting && onMachineNow) {
       // The machine's own steps (fix-progress): what it is doing now, and for how long.
       var m = minutesSince(onMachineNow.at);
-      status("live", "Running", label(onMachineNow) + (onMachineNow.status === "started" ? " · " + m + " min so far" : " · " + (m ? m + " min ago" : "just now")));
+      verdict("live", "Running", label(onMachineNow) + (onMachineNow.status === "started" ? " · " + m + " min so far" : " · " + (m ? m + " min ago" : "just now")), true);
+      why = "On a developer machine. This page updates by itself.";
     } else if (waiting) {
-      var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - Date.now()) / 60000));
+      var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - now()) / 60000));
       // Warn only for a stale heartbeat; none at all may be an older agent.
       var stale = silent && (silent.facts || {}).silent_minutes != null;
-      status(stale ? "warn" : "live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : "") +
-        (silent ? "; " + silence(silent) : busy ? "; it is busy with another fix and starts this one next" : ""));
+      verdict(stale ? "warn" : "live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : ""), !stale);
+      why = silent ? silence(silent) : busy ? "It is busy with another fix and starts this one next." : "";
     } else {
-      status("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start");
+      verdict("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start", true);
+      why = "This page updates by itself.";
     }
-    outcome(done ? o : null, done && data.has_fix_run, pull, heldFix, silent);
+    line("vwhy", why);
+    line("vnext", nextStep);
+    var link = document.getElementById("openpr");
+    var url = done && o && typeof o.pull_request_url === "string" && o.pull_request_url.indexOf("https://") === 0 ? o.pull_request_url : null;
+    link.hidden = !url;
+    if (url) { link.setAttribute("href", url); link.textContent = "Open pull request " + pull + " ↗"; }
+    var git = document.getElementById("git");
+    git.replaceChildren();
+    [["Target", o && o.target], ["Base", o && o.base ? String(o.base).slice(0, 7) : null], ["Branch", o && pull ? o.branch : null]].forEach(function (pair) {
+      if (!pair[1]) { return; }
+      var item = el("span", null, pair[0] + " ");
+      item.appendChild(el("code", null, pair[1]));
+      git.appendChild(item);
+    });
+    git.hidden = !git.firstChild;
+
+    // The defect and the fix, in words, once the fix run has its result.
+    var found = document.getElementById("found"), dl = document.getElementById("foundlist"), fnote = document.getElementById("foundnote");
+    found.hidden = !data.has_fix_run;
+    dl.replaceChildren();
+    function row(term, text, cls) {
+      if (!text) { return; }
+      dl.appendChild(el("dt", cls, term));
+      dl.appendChild(el("dd", null, text));
+    }
+    if (o) {
+      row("Cause", o.cause, "c");
+      row("Change", o.change, "f");
+      row("Test", o.test ? o.test + (o.test_file ? " in " + o.test_file : "") : null);
+      row("Files", list(o.files).map(function (f) { return f.path + (f.added != null ? " (+" + f.added + " −" + (f.removed || 0) + ")" : ""); }).join("\n") || null);
+    }
+    line("foundnote", !dl.firstChild ? (late ? "The machine's fix arrived after the wait ended, so it is not shown here." : done ? "No change was proposed." : "Shown when the fix is ready.") : "");
+    var checks = document.getElementById("checks"), ul = document.getElementById("checklist");
+    ul.replaceChildren();
+    if (o && pull) { list(o.checks).forEach(function (text) { ul.appendChild(el("li", null, text)); }); }
+    checks.hidden = !ul.firstChild;
 
     // While the run is going, the steps follow the newest entry unless the reader has scrolled up
     // to read an earlier one. A finished run opens at its first step.
@@ -434,8 +517,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       var part = PARTS.filter(function (p) { return p[0] === r.component; })[0];
       what.appendChild(el("span", "chip", part ? part[1] : r.component));
       body.appendChild(what);
-      var more = detail(r);
-      if (more) { body.appendChild(el("div", "more", more)); }
+      detail(r, body);
       li.appendChild(body);
       list_.appendChild(li);
     });
@@ -444,6 +526,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
 
     var latest = items.filter(function (r) { return r.run === "fix" && Number(r.attempt) === attempts; });
     function find(test) { var hit = null; latest.forEach(function (r) { if (test(r)) { hit = r; } }); return hit; }
+    // From the raw rows: a step that started may since have been replaced by its result in the list.
+    function first(stage, which) { var hit = null; rows.forEach(function (r) { if (!hit && r.stage === stage && (!which || r.run === which)) { hit = r; } }); return hit; }
     var red = find(function (r) { return r.stage === "sandbox_run" && (r.facts || {}).outcome === "FAIL_TARGET_SIGNATURE" && (r.facts || {}).code === "baseline"; });
     var test = find(function (r) { return r.stage === "test_checked" && r.status === "done"; });
     var green = find(function (r) { return r.stage === "fix_tested"; });
@@ -465,18 +549,32 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       part("e-" + p[0], "edge", mark);
     });
     // Tests ran on the developer machine: the sandbox had no part in this run.
-    if (seen.developer_machine && !seen.sandbox) { part("n-sandbox", "node", "", "not used this run"); }
+    if (seen.developer_machine && !seen.sandbox) { part("n-sandbox", "node", "off", "not used this run"); }
     part("n-ticket", "node", picked ? "seen" : "", run.ticket ? "#" + run.ticket : "Azure DevOps");
-    part("n-pr", "node", pull ? "seen" : "", pull ? "draft " + pull : "for an engineer to review");
+    part("n-pr", "node", pull ? "seen" : "", pull ? "draft " + pull : done && data.has_fix_run ? "not opened" : "for an engineer to review");
     part("e-pr", "edge", pull ? "seen" : end && !done ? "active" : "");
 
-    // Where the run is, in six phases.
-    // A run that ended before any test was written stops at Reproduce; the later phases did not happen.
+    // Where the run is, in six phases, each with its time. A run that ended before any test was written stops
+    // at Reproduce; the later phases did not happen.
     var reached = !picked ? 0 : !briefDone ? 1 : pull ? 6 : (end && (test || mFix)) || suite ? 5 : (green && green.status === "done") || mRef ? 4 : test || mFix ? 3 : 2;
+    var handed = first("local_task_published", "fix"), back = first("local_result_received", "fix") || first("local_fallback_cloud", "fix");
+    function at(r) { return r ? Date.parse(r.at) : NaN; }
+    var marks = [
+      [first("picked_up"), first("request_sent", "brief")],
+      [first("request_sent", "brief"), first("brief_comment_posted") || first("result_received", "brief")],
+      handed ? [null, null] : [first("request_sent", "fix"), test],
+      handed ? [handed, mFix || back] : [test, green],
+      handed ? [first("machine_referee_started", "fix"), mSuite || back] : [green, suite],
+      [first("result_received", "fix"), first("pull_request_opened") || first("no_pull_request")],
+    ];
     var phases = document.getElementById("phases");
-    if (!phases.firstChild) { PHASES.forEach(function (name) { phases.appendChild(el("div", "phase", name)); }); }
+    if (!phases.firstChild) { PHASES.forEach(function (name) { var p = el("div", "phase", name); p.appendChild(el("b", null, "–")); phases.appendChild(p); }); }
     PHASES.forEach(function (_, i) {
-      phases.children[i].className = "phase" + (i < reached ? " done" : done ? " skipped" : i === reached ? " active" : "");
+      var p = phases.children[i], start = at(marks[i][0]), stop = at(marks[i][1]);
+      p.className = "phase" + (i < reached ? " done" : done ? " skipped" : i === reached ? " active" : "");
+      p.lastChild.textContent = i === 2 && handed && (i < reached || !done) && i <= reached ? (i === reached && !done ? "running on the machine" : "on the machine")
+        : !isNaN(start) && !isNaN(stop) && i <= reached ? span(stop - start)
+        : i === reached && !done && !isNaN(start) ? "running, " + minutesSince(marks[i][0].at) + " min so far" : "–";
     });
 
     var calls = 0, tokens = 0, runs = 0;
@@ -502,7 +600,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     note.hidden = !none;
     proof.hidden = none;
     note.textContent = !none ? "" : done ? "No fix run for this ticket. The brief is the result." : "A fix run starts after the brief, for a defect.";
-    var failed = red ? (red.facts || {}).failure : data.outcome ? data.outcome.failure : null;
+    var failed = red ? (red.facts || {}).failure : o ? o.failure : null;
     failure.hidden = none || !failed;
     failure.textContent = failure.hidden ? "" : "Before the fix: " + failed;
     if (none) { return; }
@@ -530,63 +628,24 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       t.children[2].textContent = title;
       t.children[3].textContent = text || "";
     }
+    var testName = test ? String((test.facts || {}).test_id || "").split(" > ").pop() : "";
     tile(0, test || red ? "red" : "", test ? "Fails" : red ? "Fails, checking" : null,
       test ? "The defect is shown by a test" : red ? "The test failed on the current code; running it again to be sure" : "A test that shows the defect",
       test && test.machine ? "The new tests fail on the original code (reported by the developer machine's referee)."
-        : test ? ((test.facts || {}).test_id || (test.facts || {}).test_path || "") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
+        : test ? (testName || (test.facts || {}).test_path || "The test") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
       green ? (onMachine(green) ? "Reported by the developer machine's referee (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
     tile(2, suite ? (suite.status === "done" ? "green" : "red") : "", suite ? words((suite.facts || {}).outcome) : held ? "Not run" : null,
       suite ? "Other tests" : "Other tests still pass",
       suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")
+        + (Number((suite.facts || {}).already_failing) ? "; " + (suite.facts || {}).already_failing + " already failing before" : "")
         : held ? "Not run: the fix was held, so the full suite was skipped." : null);
     tile(3, pull ? "green" : held ? "red" : "", pull ? "PR " + pull : held ? "Held" : end ? words((end.facts || {}).verdict) : null,
-      pull ? "Draft pull request opened for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
+      pull ? "Draft pull request for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
       held ? count((held.facts || {}).problems, "problem") + " from the second-pass review, listed in the comment on the ticket."
+        : late ? "Not used: the machine's result came after VisionIQ stopped waiting."
         : end && list((end.facts || {}).reason_codes).length ? "Why: " + list((end.facts || {}).reason_codes).map(reason).join(", ") : null);
-  }
-
-  // The fix run's conclusion: why, what happens next, the pull request, and the fix in words.
-  function outcome(o, ended, pull, heldFix, silent) {
-    var why = document.getElementById("why"), found = document.getElementById("found"), checks = document.getElementById("checks");
-    why.hidden = !ended;
-    found.hidden = !(o && (o.cause || o.change));
-    checks.hidden = !(o && pull && list(o.checks).length);
-    if (!ended) { return; }
-    var reasons = list(o && o.reasons).filter(function (c) { return c !== "local_fix_unavailable" || !silent; });
-    document.getElementById("whytext").textContent = reasons.length ? "Why: " + reasons.map(reason).join("; ") + "." : "";
-    document.getElementById("whytext").hidden = !reasons.length;
-    document.getElementById("next").textContent = next(o, pull, heldFix, silent);
-    var link = document.getElementById("openpr");
-    var url = o && typeof o.pull_request_url === "string" && o.pull_request_url.indexOf("https://") === 0 ? o.pull_request_url : null;
-    link.hidden = !url;
-    if (url) { link.setAttribute("href", url); link.textContent = "Open pull request " + pull + " ↗"; }
-    var git = document.getElementById("git");
-    git.replaceChildren();
-    [["Target", o && o.target], ["Base", o && o.base ? String(o.base).slice(0, 7) : null], ["Branch", o && pull ? o.branch : null]].forEach(function (pair) {
-      if (!pair[1]) { return; }
-      var span = el("span", null, pair[0] + " ");
-      span.appendChild(el("code", null, pair[1]));
-      git.appendChild(span);
-    });
-    if (!o) { return; }
-    var dl = document.getElementById("foundlist");
-    dl.replaceChildren();
-    function row(term, text) {
-      if (!text) { return; }
-      dl.appendChild(el("dt", null, term));
-      dl.appendChild(el("dd", null, text));
-    }
-    row("Cause", o.cause);
-    row("Change", o.change);
-    row("Test", o.test ? o.test + (o.test_file ? " in " + o.test_file : "") : null);
-    row("Files", list(o.files).map(function (f) {
-      return f.path + (f.added != null ? " (+" + f.added + " −" + (f.removed || 0) + ")" : "");
-    }).join("\n") || null);
-    var ul = document.getElementById("checklist");
-    ul.replaceChildren();
-    list(o.checks).forEach(function (line) { ul.appendChild(el("li", null, line)); });
   }
 
   function part(id, kind, mark, sub) {
@@ -595,7 +654,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     if (sub !== undefined) { node.querySelector(".ns").textContent = sub; }
   }
   function tick() {
-    var until = isNaN(ended) ? Date.now() + skew : ended, s = Math.max(0, Math.round((until - began) / 1000));
+    var until = isNaN(ended) ? now() : ended, s = Math.max(0, Math.round((until - began) / 1000));
     document.getElementById("s-elapsed").textContent = isNaN(s) ? "-" : s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
   }
   setInterval(tick, 1000);
@@ -615,10 +674,10 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       if (!body.finished) {
         var waiting = (body.stages || []).some(function (r) { return r.stage === "local_task_published"; }) &&
           !(body.stages || []).some(function (r) { return r.stage === "local_result_received" || r.stage === "local_fallback_cloud"; });
-        schedule(waiting ? 15000 : 3000);
+        schedule(waiting ? 10000 : 3000);
       }
     }).catch(function () {
-      status("warn", data ? "Offline" : "Not found", data ? "Connection lost; trying again" : "This run cannot be shown");
+      verdict("warn", data ? "Offline" : "Not found", data ? "Connection lost; trying again" : "This run cannot be shown", false);
       if (data) { schedule(6000); }
     });
   }

@@ -251,11 +251,12 @@ CONFIGURED = {"standard": "model-for-standard", "complex": "model-for-complex"}
 def test_the_configured_model_of_the_runs_tier_goes_into_the_task(tmp_path: Path) -> None:
     standard, complex_ = Machine(fixed), Machine(fixed)
 
-    local(tmp_path / "a", standard, local_models=CONFIGURED, local_max_turns=55)
+    local(tmp_path / "a", standard, local_models=CONFIGURED, local_max_turns=55, local_review_model="model-for-review")
     local(tmp_path / "b", complex_, sources=HighRisk(), local_models=CONFIGURED)
 
     (task,) = standard.tasks.values()
     assert (task["agent"]["model"], task["agent"]["max_turns"]) == ("model-for-standard", 55)
+    assert task["agent"]["review_model"] == "model-for-review"
     (task,) = complex_.tasks.values()
     assert (task["agent"]["tier"], task["agent"]["model"]) == ("complex", "model-for-complex")
     assert "risk_band_high" in task["agent"]["reasons"]
