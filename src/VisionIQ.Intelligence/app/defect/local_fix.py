@@ -96,6 +96,12 @@ MAX_REVIEW_FINDINGS = 12
 ADVISORY_CATEGORIES = frozenset({"style", "maintainability", "test_quality", "scope"})
 # A finding the reviewer saw fixed ("resolved"), or whose dispute it accepted ("withdrawn").
 CLOSED_FINDINGS = frozenset({"resolved", "withdrawn"})
+# Shortest evidence a reviewer gives to close a finding, and shortest check of the fix's impact
+# analysis (the agent's $MinResolutionChars and $MinImpactCheckChars).
+MIN_RESOLUTION_CHARS = 15
+MIN_IMPACT_CHECK_CHARS = 20
+# A caller named with its file and line ("TVMScreenController.cs:221").
+_FILE_LINE = re.compile(r"\S+\.\w+:\d+")
 
 
 class LocalRun(_Model):
@@ -191,11 +197,23 @@ class LocalFinding(_Model):
     # The fix's answer: "accepted" (changed) or "disputed", and what changed or the code evidence.
     response: _Short = ""
     evidence: _Finding = ""
+    # The reviewer's evidence for closing it.
+    resolution: _Finding = ""
 
 
 def blocks(finding: LocalFinding) -> bool:
     """Whether an open finding holds the fix: all do but advice of an advisory kind."""
     return not (finding.severity == "advisory" and finding.category in ADVISORY_CATEGORIES)
+
+
+def closed(finding: LocalFinding) -> bool:
+    """Whether a finding is closed: "resolved", or "withdrawn" after the fix disputed it, each with
+    the reviewer's evidence. Any other is open, whatever its status says."""
+    return (
+        finding.status in CLOSED_FINDINGS
+        and len(finding.resolution.strip()) >= MIN_RESOLUTION_CHARS
+        and (finding.status == "resolved" or finding.response == "disputed")
+    )
 
 
 class LocalReview(_Model):
@@ -302,7 +320,7 @@ def quality_check(
         holds.append(f"The change was not reviewed ({clean(review.reason) or 'no reason'}).")
     else:
         after = "after the fix was revised" if review.revised else "and the fix was not revised"
-        open_ = [finding for finding in review.findings if finding.status not in CLOSED_FINDINGS]
+        open_ = [finding for finding in review.findings if not closed(finding)]
         blockers = [finding for finding in open_ if blocks(finding)]
         for finding in blockers:
             text = clean(finding.text, MAX_FINDING_CHARS) or "a finding (withheld)"
@@ -315,6 +333,8 @@ def quality_check(
         if review.verdict == "concerns" and not blockers:
             # The agent's verdict and its findings disagree: not a clean review.
             holds.append("Second-pass review: its verdict names concerns its findings do not show.")
+        if len(review.impact_check.strip()) < MIN_IMPACT_CHECK_CHARS:
+            holds.append("Second-pass review: it did not check the fix's impact analysis.")
         notes.extend(
             f"Review advice ({finding.id}, {clean(finding.category)}): "
             f"{clean(finding.text, MAX_FINDING_CHARS) or 'withheld'}"
@@ -322,12 +342,33 @@ def quality_check(
             if not blocks(finding)
         )
     impact = result.impact
-    if impact is None or not (impact.callers or impact.cases):
+    if impact is None:
         holds.append(
             "The fix gave no impact analysis: the callers of the changed code and the other cases "
             "that reach it were not named."
         )
     else:
+        missing = [
+            what
+            for what, present in (
+                (
+                    "a caller with its file and line",
+                    any(_FILE_LINE.search(c) for c in impact.callers),
+                ),
+                (
+                    "the other cases that reach the changed code",
+                    any(c.strip() for c in impact.cases),
+                ),
+                ("the behaviour the fix changes", bool(impact.changed.strip())),
+            )
+            if not present
+        ]
+        if missing:
+            holds.append(
+                "The fix's impact analysis is incomplete: it does not name "
+                + "; ".join(missing)
+                + "."
+            )
         cases = "; ".join(clean(case) for case in impact.cases[:4] if clean(case))
         notes.append(
             f"Impact: {clean(impact.changed) or 'not stated'}"

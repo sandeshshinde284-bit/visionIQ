@@ -445,7 +445,9 @@ function Get-ReviewPrompt($task, [bool]$ado, $summary, $ledger = @(), [int]$roun
 
 This is review round $($round). The findings of the earlier rounds and the fix's answers are below.
 For each, decide from the code: "resolved" (the code now handles it), "withdrawn" (the fix disputed
-it and its evidence is right) or "open". Keep its id. Do not ask to undo what an earlier finding
+it and its evidence is right) or "open". Keep its id. To mark one resolved or withdrawn, give the
+evidence in "resolution" (file and line of the code that handles it, or why the fix's evidence is
+right); without it the finding stays open. Do not ask to undo what an earlier finding
 asked for unless the code shows that change is wrong; then say so in a blocking finding with the
 evidence. Raise a new finding only for a problem you find in the code now, with a new id.
 <earlier_findings>
@@ -507,9 +509,10 @@ When unsure, it is blocking.
 
 Answer with one JSON object and nothing else:
 {"verdict":"ok" or "revise","impact_check":"one line: whether the fix's impact analysis matches the code, and what it missed",
- "findings":[{"id":"F1","severity":"blocking" or "advisory","category":"one of the kinds above","status":"open","text":"file and line, what is wrong, and the change you would make instead"}]}
-List every earlier finding with its id and status, then any new ones. "ok" only when no blocking
-finding is open. Name a concrete change for each finding: the fix goes back to its author with them.
+ "findings":[{"id":"F1","severity":"blocking" or "advisory","category":"one of the kinds above","status":"open","text":"file and line, what is wrong, and the change you would make instead","resolution":""}]}
+"impact_check" and "findings" are required ("findings":[] when there are none). List every earlier
+finding with its id, status and, when you close it, its resolution; then any new ones, open. "ok"
+only when no blocking finding is open. Name a concrete change for each finding: the fix goes back to its author with them.
 "@
 }
 
@@ -809,6 +812,10 @@ function Invoke-TaskSteps($task) {
                     }
                     $ledger = @(Update-FindingLedger $ledger $read $round)
                     $blocking = @($ledger | Where-Object { $_.status -eq 'open' -and (Test-FindingBlocks $_) })
+                    if ($blocking.Count -gt $MaxReviewFindings) {
+                        $review = & $notReviewed "the review left $($blocking.Count) blocking findings open, more than VisionIQ takes ($MaxReviewFindings)" $revised
+                        break
+                    }
                     $review = [ordered]@{ verdict = $(if ($blocking) { 'concerns' } else { 'ok' }); findings = @(ConvertTo-ResultFindings $ledger)
                         revised = $revised; impact_check = $read.impact_check }
                     # Not sent back: the open findings stay open and the service holds the fix.
@@ -817,10 +824,18 @@ function Invoke-TaskSteps($task) {
                     Send-Progress 'revise_started' @{ round = $round; findings = $blocking.Count }
                     $suffix = if ($round -eq 1) { '' } else { "-$round" }
                     $open = @($ledger | Where-Object { $_.status -eq 'open' })
+                    $written = if (Test-Path $summaryPath) { (Get-Item $summaryPath).LastWriteTimeUtc } else { [DateTime]::MinValue }
                     $null = & $callClaude (Get-RevisePrompt $open $round) ([Math]::Min($turns, 40)) $fixTools $deny "claude-revise$suffix" "$($meta.session_id)" $true
                     $revised = $true
-                    $again = & $readSummary
-                    if ($again) { $summary = $again; $ledger = @(Set-FindingResponses $ledger $again.responses) }
+                    # The earlier summary does not describe the revised code: a revision that ran out of
+                    # time, or wrote none that can be read, leaves the fix unreviewed.
+                    $fresh = -not $callState.timedOut -and (Test-Path $summaryPath) -and (Get-Item $summaryPath).LastWriteTimeUtc -gt $written
+                    $again = if ($fresh) { & $readSummary } else { $null }
+                    if (-not $again) {
+                        $review = & $notReviewed $(if ($callState.timedOut) { 'the revision ran out of time, so no summary describes the revised code' } else { 'the revision wrote no new summary, so none describes the revised code' }) $true
+                        break
+                    }
+                    $summary = $again; $ledger = @(Set-FindingResponses $ledger $again.responses)
                     if (-not (& $timeForMore)) {
                         $review = & $notReviewed "revised, but no time left to review the revision ($(& $minutesLeft) min left)" $true
                         break

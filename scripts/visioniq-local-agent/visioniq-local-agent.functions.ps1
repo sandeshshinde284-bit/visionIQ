@@ -576,21 +576,24 @@ function ConvertFrom-ReviewAnswer([string]$text) {
         if ($candidate -and "$($candidate.verdict)" -in @('ok', 'revise')) { $answer = $candidate }
     }
     if (-not $answer) { return $null }
+    if ($answer.PSObject.Properties.Name -notcontains 'findings' -or $answer.findings -isnot [array]) { return $null }
+    if ("$($answer.impact_check)".Trim().Length -lt $MinImpactCheckChars) { return $null }
     # A finding as sent, normalised: a plain line (an older answer) or a value not known is kept,
-    # and blocks (Test-FindingBlocks); only its id may be given later (Update-FindingLedger).
-    $findings = @(@($answer.findings) | Where-Object { $_ } | Select-Object -First $MaxReviewFindings | ForEach-Object {
+    # and blocks (Test-FindingBlocks). None is cut here: blocking findings are never dropped.
+    $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object {
             $item = if ($_ -is [string]) { [pscustomobject]@{ text = $_ } } else { $_ }
             $status = "$($item.status)".ToLower()
             [ordered]@{
                 id = $(if ("$($item.id)" -match '^F\d{1,3}$') { "$($item.id)" } else { '' })
                 severity = "$($item.severity)".ToLower(); category = "$($item.category)".ToLower()
                 status = $(if ($status -in 'open', 'resolved', 'withdrawn') { $status } else { 'open' })
-                text = (Limit ([string]$item.text) $MaxFindingChars) }
+                text = (Limit ([string]$item.text) $MaxFindingChars)
+                resolution = (Limit ([string]$item.resolution) $MaxFindingChars) }
         } | Where-Object { $_.text.Trim() })
     # Found in review: "revise" with no findings counted as a clean review. Asking for changes
     # without naming them is a blocking finding.
     if ("$($answer.verdict)" -eq 'revise' -and -not @($findings | Where-Object { $_.status -eq 'open' }).Count) {
-        $findings += [ordered]@{ id = ''; severity = 'blocking'; category = 'incomplete'; status = 'open'; text = 'The reviewer asked for changes without naming them.' }
+        $findings += [ordered]@{ id = ''; severity = 'blocking'; category = 'incomplete'; status = 'open'; text = 'The reviewer asked for changes without naming them.'; resolution = '' }
     }
     return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings; impact_check = (Limit ([string]$answer.impact_check) 600) }
 }
@@ -602,25 +605,35 @@ function Test-FindingBlocks($finding) {
 }
 
 # The findings of one fix across its review rounds, by id. A later review closes an earlier finding
-# ("resolved", "withdrawn") or leaves it open; one it does not mention stays as it was, so a review
-# that forgets or contradicts an earlier one cannot clear it. A blocking finding never becomes
-# advice. A new finding, or one without a known id, gets the next id.
+# only with the evidence in "resolution": "resolved" (the code now handles it), or "withdrawn"
+# when the fix disputed it; without that it stays open. It may reopen one. A finding it does not
+# mention stays as it was, so a review that forgets or contradicts an earlier one cannot clear it,
+# and a blocking finding never becomes advice. A new finding starts open with the next id, as does
+# one without a known id or whose id this answer already used.
 function Update-FindingLedger($ledger, $answer, [int]$round) {
     $entries = @($ledger | Where-Object { $_ })
     $next = 1 + (@($entries | ForEach-Object { [int]"$($_.id)".Substring(1) }) + 0 | Measure-Object -Maximum).Maximum
+    $used = @{}
     foreach ($found in @($answer.findings)) {
-        $known = if ($found.id) { $entries | Where-Object { $_.id -eq $found.id } | Select-Object -First 1 }
+        $known = if ($found.id -and -not $used.ContainsKey($found.id)) { $entries | Where-Object { $_.id -eq $found.id } | Select-Object -First 1 }
+        if ($found.id) { $used[$found.id] = $true }
         if ($known) {
-            $known.status = $found.status
+            if ($found.status -eq 'open') { $known.status = 'open' }
+            elseif ($known.status -eq 'open' -and "$($found.resolution)".Trim().Length -ge $MinResolutionChars -and
+                ($found.status -eq 'resolved' -or $known.response -eq 'disputed')) {
+                $known.status = $found.status; $known.resolution = $found.resolution
+            }
             if (-not (Test-FindingBlocks $known) -and (Test-FindingBlocks $found)) { $known.severity = $found.severity; $known.category = $found.category }
             continue
         }
-        $entries += [ordered]@{ id = "F$next"; severity = $found.severity; category = $found.category; status = $found.status
-            text = $found.text; round = $round; response = ''; evidence = '' }
+        $entries += [ordered]@{ id = "F$next"; severity = $found.severity; category = $found.category; status = 'open'
+            text = $found.text; round = $round; response = ''; evidence = ''; resolution = '' }
         $next++
     }
-    # Open findings first: they are the ones kept when there are too many.
-    return @(@($entries | Where-Object { $_.status -eq 'open' }) + @($entries | Where-Object { $_.status -ne 'open' }) | Select-Object -First $MaxReviewFindings)
+    # Open blocking findings first, then open advice, then closed ones: the order they are kept in.
+    $open = @($entries | Where-Object { $_.status -eq 'open' })
+    return @(@($open | Where-Object { Test-FindingBlocks $_ }) + @($open | Where-Object { -not (Test-FindingBlocks $_) }) +
+        @($entries | Where-Object { $_.status -ne 'open' }))
 }
 
 # The fix's answer to each finding it was sent back with, from visioniq-fix.json "responses".
@@ -635,11 +648,12 @@ function Set-FindingResponses($ledger, $responses) {
     return @($ledger)
 }
 
-# The findings as the result sends them (LocalFinding in app/defect/local_fix.py).
+# The findings as the result sends them (LocalFinding in app/defect/local_fix.py), in the ledger's
+# order: open blocking findings come first, so a cut never drops one before advice or closed ones.
 function ConvertTo-ResultFindings($ledger) {
-    return @(@($ledger) | Where-Object { $_ } | ForEach-Object {
+    return @(@($ledger) | Where-Object { $_ } | Select-Object -First $MaxReviewFindings | ForEach-Object {
             [ordered]@{ id = $_.id; severity = (Limit $_.severity 100); category = (Limit $_.category 100); status = $_.status
-                text = $_.text; response = $_.response; evidence = $_.evidence } })
+                text = $_.text; response = $_.response; evidence = $_.evidence; resolution = $_.resolution } })
 }
 
 # What the fix found before changing code (LocalImpact in app/defect/local_fix.py).
@@ -714,6 +728,10 @@ $MaxFindingChars = 1500
 $MaxReviewFindings = 12
 # The only kinds of finding that may be advice (the service's ADVISORY_CATEGORIES).
 $AdvisoryCategories = @('style', 'maintainability', 'test_quality', 'scope')
+# Shortest reviewer's check of the impact analysis, and shortest evidence for closing a finding
+# (the service's MIN_IMPACT_CHECK_CHARS and MIN_RESOLUTION_CHARS).
+$MinImpactCheckChars = 20
+$MinResolutionChars = 15
 
 # Whether a task asks for the fix-quality policy. Only then does the agent run the second-pass
 # review and send the result fields that go with it: a service that does not ask cannot read them

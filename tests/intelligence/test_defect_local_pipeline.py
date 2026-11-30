@@ -105,7 +105,12 @@ def fixed(task: dict[str, Any], **changes: Any) -> dict[str, Any]:
             "quality_policy": "fix-quality-v2",
         },
         # A clean independent review and an impact analysis; tests of the gate change them.
-        "review": {"verdict": "ok", "findings": [], "revised": False},
+        "review": {
+            "verdict": "ok",
+            "findings": [],
+            "revised": False,
+            "impact_check": "callers and fare types checked in the code",
+        },
         "impact": IMPACT,
     }
     value.update(changes)
@@ -260,13 +265,30 @@ REVIEWERS = {"standard": "review-for-standard", "complex": "review-for-complex"}
 def test_the_configured_model_of_the_runs_tier_goes_into_the_task(tmp_path: Path) -> None:
     standard, complex_ = Machine(fixed), Machine(fixed)
 
-    local(tmp_path / "a", standard, local_models=CONFIGURED, local_max_turns=55, local_review_models=REVIEWERS)
-    local(tmp_path / "b", complex_, sources=HighRisk(), local_models=CONFIGURED, local_review_models=REVIEWERS)
+    local(
+        tmp_path / "a",
+        standard,
+        local_models=CONFIGURED,
+        local_max_turns=55,
+        local_review_models=REVIEWERS,
+    )
+    local(
+        tmp_path / "b",
+        complex_,
+        sources=HighRisk(),
+        local_models=CONFIGURED,
+        local_review_models=REVIEWERS,
+    )
 
     (task,) = standard.tasks.values()
     assert (task["agent"]["model"], task["agent"]["max_turns"]) == ("model-for-standard", 55)
     assert task["agent"]["review_model"] == "review-for-standard"
-    limits = ("referee_reserve_minutes", "max_revisions", "review_max_turns", "baseline_reuse_hours")
+    limits = (
+        "referee_reserve_minutes",
+        "max_revisions",
+        "review_max_turns",
+        "baseline_reuse_hours",
+    )
     assert [task["agent"][name] for name in limits] == [45, 2, 30, 168]
     (task,) = complex_.tasks.values()
     assert (task["agent"]["tier"], task["agent"]["model"]) == ("complex", "model-for-complex")
@@ -840,7 +862,12 @@ RISKY_BRIEF = {
 }
 KEPT = {"rule": "A refunded payment is never retried", "source": "ADV-002", "holds": "confirmed"}
 PROVEN = {**KEPT, "test_id": TEST_ID, "before": "PASS", "after": "PASS"}
-REVIEWED = {"verdict": "ok", "findings": [], "revised": False}
+REVIEWED = {
+    "verdict": "ok",
+    "findings": [],
+    "revised": False,
+    "impact_check": "callers and fare types checked in the code",
+}
 HELD = "held for an engineer"
 
 
@@ -848,8 +875,19 @@ def finding(id_: str, severity: str, category: str, text: str, **more: Any) -> d
     return {"id": id_, "severity": severity, "category": category, "text": text, **more}
 
 
-def reviewed(*findings: dict[str, Any], verdict: str = "ok", revised: bool = True) -> dict[str, Any]:
-    return {"verdict": verdict, "findings": list(findings), "revised": revised}
+def reviewed(
+    *findings: dict[str, Any], verdict: str = "ok", revised: bool = True
+) -> dict[str, Any]:
+    check = "callers and fare types checked in the code"
+    return {
+        "verdict": verdict,
+        "findings": list(findings),
+        "revised": revised,
+        "impact_check": check,
+    }
+
+
+RESOLVED = "fixed at src/screen.ts:41, the option is now checked"
 
 
 def held(result: FixResult, runner: FakeRunner) -> bool:
@@ -896,7 +934,9 @@ def test_open_review_concerns_hold_the_fix(tmp_path: Path) -> None:
 def test_advice_alone_does_not_hold_the_fix_and_goes_on_the_pull_request(tmp_path: Path) -> None:
     review = reviewed(
         finding("F1", "advisory", "test_quality", "name the test after the result it checks"),
-        finding("F2", "blocking", "correctness", "always true", status="resolved"),
+        finding(
+            "F2", "blocking", "correctness", "always true", status="resolved", resolution=RESOLVED
+        ),
     )
     result, runner = checked(tmp_path, rules=[PROVEN], review=review)
 
@@ -919,8 +959,12 @@ def test_advice_of_a_blocking_kind_or_unknown_severity_holds_the_fix(tmp_path: P
 
 def test_a_disputed_finding_holds_until_a_reviewer_accepts_the_evidence(tmp_path: Path) -> None:
     disputed = finding(
-        "F1", "blocking", "behaviour_change", "remove the return-fare lines",
-        response="disputed", evidence="TVMScreenController.cs:221 always sends both ids",
+        "F1",
+        "blocking",
+        "behaviour_change",
+        "remove the return-fare lines",
+        response="disputed",
+        evidence="TVMScreenController.cs:221 always sends both ids",
     )
     result, runner = checked(tmp_path / "open", rules=[PROVEN], review=reviewed(disputed))
 
@@ -929,7 +973,7 @@ def test_a_disputed_finding_holds_until_a_reviewer_accepts_the_evidence(tmp_path
         "The fix disputed it" in line and "TVMScreenController.cs:221" in line
         for line in result.limitations
     )
-    withdrawn = {**disputed, "status": "withdrawn"}
+    withdrawn = {**disputed, "status": "withdrawn", "resolution": "the controller line is right"}
     result, runner = checked(tmp_path / "accepted", rules=[PROVEN], review=reviewed(withdrawn))
 
     assert not runner.calls and result.state != "BLOCKED"
@@ -953,17 +997,58 @@ def test_the_gate_judges_the_findings_not_the_agents_verdict(tmp_path: Path) -> 
 
 
 def test_a_fix_without_an_impact_analysis_is_held(tmp_path: Path) -> None:
-    for name, impact in (("none", None), ("empty", {"changed": "only the outward single"})):
+    result, runner = checked(tmp_path, rules=[PROVEN], review=REVIEWED, impact=None)
+
+    assert held(result, runner)
+    assert any("no impact analysis" in line for line in result.limitations)
+
+
+def test_an_incomplete_impact_analysis_is_held(tmp_path: Path) -> None:
+    # One caller alone is not an impact analysis (found in review): each part is required.
+    for name, impact, missing in (
+        ("no_line", {**IMPACT, "callers": ["the capture job"]}, "a caller with its file and line"),
+        ("no_cases", {**IMPACT, "cases": []}, "the other cases"),
+        ("no_change", {**IMPACT, "changed": " "}, "the behaviour the fix changes"),
+    ):
         result, runner = checked(tmp_path / name, rules=[PROVEN], review=REVIEWED, impact=impact)
 
         assert held(result, runner), name
-    assert any("no impact analysis" in line for line in result.limitations)
+        assert any(
+            "impact analysis is incomplete" in line and missing in line
+            for line in result.limitations
+        ), name
+
+
+def test_a_review_that_did_not_check_the_impact_is_held(tmp_path: Path) -> None:
+    review = {**REVIEWED, "impact_check": " "}
+    result, runner = checked(tmp_path, rules=[PROVEN], review=review)
+
+    assert held(result, runner)
+    assert any("did not check the fix's impact analysis" in line for line in result.limitations)
+
+
+def test_a_finding_closed_without_evidence_stays_open(tmp_path: Path) -> None:
+    # Closing a blocker needs the reviewer's evidence; withdrawing one needs the fix's dispute.
+    for name, item in (
+        ("resolved_no_evidence", finding("F1", "blocking", "correctness", "x", status="resolved")),
+        (
+            "short_evidence",
+            finding("F1", "blocking", "correctness", "x", status="resolved", resolution="fixed"),
+        ),
+        (
+            "withdrawn_undisputed",
+            finding("F1", "blocking", "correctness", "x", status="withdrawn", resolution=RESOLVED),
+        ),
+    ):
+        result, runner = checked(tmp_path / name, rules=[PROVEN], review=reviewed(item))
+
+        assert held(result, runner), name
 
 
 def test_malformed_findings_are_not_taken(tmp_path: Path) -> None:
     # A finding without its id or text is not a result VisionIQ can judge.
     for name, item in (("no_id", {"severity": "blocking", "text": "x"}), ("text", "a plain line")):
-        result, runner = checked(tmp_path / name, rules=[PROVEN], review=reviewed(item))
+        result, _ = checked(tmp_path / name, rules=[PROVEN], review=reviewed(item))
 
         assert result.pull_request is None, name
         assert result.state in ("BLOCKED", "PARTIAL", "FAIL"), name

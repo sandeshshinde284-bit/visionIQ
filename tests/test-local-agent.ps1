@@ -395,27 +395,30 @@ $runner = Get-Content -Raw (Join-Path $root 'scripts/defect-runner/run-tests.ps1
 Check ($runner -match 'Remove-Item[^\r\n]*Env:VISIONIQ_ADO_MCP_TOKEN[^\r\n]*Env:PERSONAL_ACCESS_TOKEN[^\r\n]*Env:ADO_READ_PAT') 'the tests never see the Azure DevOps token'
 
 # The independent review's answer.
-$fenced = "Here is my review.`n``````json`n{`"verdict`":`"revise`",`"findings`":[`"src/screen.ts:41 the condition is always true`"]}`n``````"
+$fenced = "Here is my review.`n``````json`n{`"impact_check`":`"callers and fare types checked`",`"verdict`":`"revise`",`"findings`":[`"src/screen.ts:41 the condition is always true`"]}`n``````"
 $review = ConvertFrom-ReviewAnswer $fenced
 Check ($review.verdict -eq 'revise' -and $review.findings.Count -eq 1) 'a review in a code fence is read'
-Check ((ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":[]}').verdict -eq 'ok') 'an ok review is read'
-$mixed = ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":["src/screen.ts:41 always true"]}'
+Check ((ConvertFrom-ReviewAnswer '{"impact_check":"callers and fare types checked","verdict":"ok","findings":[]}').verdict -eq 'ok') 'an ok review is read'
+$mixed = ConvertFrom-ReviewAnswer '{"impact_check":"callers and fare types checked","verdict":"ok","findings":["src/screen.ts:41 always true"]}'
 Check ($mixed.findings.Count -eq 1 -and (Test-FindingBlocks $mixed.findings[0])) 'an "ok" that lists a plain problem is not a clean review: the problem blocks'
-foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken')) {
+# Found in review: {"verdict":"ok"} alone was read as a clean review. No findings list, no check of
+# the impact analysis, or findings that are not a list: not a review.
+foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken', '{"verdict":"ok"}', '{"verdict":"ok","findings":[]}',
+        '{"verdict":"ok","findings":[],"impact_check":"fine"}', '{"verdict":"ok","findings":"none","impact_check":"callers and fare types checked"}')) {
     Check ($null -eq (ConvertFrom-ReviewAnswer $bad)) "no review from '$bad'"
 }
-$many = '{"verdict":"revise","findings":[' + ((1..15 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
-Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 12) 'at most 12 findings are kept'
+$many = '{"impact_check":"callers and fare types checked","verdict":"revise","findings":[' + ((1..15 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
+Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 15) 'no finding is cut when the review is read'
 $long = 'src/screen.ts:41 ' + ('x' * 1200) + ' end.'
-Check ((ConvertFrom-ReviewAnswer ('{"verdict":"revise","findings":["' + $long + '"]}')).findings[0].text -eq $long) 'a long finding is kept whole'
+Check ((ConvertFrom-ReviewAnswer ('{"impact_check":"callers and fare types checked","verdict":"revise","findings":["' + $long + '"]}')).findings[0].text -eq $long) 'a long finding is kept whole'
 
 # Findings by severity and kind, across the review rounds (the A9 review).
-$f = { param($id, $severity, $category, $text, $status = 'open') "{`"id`":`"$id`",`"severity`":`"$severity`",`"category`":`"$category`",`"status`":`"$status`",`"text`":`"$text`"}" }
-$answer = { param($verdict, [string[]]$items) ConvertFrom-ReviewAnswer ("{`"verdict`":`"$verdict`",`"impact_check`":`"callers checked`",`"findings`":[" + ($items -join ',') + ']}') }
+$f = { param($id, $severity, $category, $text, $status = 'open', $resolution = '') "{`"id`":`"$id`",`"severity`":`"$severity`",`"category`":`"$category`",`"status`":`"$status`",`"text`":`"$text`",`"resolution`":`"$resolution`"}" }
+$answer = { param($verdict, [string[]]$items) ConvertFrom-ReviewAnswer ("{`"verdict`":`"$verdict`",`"impact_check`":`"callers and fare types checked`",`"findings`":[" + ($items -join ',') + ']}') }
 $blockingOpen = { param($ledger) @($ledger | Where-Object { $_.status -eq 'open' -and (Test-FindingBlocks $_) }).Count }
 $advice = & $answer 'ok' @((& $f 'F1' 'advisory' 'test_quality' 'name the test after its result'))
 $ledger = @(Update-FindingLedger @() $advice 1)
-Check ((& $blockingOpen $ledger) -eq 0 -and $ledger.Count -eq 1 -and $advice.impact_check -eq 'callers checked') 'advice alone leaves no blocking finding'
+Check ((& $blockingOpen $ledger) -eq 0 -and $ledger.Count -eq 1 -and $advice.impact_check -eq 'callers and fare types checked') 'advice alone leaves no blocking finding'
 foreach ($case in @(@('advisory', 'behaviour_change'), @('advisory', 'other'), @('', 'style'), @('minor', 'style'))) {
     $one = & $answer 'ok' @((& $f 'F1' $case[0] $case[1] 'x'))
     Check (Test-FindingBlocks $one.findings[0]) "severity '$($case[0])' of kind '$($case[1])' blocks"
@@ -433,20 +436,46 @@ $softer = & $answer 'ok' @((& $f 'F1' 'advisory' 'scope' 'fine after all'))
 $after = @(Update-FindingLedger $ledger $softer 2)
 Check ((& $blockingOpen $after) -eq 1) 'a blocking finding never becomes advice'
 # The reviewer accepts the evidence: withdrawn, and nothing blocks.
-$accepted = & $answer 'ok' @((& $f 'F1' 'blocking' 'behaviour_change' 'return fares change' 'withdrawn'))
+$accepted = & $answer 'ok' @((& $f 'F1' 'blocking' 'behaviour_change' 'return fares change' 'withdrawn' 'the controller always sends both fare ids'))
 $after = @(Update-FindingLedger $ledger $accepted 2)
 Check ((& $blockingOpen $after) -eq 0 -and $after[0].status -eq 'withdrawn' -and $after[0].response -eq 'disputed') 'a dispute the reviewer accepts closes the finding, with its history'
 # A new blocker in a later round gets the next id, and the earlier one keeps its own.
-$newer = & $answer 'revise' @((& $f 'F1' 'blocking' 'behaviour_change' 'x' 'resolved'), (& $f 'F7' 'blocking' 'regression' 'outward choice dropped'))
+$newer = & $answer 'revise' @((& $f 'F1' 'blocking' 'behaviour_change' 'x' 'resolved' 'ReservationServiceBase.cs:99 limits it to singles'), (& $f 'F7' 'blocking' 'regression' 'outward choice dropped'))
 $after = @(Update-FindingLedger $ledger $newer 2)
 Check ($after.Count -eq 2 -and (& $blockingOpen $after) -eq 1 -and @($after | Where-Object { $_.id -eq 'F2' -and $_.round -eq 2 }).Count -eq 1) 'a new blocking finding in a later round is added with the next id'
 # An unknown status is open, and a finding without an id gets one.
 $odd = & $answer 'revise' @('{"severity":"blocking","category":"correctness","status":"maybe","text":"always true"}')
 $after = @(Update-FindingLedger @() $odd 1)
 Check ($after[0].id -eq 'F1' -and $after[0].status -eq 'open') 'a finding with no id or an unknown status is open, with an id'
+# Closing a finding needs the reviewer's evidence; withdrawing one needs the fix's dispute; a new
+# finding starts open; an id used twice in one answer does not overwrite another finding.
+$plain = @(Update-FindingLedger @() $first 1)
+$noEvidence = @(Update-FindingLedger $plain (& $answer 'ok' @((& $f 'F1' 'blocking' 'behaviour_change' 'x' 'resolved'))) 2)
+Check ((& $blockingOpen $noEvidence) -eq 1) 'a blocker marked resolved without evidence stays open'
+$undisputed = @(Update-FindingLedger $plain (& $answer 'ok' @((& $f 'F1' 'blocking' 'behaviour_change' 'x' 'withdrawn' 'the controller always sends both fare ids'))) 2)
+Check ((& $blockingOpen $undisputed) -eq 1) 'a blocker the fix never disputed cannot be withdrawn'
+$resolved = @(Update-FindingLedger $plain (& $answer 'ok' @((& $f 'F1' 'blocking' 'behaviour_change' 'x' 'resolved' 'ReservationServiceBase.cs:99 limits it to singles'))) 2)
+Check ((& $blockingOpen $resolved) -eq 0 -and $resolved[0].resolution -match 'ReservationServiceBase') 'a blocker resolved with evidence is closed, and the evidence is kept'
+$arrivesClosed = @(Update-FindingLedger @() (& $answer 'ok' @((& $f 'F9' 'blocking' 'regression' 'new problem' 'resolved' 'fixed already somewhere'))) 1)
+Check ((& $blockingOpen $arrivesClosed) -eq 1 -and $arrivesClosed[0].id -eq 'F1') 'a new finding starts open, whatever status it arrives with'
+$twiceUsed = @(Update-FindingLedger $plain (& $answer 'revise' @((& $f 'F1' 'blocking' 'behaviour_change' 'x'), (& $f 'F1' 'blocking' 'security' 'token logged'))) 2)
+Check ($twiceUsed.Count -eq 2 -and @($twiceUsed | Where-Object { $_.text -eq 'token logged' -and $_.id -eq 'F2' }).Count -eq 1) 'an id used twice in one answer adds a finding instead of overwriting one'
+# Blockers are never cut: they come first, and more than can be sent holds the fix.
+$agentText = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
+$serviceText = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
+$crowded = & $answer 'revise' (@(1..12 | ForEach-Object { & $f "F$_" 'advisory' 'style' "rename $_" }) + @(& $f 'F13' 'blocking' 'regression' 'outward choice dropped'))
+$crowdedLedger = @(Update-FindingLedger @() $crowded 1)
+$sentCrowded = @(ConvertTo-ResultFindings $crowdedLedger)
+Check ($sentCrowded.Count -eq 12 -and $sentCrowded[0].text -eq 'outward choice dropped') 'advice never pushes a blocking finding out'
+Check ($agentText -match '\$blocking\.Count -gt \$MaxReviewFindings' -and $agentText -match 'more than VisionIQ takes') 'more blocking findings than can be sent leave the fix unreviewed'
+# A revision that ran out of time, or wrote no new summary, is not described by the old one.
+Check ($agentText -match '\$fresh = -not \$callState\.timedOut -and \(Test-Path \$summaryPath\) -and \(Get-Item \$summaryPath\)\.LastWriteTimeUtc -gt \$written' -and
+    $agentText -match 'the revision wrote no new summary') 'a stale summary is never taken for the revised code'
+Check ($serviceText -match "MIN_RESOLUTION_CHARS = $MinResolutionChars" -and $serviceText -match "MIN_IMPACT_CHECK_CHARS = $MinImpactCheckChars") 'the agent and the service ask the same evidence'
+
 # What the result sends, as the service reads it (LocalFinding, LocalImpact).
 $sent = @(ConvertTo-ResultFindings $ledger)
-Check (($sent[0].Keys -join ',') -eq 'id,severity,category,status,text,response,evidence') 'the result sends each finding with its answer'
+Check (($sent[0].Keys -join ',') -eq 'id,severity,category,status,text,response,evidence,resolution') 'the result sends each finding with its answer and resolution'
 $impact = ConvertTo-ResultImpact ([pscustomobject]@{ callers = @('a.cs:1', ''); cases = @('return fares: not affected'); changed = 'two singles only' })
 Check ($impact.callers.Count -eq 1 -and $impact.cases.Count -eq 1 -and $impact.changed -eq 'two singles only') 'the impact analysis is sent as found'
 Check ($null -eq (ConvertTo-ResultImpact $null)) 'no impact analysis sends none'
@@ -510,12 +539,12 @@ Check ($agentScript -match 'Bash\(git show:\*\),Bash\(git log:\*\),Bash\(git bla
     $agentScript -match '\$reviewDeny = "Edit,Write,NotebookEdit') 'the reviewer may read history and run the tests, never edit'
 # Found in review: a JSON snippet quoted in the findings, or a closing remark after the answer,
 # made the whole review unreadable.
-$snippet = 'The fix sets {"enabled": true} always.' + "`n" + '{"verdict":"revise","findings":["src/screen.ts:41 sets {\"enabled\": true}"]}' + "`nHope this helps."
+$snippet = 'The fix sets {"enabled": true} always.' + "`n" + '{"impact_check":"callers and fare types checked","verdict":"revise","findings":["src/screen.ts:41 sets {\"enabled\": true}"]}' + "`nHope this helps."
 $read = ConvertFrom-ReviewAnswer $snippet
 Check ($read.verdict -eq 'revise' -and $read.findings.Count -eq 1 -and $read.findings[0].text -match 'enabled') 'a review with a quoted snippet and a closing remark is read'
-$twice = '{"verdict":"revise","findings":["draft"]} then, checked again: {"verdict":"ok","findings":[]}'
+$twice = '{"impact_check":"callers and fare types checked","verdict":"revise","findings":["draft"]} then, checked again: {"impact_check":"callers and fare types checked","verdict":"ok","findings":[]}'
 Check ((ConvertFrom-ReviewAnswer $twice).verdict -eq 'ok') 'the last answer counts'
-$bare = ConvertFrom-ReviewAnswer '{"verdict":"revise","findings":[]}'
+$bare = ConvertFrom-ReviewAnswer '{"impact_check":"callers and fare types checked","verdict":"revise","findings":[]}'
 Check ($bare.verdict -eq 'revise' -and $bare.findings.Count -eq 1) 'a "revise" without findings is not a clean review'
 
 # The rules Claude Code checked, as VisionIQ accepts them.
