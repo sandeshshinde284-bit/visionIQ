@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -23,10 +24,11 @@ public sealed record StatusSnapshot(
     string? CommentId,
     string? PublishedStage,
     bool DefectReproduced = false,
-    string? BriefRunStatus = null);
+    string? BriefRunStatus = null,
+    int ToCheck = 0);
 
-/// <summary>Where a ticket's analysis is, as the status comment says it.</summary>
-public sealed partial record StatusStage(string Kind, string? Detail = null)
+/// <summary>Where a ticket's analysis is; <paramref name="ToCheck"/>: items the draft asks the engineer to check.</summary>
+public sealed partial record StatusStage(string Kind, string? Detail = null, int ToCheck = 0)
 {
     public const string Started = "started";
     public const string BriefPosted = "brief_posted";
@@ -43,7 +45,7 @@ public sealed partial record StatusStage(string Kind, string? Detail = null)
     private static partial Regex SafeDetail();
 
     /// <summary>The value stored as <c>published_stage</c>; a change in it is what triggers an update.</summary>
-    public string Key => Detail is null ? Kind : Kind + ":" + Detail;
+    public string Key => (Detail is null ? Kind : Kind + ":" + Detail) + (ToCheck > 0 ? ":check" + ToCheck.ToString(CultureInfo.InvariantCulture) : "");
 
     /// <summary>The stage the workflow tables show. The furthest step reached wins.</summary>
     public static StatusStage From(StatusSnapshot snapshot)
@@ -55,7 +57,8 @@ public sealed partial record StatusStage(string Kind, string? Detail = null)
             {
                 "published" => new StatusStage(
                     PullRequest,
-                    snapshot.PullRequestId is { } id && SafeDetail().IsMatch(id) ? id : null),
+                    snapshot.PullRequestId is { } id && SafeDetail().IsMatch(id) ? id : null,
+                    Math.Max(0, snapshot.ToCheck)),
                 "skipped" => new StatusStage(NoPullRequest),
                 "failed" => new StatusStage(PullRequestFailed),
                 // Answered, and no pull request delivery was queued for it (FIX_PR_MODE=off): it has ended.
@@ -104,6 +107,12 @@ public static class StatusCommentRenderer
         // Azure DevOps controls the comment's typography and may remove inline styling.
         html.Append("<p><strong>VisionIQ &middot; ").Append(Encode(Headline(stage))).Append("</strong></p>");
         html.Append("<p>").Append(Encode(Sentence(stage, fixes))).Append("</p>");
+        if (stage.Kind == StatusStage.PullRequest && stage.ToCheck > 0)
+        {
+            html.Append("<p><strong>\u26a0\ufe0f ").Append(stage.ToCheck.ToString(CultureInfo.InvariantCulture))
+                .Append(stage.ToCheck == 1 ? " item needs" : " items need")
+                .Append(" your attention before merging.</strong> They are listed at the top of the pull request.</p>");
+        }
         html.Append("<p>");
         var first = true;
         foreach (var (step, status) in Steps(stage, fixes))
@@ -136,7 +145,9 @@ public static class StatusCommentRenderer
             StatusStage.BriefFailed => "Brief not posted",
             StatusStage.FixRunning => "Fix in progress",
             StatusStage.DefectReproduced => "Defect reproduced",
-            StatusStage.PullRequest => "Draft pull request ready for review",
+            StatusStage.PullRequest => stage.ToCheck > 0
+                ? "Draft pull request ready for review (\u26a0\ufe0f " + stage.ToCheck.ToString(CultureInfo.InvariantCulture) + " to check)"
+                : "Draft pull request ready for review",
             StatusStage.PullRequestFailed => "Pull request not opened",
             StatusStage.FixFinished => "Fix run finished",
             StatusStage.BriefFinished => "Analysis finished",

@@ -77,8 +77,9 @@ Windows user. No administrator rights are needed.
 - When the agent cannot read the bucket it says so in its log every 10 minutes, for example
   `WARNING: cannot read gs://<bucket> (signed_out): run gcloud auth login as this Windows user`.
   gcloud's sign-in expires; until it is renewed, no task is picked up.
-- While it can read the bucket, the agent writes a heartbeat every 5 minutes
-  (`fix-agents/heartbeat.json`), saying `idle`, or `busy` while it works on a task
+- While it can read the bucket, the agent writes its own heartbeat every 5 minutes
+  (`fix-agents/<agent id>.json`, so several agents never hide each other), saying `idle`, or
+  `busy` while it works on a task
   (a background job keeps it going then). When a task is handed out and no agent has checked in for
   15 minutes, the run page says so at once and the ticket comment says why. When the heartbeat has
   gone stale, the cloud also stops waiting 15 minutes after the task instead of the full wait; with
@@ -130,11 +131,24 @@ parameters are used only for a task that names none:
 | Service setting | Agent fallback | Default | What it limits |
 |---|---|---|---|
 | `DEFECT_LOCAL_REFEREE_RESERVE_MINUTES` | `-RefereeReserveMinutes` | 45 | Minutes kept for the referee after Claude Code |
-| `DEFECT_LOCAL_MAX_REVISIONS` | `-MaxRevisions` | 2 | Review rounds that send the fix back |
-| `DEFECT_LOCAL_REVIEW_MAX_TURNS` | `-ReviewMaxTurns` | 30 | Turns of each review |
+| `DEFECT_LOCAL_MAX_REVISIONS` | `-MaxRevisions` (2) | 1 | Rounds that send the fix back when the review finds a blocking problem; 0: one review only |
+| `DEFECT_LOCAL_TEST_SCOPE` | full | affected | `affected`: only the test projects that depend on the changed code (and a frontend's tests only when its files changed); `full`: the whole suite |
+| `DEFECT_LOCAL_REVIEW_MAX_TURNS` | the fix's turn budget | the fix's turn budget | A cap on each review's turns; time is its real limit |
 | `DEFECT_LOCAL_BASELINE_REUSE_HOURS` | `-BaselineReuseHours` | 168 | Hours a kept suite result is reused (0: never) |
 
-The suite on the original code starts beside Claude Code as soon as the code is fetched, and its
+With `DEFECT_LOCAL_TEST_SCOPE=affected` (the default) the referee runs only the tests that can
+see the change, with the fix: `run-tests.ps1 -Mode affected` finds each changed file's project
+(the nearest `.csproj`) and every test project that references it, directly or through other
+projects, from the repository's own `<ProjectReference>` lines, and a frontend's tests only when
+one of its files changed. It never runs the whole suite: a changed file in no project gets no
+nearby test, and the pull request lists it under "Please check before merging" (only the
+pipeline's full suite covers it); documentation runs none.
+Only when one of those tests fails do they run on the original code too (already failing, or
+broken by the fix) and once more with the fix (failing by chance: listed as flaky, not counted).
+Found live: the whole suite took 30 minutes of a run, and a timing test of an unrelated hardware
+project stopped a correct fix. The repository's pipeline runs the whole suite on the pull request.
+
+With `full`, the suite on the original code starts beside Claude Code as soon as the code is fetched, and its
 result is kept in `<WorkRoot>\suite-cache`. It is reused only for the same repository, commit,
 test runner (`run-tests.ps1`), toolchain (`dotnet`, `node` versions) and the runner's `VISIONIQ_*`
 settings (`VISIONIQ_DOTNET_TARGET`, `VISIONIQ_NODE_DIR`, `VISIONIQ_NODE_SCRIPT` and any other,
@@ -252,8 +266,11 @@ without a real test, a narrower change. It gets the fix's tests and rules, but n
 explanation, so it judges the code rather than the argument; it does get the fix's impact analysis,
 and checks it against the code itself. It may read the code and its history (`git show`, `git log`,
 `git blame`) and run the fix's tests with the project's runner, so a test it calls unable to fail
-is one it ran. The fixer may read the original code only at the task's base commit
-(`git show <base>:<path>`, `git blame <base>`).
+is one it ran. The fixer is told to read the original code at the task's base commit
+(`git show <base>:<path>`, `git blame <base> -- <path>`). This is not a boundary: Claude Code runs
+read-only git commands (`git log`, `git show`, `git blame` at any commit) without asking, whatever
+the allowed tools say (tested). History stays out of reach only because the task's repository
+holds no commit newer than what tasks fetched into it.
 
 Each finding has an id (`F1`, `F2`, ...), a severity and a kind. Blocking: correctness,
 regression, `behaviour_change` (what an existing case does changes, even outside the ticket),
@@ -287,8 +304,23 @@ result that it followed it; a task that does not ask gets none of them, and no n
 `fix-quality-v2` (findings with ids and severity, the fix's answers, the impact analysis) replaced
 `fix-quality-v1`, and neither side accepts the other: **deploy the cloud and restart every agent
 from the same main together.** Until both are updated, every fix is held, with a note to update the
-agent; none is taken without the new checks. The cloud **holds** the fix for an engineer, with no pull request (in laptop-only mode the run
-ends and the ticket comment lists why), when:
+agent; none is taken without the new checks.
+
+With `DEFECT_LOCAL_CHECKS=label` (the default), failed checks are split in two:
+
+- **Test results stop the fix** (no pull request): the new test does not fail on the original
+  code, it still fails with the fix, or a nearby test that passed before fails with the fix on
+  two runs. A failure seen once only is reported as flaky instead.
+- **Judgements label it**: the problems below (review findings, rules, impact analysis) and changed
+  files no nearby test covers. The draft pull request opens (where the repository allows drafts of
+  incomplete fixes) with them at the top of its description: the heading says how many, and each
+  is listed in bold under "Please check before merging", for the engineer to judge. The title stays
+  `[VisionIQ draft] #<ticket> <title>`.
+
+An agent without the policy, and the safety rules (paths, secrets, tests kept, size), still stop.
+
+With `DEFECT_LOCAL_CHECKS=stop`, the cloud **holds** the fix for an engineer, with no pull request
+(in laptop-only mode the run ends and the ticket comment lists why), when:
 
 - the result does not say it followed `fix-quality-v2` (an agent without these checks);
 - the review is missing or could not be made (no readable answer, out of time), or a blocking
@@ -322,7 +354,11 @@ The referee's time is protected with a hard limit: every Claude Code call runs i
 deadline minus the referee's reserve (`DEFECT_LOCAL_REFEREE_RESERVE_MINUTES`, default 45). A fix stopped that way is not taken; a review
 stopped that way counts as not made, and the fix is held. A review or revision is not started at
 all when less than the reserve is left. The review adds one or two shorter Claude Code calls (up to
-`DEFECT_LOCAL_REVIEW_MAX_TURNS` turns each, default 30) to a task. A task given with `-TaskFile` (a dry run, or a quality benchmark) needs a
+`DEFECT_LOCAL_REVIEW_MAX_TURNS` turns each, by default the fix's own budget) to a task. The review
+is told its turns and minutes and must answer before its last turns; whatever it could not check
+by then is a blocking finding. Found live: a review with a cap of 30 used every turn checking the
+impact analysis and gave no answer. When a review gives none, the reason (out of turns, out of time,
+no answer, unreadable) goes to the agent's log, the run page and the ticket. A task given with `-TaskFile` (a dry run, or a quality benchmark) needs a
 `deadline_epoch` far enough ahead, or no Claude Code call starts.
 
 ## What the referee checks (no AI)

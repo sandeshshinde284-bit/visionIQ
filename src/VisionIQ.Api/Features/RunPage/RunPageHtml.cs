@@ -248,6 +248,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     candidate_test_failed: "the new test still fails with the change",
     fix_budget_exhausted: "no attempt passed every check within the attempts allowed" };
   var REVIEW = { ok: "no problems found", concerns: "found problems", not_reviewed: "not reviewed" };
+  var NOREVIEW = { max_turns: "it used all its turns before it answered", timeout: "it ran out of time",
+    no_answer: "it ended without an answer", unreadable: "its answer could not be read", error: "it ended with an error" };
   function reason(code) { return REASON[code] || words(code); }
   function onMachine(r) { return ((r && r.facts) || {}).on === "developer_machine"; }
   function silence(r) {
@@ -266,10 +268,11 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "machine_fix_started": return "Claude Code is investigating and writing the fix" + (f.model ? " (" + f.model + ", up to " + (f.max_turns || "?") + " turns)" : "");
       case "machine_fix_done": return f.timed_out ? "Claude Code ran out of time" : f.summary === false ? "Claude Code ended without a fix" : "Claude Code wrote the tests and the fix (" + count(f.turns, "turn") + ")";
       case "machine_review_started": return Number(f.round) > 1 ? "Second-pass review of revision " + (f.round - 1) + " (it cannot edit)" : "Second-pass review of the change (it cannot edit)";
-      case "machine_review_done": return "Second-pass review: " + (REVIEW[f.verdict] || words(f.verdict)) + (Number(f.findings) ? " (" + count(f.findings, "problem") + ")" : "");
+      case "machine_review_done": return "Second-pass review: " + (REVIEW[f.verdict] || words(f.verdict)) + (Number(f.findings) ? " (" + count(f.findings, "problem") + ")" : "")
+        + (f.reason ? " — " + (NOREVIEW[f.reason] || words(f.reason)) : "");
       case "machine_revise_started": return "Back to the fix: " + count(f.findings, "problem") + " to address (round " + (f.round || 1) + ")";
-      case "machine_referee_started": return "Referee (no AI): the new tests on the original code, then with the fix";
-      case "machine_red_green_done": return "Referee: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
+      case "machine_referee_started": return "Automatic test check (no AI): the new tests on the original code, then with the fix";
+      case "machine_red_green_done": return "Automatic test check: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
       case "machine_suite_started": return "Full test suite on the original and the fixed code (it takes a while)";
       case "machine_suite_done": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + (Number(f.already_failing) ? ", " + f.already_failing + " already failing before" : "") + ")";
       case "machine_suite_skipped": return f.reason === "deadline" ? "Full test suite not completed before the deadline: the fix is not verified"
@@ -636,11 +639,11 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     var testName = test ? String((test.facts || {}).test_id || "").split(" > ").pop() : "";
     tile(0, test || red ? "red" : "", test ? "Fails" : red ? "Fails, checking" : null,
       test ? "The defect is shown by a test" : red ? "The test failed on the current code; running it again to be sure" : "A test that shows the defect",
-      test && test.machine ? "The new tests fail on the original code (reported by the developer machine's referee)."
+      test && test.machine ? "The new tests fail on the original code (reported by the automatic test check on the developer machine)."
         : test ? (testName || (test.facts || {}).test_path || "The test") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
-      green ? (onMachine(green) ? "Reported by the developer machine's referee (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
+      green ? (onMachine(green) ? "Reported by the automatic test check on the developer machine (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
     tile(2, suite ? (suite.status === "done" ? "green" : "red") : cut ? "amber" : "", suite ? words((suite.facts || {}).outcome) : cut ? "Not completed" : held || unproven ? "Not run" : null,
       suite ? "Other tests" : "Other tests still pass",
       suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")

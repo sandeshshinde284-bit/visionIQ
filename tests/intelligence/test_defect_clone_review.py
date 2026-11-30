@@ -166,6 +166,8 @@ def service_configuration(**overrides) -> SimpleNamespace:
         "defect_local_max_revisions": 3,
         "defect_local_review_max_turns": 21,
         "defect_local_baseline_reuse_hours": 12,
+        "defect_local_checks": "stop",
+        "defect_local_test_scope": "full",
         "report_bucket": "some-reports-bucket",
         "report_prefix": "visioniq-reports",
         "llm_data_classification": "RESTRICTED",

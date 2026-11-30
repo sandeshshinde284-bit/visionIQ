@@ -404,7 +404,10 @@ Check ($mixed.findings.Count -eq 1 -and (Test-FindingBlocks $mixed.findings[0]))
 # Found in review: {"verdict":"ok"} alone was read as a clean review. No findings list, no check of
 # the impact analysis, or findings that are not a list: not a review.
 foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken', '{"verdict":"ok"}', '{"verdict":"ok","findings":[]}',
-        '{"verdict":"ok","findings":[],"impact_check":"fine"}', '{"verdict":"ok","findings":"none","impact_check":"callers and fare types checked"}')) {
+        '{"verdict":"ok","findings":[],"impact_check":"fine"}', '{"verdict":"ok","findings":"none","impact_check":"callers and fare types checked"}',
+        '{"verdict":"revise","impact_check":"callers and fare types checked","findings":[{"id":"F1","severity":"blocking","category":"regression"}]}',
+        '{"verdict":"revise","impact_check":"callers and fare types checked","findings":["real one", " "]}',
+        '{"verdict":"revise","impact_check":"callers and fare types checked","findings":["real one", null]}')) {
     Check ($null -eq (ConvertFrom-ReviewAnswer $bad)) "no review from '$bad'"
 }
 $many = '{"impact_check":"callers and fare types checked","verdict":"revise","findings":[' + ((1..15 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
@@ -473,6 +476,14 @@ Check ($agentText -match '\$fresh = -not \$callState\.timedOut -and \(Test-Path 
     $agentText -match 'the revision wrote no new summary') 'a stale summary is never taken for the revised code'
 Check ($serviceText -match "MIN_RESOLUTION_CHARS = $MinResolutionChars" -and $serviceText -match "MIN_IMPACT_CHECK_CHARS = $MinImpactCheckChars") 'the agent and the service ask the same evidence'
 
+# Why a review gave no answer, from Claude Code's own end state (found live: a review out of turns
+# was reported as "no readable answer").
+Check ((Get-ReviewFailure ([pscustomobject]@{ subtype = 'error_max_turns'; is_error = $true }) $false 80).code -eq 'max_turns') 'a review out of turns says so'
+Check ((Get-ReviewFailure ([pscustomobject]@{ subtype = 'error_max_turns' }) $false 80).text -match 'all its 80 turns') 'with the turns it had'
+Check ((Get-ReviewFailure $null $true 80).code -eq 'timeout') 'a review stopped by time says so'
+Check ((Get-ReviewFailure $null $false 80).code -eq 'no_answer') 'a review that ended with nothing says so'
+Check ((Get-ReviewFailure ([pscustomobject]@{ subtype = 'success'; result = 'looks fine' }) $false 80).code -eq 'unreadable') 'an answer that is not a review says so'
+
 # What the result sends, as the service reads it (LocalFinding, LocalImpact).
 $sent = @(ConvertTo-ResultFindings $ledger)
 Check (($sent[0].Keys -join ',') -eq 'id,severity,category,status,text,response,evidence,resolution') 'the result sends each finding with its answer and resolution'
@@ -486,7 +497,7 @@ $service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defe
 Check ($service -match "MAX_FINDING_CHARS = $MaxFindingChars") 'the agent and the service allow the same finding length'
 
 $agentScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
-Check ($agentScript -match '\[ValidateRange\(1, 3\)\]\[int\]\$MaxRevisions = 2') 'the fix may go back twice by default'
+Check ($agentScript -match '\[ValidateRange\(0, 3\)\]\[int\]\$MaxRevisions = 2' -and $agentScript -match 'Get-TaskSetting \$task\.agent\.max_revisions 0 3') 'a task may ask for no revision round (one review only)'
 Check ($agentScript -notmatch '\*> \$log' -and $agentScript -match '-RedirectStandardOutput \$log' -and $agentScript -match '\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new') 'test logs are written as they come, as UTF-8'
 Check ($agentScript -match 'if \(\$SupervisorPid -and -not \(Get-Process -Id \$SupervisorPid') 'the agent ends when its supervisor has stopped'
 $supervisorScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/start-agent.ps1')
@@ -494,7 +505,8 @@ Check ($supervisorScript -match 'SupervisorPid = \$PID' -and $supervisorScript -
 
 # The heartbeat the cloud reads.
 $service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
-Check ($service -match "AGENT_HEARTBEAT = `"$([regex]::Escape($HeartbeatName))`"") 'the agent and the service use the same heartbeat'
+Check ($service -match "HEARTBEAT_PREFIX = `"$([regex]::Escape($HeartbeatPrefix))`"") 'the agent and the service use the same heartbeat folder'
+Check ($agentScript -match '\$heartbeat = "\$HeartbeatPrefix\$agentId\.json"') 'each agent writes its own heartbeat, named by its id'
 $idDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 try {
     $null = New-Item -ItemType Directory $idDir
@@ -638,6 +650,40 @@ Check ((Get-RedGreenRefusal @((& $proven 'added' 'FAIL_TARGET_SIGNATURE' 'PASS')
 $pipeline = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/pipeline.py')
 Check ($pipeline -match 'primary = \(added or modified\)\[0\]' -and $pipeline -match 'primary\.red\.outcome != "FAIL_TARGET_SIGNATURE"' -and $pipeline -match 'primary\.green\.outcome != "PASS"' -and $pipeline -match 'test\.red\.outcome != "FAIL_TARGET_SIGNATURE" or test\.green\.outcome != "PASS"' -and $pipeline -match 'test\.red\.outcome not in _FAILED or test\.green\.outcome != "PASS"' -and $pipeline -match '_FAILED: tuple\[Outcome, \.\.\.\] = \("FAIL_TARGET_SIGNATURE", "FAIL_DIFFERENT_SIGNATURE"\)') 'the agent and the service refuse the same red and green'
 
+# run-tests.ps1 -Mode affected: the test projects that reference a changed project, a frontend's
+# tests only when its files changed, nothing for documentation, and never the whole suite.
+$fake = Join-Path ([IO.Path]::GetTempPath()) ("viq-affected-" + [guid]::NewGuid().ToString('N'))
+try {
+    $layout = [ordered]@{
+        'Lib/Lib.csproj' = '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+        'Lib/Code.cs' = 'class Code {}'
+        'Lib.Tests/Lib.Tests.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="1" /><ProjectReference Include="..\Lib\Lib.csproj" /></ItemGroup></Project>'
+        'App/App.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="..\Lib\Lib.csproj" /></ItemGroup></Project>'
+        'App.Tests/App.Tests.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="1" /><ProjectReference Include="..\App\App.csproj" /></ItemGroup></Project>'
+        'Other/Other.csproj' = '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+        'Other.Tests/Other.Tests.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="1" /><ProjectReference Include="..\Other\Other.csproj" /></ItemGroup></Project>'
+        'ui/package.json' = '{"scripts":{"test:unit":"vitest"}}'
+        'ui/package-lock.json' = '{}'
+        'ui/src/App.vue' = '<template/>'
+        'README.md' = 'docs'
+        'tools.cs' = 'class Tool {}'
+    }
+    foreach ($entry in $layout.GetEnumerator()) {
+        $target = Join-Path $fake $entry.Key
+        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+        Set-Content -Path $target -Value $entry.Value
+    }
+    $plan = { param($changed) Push-Location $fake; try { @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts/defect-runner/run-tests.ps1') -Mode affected -ChangedPaths $changed -Plan 2>&1 | ForEach-Object { "$_" }) } finally { Pop-Location } }
+    $lib = & $plan 'Lib/Code.cs'
+    Check ((@($lib | Where-Object { $_ -match 'Lib\.Tests\.csproj' }).Count -eq 1) -and (@($lib | Where-Object { $_ -match 'App\.Tests\.csproj' }).Count -eq 1) -and -not ($lib -match 'Other\.Tests|npm')) 'a change runs the test projects that reference its project, directly or not, and no others'
+    $ui = & $plan 'ui/src/App.vue'
+    Check (($ui -match 'npm run test:unit') -and -not ($ui -match 'dotnet')) 'a frontend change runs only the frontend''s tests'
+    Check ((& $plan 'README.md') -match 'no test project depends on the changed files') 'documentation runs no test'
+    $loose = & $plan 'tools.cs;Lib/Code.cs'
+    Check (($loose -match 'no test chosen for: tools\.cs') -and ($loose -match 'Lib\.Tests') -and -not ($loose -match 'Other\.Tests|\.sln')) 'a file in no project is named, and the whole suite never runs'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $fake }
+Check ($agentScript -match 'if \(\$testScope -eq ''full''\) \{ Start-BaseSuite' -and $agentScript -match 'test_scope\)" -eq ''affected''') 'the whole suite runs beside Claude Code only for a task that asks for it'
+
 # The service's settings in the task, within bounds; the parameter otherwise.
 Check ((Get-TaskSetting 30 5 240 45) -eq 30) 'a setting the task names is used'
 Check ((Get-TaskSetting $null 5 240 45) -eq 45 -and (Get-TaskSetting 'x' 5 240 45) -eq 45) 'one it does not name falls back'
@@ -653,7 +699,7 @@ Check ($revise -match '"responses"' -and $revise -match '"accepted" or "disputed
 Check ((Get-RevisePrompt @($openFinding) 2) -match 'review round 2') 'a second round says the findings remain'
 
 # A red log with a fake token, through the real test-run capture and the masking before upload.
-foreach ($name in 'Invoke-Tests', 'ConvertTo-TestRun', 'Start-TestRun', 'Wait-TestRun', 'Stop-TestRun', 'Get-SuiteCacheKey', 'Get-SuiteCachePath', 'Start-BaseSuite', 'Wait-BaseSuite', 'Save-BaseSuite', 'Stop-BaseSuite') {
+foreach ($name in 'Invoke-Tests', 'ConvertTo-TestRun', 'Start-TestRun', 'Wait-TestRun', 'Stop-TestRun', 'Get-SuiteCacheKey', 'Get-SuiteCachePath', 'Start-BaseSuite', 'Wait-BaseSuite', 'Save-BaseSuite', 'Stop-BaseSuite', 'Invoke-AffectedTests') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -739,6 +785,36 @@ exit 1
         Check ($null -eq $stopped) 'tests still running at the deadline are stopped'
         $childId = if (Test-Path $childFile) { [int](Get-Content $childFile) } else { 0 }
         Check ($childId -gt 0 -and -not (Get-Process -Id $childId -ErrorAction SilentlyContinue)) 'the processes those tests started are stopped too'
+        # Only the tests near the change; when one fails, the original code and a second run with
+        # the fix tell a test the fix breaks from one that fails by chance.
+        $calls = Join-Path $runDir 'calls.txt'
+        $affectedRunner = Join-Path $runDir 'affected-run-tests.ps1'
+        Set-Content -Path $affectedRunner -Encoding UTF8 -Value @'
+param($Mode, $TestPaths, $ChangedPaths, $Report)
+$file = $env:VIQ_CALLS; $n = 1 + @(Get-Content $file -ErrorAction SilentlyContinue).Count
+Add-Content $file "$Mode $ChangedPaths"
+if ($n -eq 1) { 'run-tests: no test chosen for: tools/a.cs; b.cs' }
+$fails = @($env:VIQ_FAILS -split ',')
+$case = if ($fails -contains "$n") { '<failure message="boom"/>' } else { '' }
+Set-Content -Path $Report -Value "<testsuites><testsuite><testcase classname='Other' name='breaks'>$case</testcase><testcase classname='Own' name='fix'/></testsuite></testsuites>"
+'@
+        # The fix's tree sits next to the logs folder, as on the machine.
+        $fixFolder = Join-Path $work 'fix'; $null = New-Item -ItemType Directory -Force $fixFolder
+        $savedRunner = $runTests; $runTests = $affectedRunner; $env:VIQ_CALLS = $calls
+        try {
+            foreach ($case in @(@('1', 'flaky'), @('1,3', 'broken'), @('', 'clean'))) {
+                Remove-Item -Force -ErrorAction SilentlyContinue $calls
+                $env:VIQ_FAILS = $case[0]
+                $near = Invoke-AffectedTests $suiteTask $work $suiteLogs $fixFolder @('src/a.cs', 'tests/a_test.cs') @('Own > fix') $later
+                $made = @(Get-Content $calls -ErrorAction SilentlyContinue)
+                switch ($case[1]) {
+                    'flaky' { Check ($made.Count -eq 3 -and @($near.flaky) -contains 'Other > breaks' -and -not $near.broken -and $near.outcome -eq 'PASS') 'a test that fails once with the fix and then passes is flaky, not broken' }
+                    'broken' { Check ($made.Count -eq 3 -and @($near.broken) -contains 'Other > breaks' -and $near.outcome -ne 'PASS') 'a test that fails again with the fix is broken' }
+                    'clean' { Check ($made.Count -eq 1 -and $near.outcome -eq 'PASS' -and $made[0] -match '^affected src/a\.cs;tests/a_test\.cs') 'with nothing failing, the original code is not run'
+                        Check ((@($near.unmapped) -join ',') -eq 'tools/a.cs,b.cs') 'the files no test was chosen for are read from the runner' }
+                }
+            }
+        } finally { $runTests = $savedRunner; Remove-Item Env:VIQ_CALLS, Env:VIQ_FAILS -ErrorAction SilentlyContinue }
     } finally { Stop-BaseSuite; $WorkRoot = $savedWorkRoot }
 } finally {
     $runTests = $savedRunTests
@@ -771,10 +847,21 @@ Check ((Get-RevisePrompt @([ordered]@{ id = 'F1'; severity = 'blocking'; categor
 Check ($reviewPrompt -match '"blocking" for correctness' -and $reviewPrompt -match 'behaviour_change' -and $reviewPrompt -match 'When unsure, it is blocking') 'the reviewer classifies findings, and blocks when unsure'
 Check ($reviewPrompt -match 'impact_check' -and $reviewPrompt -match 'other cases that reach it yourself') 'the reviewer checks the impact analysis against the code'
 Check ($reviewPrompt -notmatch '<earlier_findings>') 'a first review has no earlier findings'
+$budgeted = Get-ReviewPrompt $sampleTask $true $summary @() 1 80 22
+Check ($budgeted -match 'at most 80 turns and about 22 minutes' -and $budgeted -match 'Answer before your last 5 turns' -and $budgeted -match 'blocking finding of kind incomplete') 'the reviewer is told its turns and minutes, and what to do when they run short'
+Check ($reviewPrompt -notmatch 'at most \d+ turns') 'a review given no budget is told none'
+Check ($agentScript -match '\$reviewTurns = Get-TaskSetting \$task\.agent\.review_max_turns 5 400 \$turns') 'a task that names no review cap gives the review the fix''s own budget'
 $earlierLedger = @([ordered]@{ id = 'F1'; severity = 'blocking'; category = 'behaviour_change'; status = 'open'; text = 'return fares change'; round = 1; response = 'disputed'; evidence = 'controller always sends both ids' })
 $second = Get-ReviewPrompt $sampleTask $true $summary $earlierLedger 2
 Check ($second -match 'review round 2' -and $second -match '<earlier_findings>[\s\S]*F1[\s\S]*disputed: controller always sends both ids' -and $second -match 'Do not ask to undo') 'a later review gets the earlier findings and the fix''s answers'
+$closedLedger = @([ordered]@{ id = 'F1'; severity = 'blocking'; category = 'regression'; status = 'resolved'; text = 'outward choice dropped'; round = 1; response = 'accepted'; evidence = 'kept the outward toggle'; resolution = 'ReservationServiceBase.cs:99 keeps the outward choice' })
+$third = Get-ReviewPrompt $sampleTask $true $summary $closedLedger 3
+Check ($third -match "an earlier reviewer's reason for closing it: ReservationServiceBase\.cs:99 keeps the outward choice") 'a later review sees why an earlier one closed a finding'
 Check ($withAdo -match 'work out its impact' -and $withAdo -match '"impact":\{"callers"' -and $withAdo -match 'smallest change that is correct and complete') 'the fixer analyses the impact before changing code'
+Check ($withAdo -match 'one for each scenario the ticket describes' -and $withAdo -match '5\. Fix the code' -and $withAdo -match '6\. Then write the tests') 'the fixer fixes first, then writes a test for each scenario'
+Check ($withAdo -match 'list the functional scenarios' -and $withAdo -match 'Keep the list proportional') 'the fixer lists the scenarios before fixing'
+Check ($reviewPrompt -match 'Is a relevant scenario missing') 'the reviewer checks for missing or wrongly handled scenarios'
+Check ($reviewPrompt -match 'Is a file missing from the change' -and $reviewPrompt -match 'incomplete fix \(blocking\)') 'the reviewer checks for files the fix misses'
 Check ($withAdo -match "git show $($sampleTask.base_sha):<path>") 'the fixer may read the original code at the base commit'
 Check ($agentScript -match '\$baseRead = "Bash\(git show \$\(\$task\.base_sha\):\*\),Bash\(git blame \$\(\$task\.base_sha\):\*\)"' -and $agentScript -match '\$fixTools = "[^"]*\$baseRead') 'the fixer''s git reads are pinned to the base commit'
 

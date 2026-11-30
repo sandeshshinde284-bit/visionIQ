@@ -7,7 +7,7 @@ from typing import Any
 
 from app.defect.guardrails import hides_tests
 from app.defect.local_fix import (
-    AGENT_HEARTBEAT,
+    HEARTBEAT_PREFIX,
     BucketChannel,
     brief_knowledge,
     build_task,
@@ -242,19 +242,25 @@ def test_an_assertion_made_always_true_is_refused() -> None:
     )[0]
 
 
-def test_the_heartbeat_time_is_read_by_name() -> None:
-    class Metadata:
+def test_every_agents_heartbeat_is_listed_with_its_time() -> None:
+    class Listing:
         def get(self, url: str, **kwargs: Any) -> Any:
             self.url, self.params = url, kwargs["params"]
-            body = {"updated": "2026-11-28T15:05:16.9Z"}
+            body = {
+                "items": [
+                    {"name": "fix-agents/a1.json", "updated": "2026-11-28T15:05:16.9Z"},
+                    {"name": "fix-agents/b2.json", "updated": "2026-11-28T15:07:00Z"},
+                ]
+            }
             return type("R", (), {"status_code": 200, "json": lambda self: body})()
 
-    session = Metadata()
-    written = BucketChannel("bucket", session).written(AGENT_HEARTBEAT)
+    session = Listing()
+    beats = BucketChannel("bucket", session).list(HEARTBEAT_PREFIX)
 
-    assert session.url.endswith("/o/fix-agents%2Fheartbeat.json")
-    assert session.params == {"fields": "updated"}
-    assert written is not None and written.isoformat().startswith("2026-11-28T15:05:16")
+    assert session.url.endswith("/b/bucket/o")
+    assert session.params["prefix"] == "fix-agents/" and session.params["maxResults"] == 50
+    assert [name for name, _ in beats] == ["fix-agents/a1.json", "fix-agents/b2.json"]
+    assert beats[0][1].isoformat().startswith("2026-11-28T15:05:16")
 
 
 def test_only_known_machine_steps_with_plain_facts_are_shown() -> None:
@@ -277,10 +283,12 @@ def test_only_known_machine_steps_with_plain_facts_are_shown() -> None:
     assert machine_steps(raw, "another-run") == []
 
 
-def test_a_missing_heartbeat_is_none() -> None:
-    session = Session()  # answers 404
+def test_no_heartbeat_lists_none() -> None:
+    class Empty:
+        def get(self, url: str, **kwargs: Any) -> Any:
+            return type("R", (), {"status_code": 200, "json": lambda self: {}})()
 
-    assert BucketChannel("bucket", session).written(AGENT_HEARTBEAT) is None
+    assert BucketChannel("bucket", Empty()).list(HEARTBEAT_PREFIX) == []
 
 
 def test_the_wait_ends_when_told_to_stop() -> None:

@@ -169,16 +169,27 @@ class Settings(BaseSettings):
     defect_local_model_complex: str = Field(default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     defect_local_max_turns: int = Field(default=80, ge=5, le=400)
     # The second-pass review's model, by the same complexity tier.
-    defect_local_review_model_simple: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
-    defect_local_review_model_standard: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
-    defect_local_review_model_complex: str = Field(default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    defect_local_review_model_simple: str = Field(
+        default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$"
+    )
+    defect_local_review_model_standard: str = Field(
+        default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$"
+    )
+    defect_local_review_model_complex: str = Field(
+        default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$"
+    )
     # The developer machine's limits, sent in each task: minutes kept for the referee after
     # Claude Code (size them to the repository's suite), review rounds, the review's turns, and
     # how many hours a kept result of the suite on the original code is reused (0: never).
     defect_local_referee_reserve_minutes: int = Field(default=45, ge=5, le=240)
-    defect_local_max_revisions: int = Field(default=2, ge=1, le=3)
-    defect_local_review_max_turns: int = Field(default=30, ge=5, le=100)
+    # Revision rounds when the review finds a blocking problem; 0: one review only.
+    defect_local_max_revisions: int = Field(default=1, ge=0, le=3)
+    defect_local_review_max_turns: int | None = Field(default=None, ge=5, le=400)
     defect_local_baseline_reuse_hours: int = Field(default=168, ge=0, le=8760)
+    # label: failed tests stop the fix, findings and rules mark the draft PR; stop: all stop.
+    defect_local_checks: Literal["label", "stop"] = "label"
+    # affected: only the test projects that depend on the change; full: the whole suite.
+    defect_local_test_scope: Literal["affected", "full"] = "affected"
     # RPT-02 proof of concept: when set, the report of a ticket is written to this private
     # bucket each time one of its runs is answered (reports/<project>/<ticket>/report.html).
     # Empty (the default) writes nothing. The bucket must exist; it is never created.

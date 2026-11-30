@@ -40,7 +40,10 @@ public sealed class PostgresStatusCommentStore(NpgsqlDataSource dataSource) : IS
             // The defect is reproduced when the run's own progress says its test failed for the right reason.
             "       f.run_id IS NOT NULL AND EXISTS (SELECT 1 FROM knowledge.run_progress g " +
             "         WHERE g.run_id = f.run_id AND g.stage = 'test_checked' AND g.status = 'done'), " +
-            "       b.status " +
+            "       b.status, " +
+            // Items to check in the fix's draft (report.ATTENTION in Intelligence).
+            "       (SELECT count(*)::int FROM knowledge.fix_runs fr, jsonb_array_elements_text(fr.document -> 'limitations') l " +
+            "         WHERE fr.run_id = f.run_id AND l LIKE 'Check before merging:%') " +
             "FROM workflow.analysis_runs b " +
             "LEFT JOIN workflow.brief_publications bp ON bp.run_id = b.run_id " +
             "LEFT JOIN workflow.analysis_runs f " +
@@ -72,7 +75,8 @@ public sealed class PostgresStatusCommentStore(NpgsqlDataSource dataSource) : IS
                 Text(reader, 10),
                 Text(reader, 11),
                 reader.GetBoolean(12),
-                Text(reader, 13)));
+                Text(reader, 13),
+                reader.GetInt32(14)));
         }
 
         return snapshots;

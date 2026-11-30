@@ -70,6 +70,21 @@ public sealed class StatusCommentTests
     }
 
     [Fact]
+    public void A_draft_with_items_to_check_says_how_many_at_the_top()
+    {
+        var snapshot = Snapshot("published", true, "published", "38805") with { ToCheck = 2 };
+        var stage = StatusStage.From(snapshot);
+
+        var html = StatusCommentRenderer.Render(snapshot, stage, null);
+
+        // A new count is a new stage, so the comment is written again.
+        Assert.Equal("pull_request:38805:check2", stage.Key);
+        Assert.StartsWith("<p><strong>VisionIQ &middot; Draft pull request ready for review (⚠️ 2 to check)</strong></p>", html, StringComparison.Ordinal);
+        Assert.Contains("<p><strong>⚠️ 2 items need your attention before merging.</strong>", html, StringComparison.Ordinal);
+        Assert.Equal("pull_request:38805", StatusStage.From(snapshot with { ToCheck = 0 }).Key);
+    }
+
+    [Fact]
     public void A_pull_request_id_that_is_not_a_plain_id_is_left_out_of_the_stage()
     {
         var stage = StatusStage.From(Snapshot("published", true, "published", "38805 <b>x</b>"));

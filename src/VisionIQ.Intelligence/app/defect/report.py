@@ -145,6 +145,14 @@ TEST_UPDATED = "was updated to the behaviour the ticket asks for"
 TEST_CONTRADICTS = "fails with this fix. The model states that it expects"
 FALLBACK = "was written by the fallback model"
 _MUST_SEE = (UNCOVERED, INDIRECT, TEST_UPDATED, TEST_CONTRADICTS, FALLBACK)
+# Marks a failed check to list at the top of the PR (DEFECT_LOCAL_CHECKS=label).
+ATTENTION = "Check before merging:"
+# The second-pass review found nothing blocking.
+REVIEW_CLEAN = "Second-pass review: no blocking findings."
+# Only the tests near the change ran on the developer's machine.
+AFFECTED = "Tests near the change:"
+# Items to check listed at the top of the pull request at most.
+_MAX_ATTENTION = 8
 # Other lines the reviewer is asked to check, after every must-see line.
 _MORE_CHECKS = 5
 
@@ -187,8 +195,16 @@ def ticket_name(title: str, ticket_id: str) -> str:
     return _TAGS.sub("", text).strip()
 
 
+def _attention(result: FixResult) -> list[str]:
+    """What the engineer must check before merging, without the prefix that marks it."""
+    return [
+        line[len(ATTENTION) :].strip() for line in result.limitations if line.startswith(ATTENTION)
+    ]
+
+
 def title(result: FixResult) -> str:
     name = ticket_name(result.ticket.title or "", result.ticket.id)
+    # The same for every draft: what needs checking is at the top of the description.
     text = f"[VisionIQ draft] #{result.ticket.id} {name}".strip()
     return text[:MAX_TITLE_CHARS].rstrip(": ")
 
@@ -255,7 +271,13 @@ def _glance(result: FixResult) -> list[tuple[str, str]]:
             said = f"{_MARK[regression.status]}: {_cell(regression.detail)}"
         rows.append(("Existing related tests", f"{_icon(regression.status)} {said}"))
     suite = _gate(result, "touched_suite")
-    if suite is not None and suite.status not in _SKIPPED:
+    near = next((line for line in result.limitations if line.startswith(AFFECTED)), None)
+    if near is not None:
+        said = near[len(AFFECTED) :].split(";", 1)[0].strip()
+        status = suite.status if suite is not None else "PASS"
+        rows.append(("Tests near the change", f"{_icon(status)} {_cell(said)}"))
+        rows.append(("Full suite", "Runs in this repository's pipeline"))
+    elif suite is not None and suite.status not in _SKIPPED:
         said = f"{_icon(suite.status)} {_MARK[suite.status]}"
         rows.append(("Project test suite (sandbox)", said))
     else:
@@ -276,20 +298,43 @@ def description(result: FixResult) -> str:
     it. The API links the run page above "At a glance" when it opens the pull request."""
     reproduction = result.reproduction
     patch = result.patch
+    attention = _attention(result)
+    # Items to check come first: in the heading and before the summary.
+    headline = (
+        f"## \U0001f50e VisionIQ checks: \u26a0\ufe0f {len(attention)} item(s) need your attention"
+        if attention
+        else "## \U0001f50e VisionIQ checks"
+    )
     # Azure DevOps shows "#<id>" as the work item with its title, so the title is not repeated.
     head = [
+        headline,
+        "",
         f"**VisionIQ draft for #{result.ticket.id}.** A proposal for an engineer to review; "
         "VisionIQ cannot approve or merge it.",
         "",
         _status(result),
     ]
+    rows = _glance(result)
+    if REVIEW_CLEAN in result.limitations:
+        rows.append(("Second-pass review", "\u2705 No blocking findings"))
+    if attention:
+        rows.append(("Items to check", f"\u26a0\ufe0f {len(attention)}, listed below"))
     head += [
         "",
         "### At a glance",
         "| Check | Result |",
         "| --- | --- |",
-        *(f"| {check} | {said} |" for check, said in _glance(result)),
+        *(f"| {check} | {said} |" for check, said in rows),
     ]
+    if attention:
+        shown = attention[:_MAX_ATTENTION]
+        head += [
+            "",
+            "### \u26a0\ufe0f Please check before merging",
+            *(f"- \u26a0\ufe0f **{_plain(_sentences(line))}**" for line in shown),
+        ]
+        if len(attention) > len(shown):
+            head.append(f"- And {len(attention) - len(shown)} more, in the stored result.")
     summary: list[str] = []
     if patch is not None:
         cause = _plain(_sentences(patch.cause, 700)) if patch.cause else "Not stated."
@@ -321,7 +366,11 @@ def description(result: FixResult) -> str:
                 for file in patch.files[:8]
             ),
         ]
-    lines = [_sentences(line) for line in result.limitations if not line.startswith(_ENVIRONMENT)]
+    lines = [
+        _sentences(line)
+        for line in result.limitations
+        if not line.startswith((*_ENVIRONMENT, ATTENTION, REVIEW_CLEAN, AFFECTED))
+    ]
     # Seen live (PR 38851): the one scenario the test did not cover was cut by the limit, while
     # less important lines stayed. Must-see lines are all shown, first, and only repeated word for
     # word are dropped: two scenarios can share a long start. The limit applies to the rest.

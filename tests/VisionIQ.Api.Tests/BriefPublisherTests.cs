@@ -35,7 +35,7 @@ public sealed class BriefPublisherTests
         Assert.Equal(("Payments Core", 4711, false), (post.Project, post.WorkItemId, post.MayAlreadyExist));
         Assert.Equal("visioniq-brief run=7c9e6679-7425-40de-944b-e07fc1f90ae7", post.Marker);
         Assert.Contains(post.Marker, post.Html, StringComparison.Ordinal);
-        Assert.Contains("<p><b>ADV-001</b> &middot;", post.Html, StringComparison.Ordinal);
+        Assert.Contains("<li><b>ADV-001</b> &middot;", post.Html, StringComparison.Ordinal);
         var published = Assert.Single(store.Published);
         Assert.Equal((RunId, BriefPublishMode.Ado, "comment-1"), (published.RunId, published.Mode, published.CommentId));
         Assert.Matches("^[0-9a-f]{64}$", published.Sha256);
@@ -187,25 +187,35 @@ public sealed class BriefPublisherTests
     private const string EarlierRun = "11111111-1111-1111-1111-111111111111";
 
     [Fact]
-    public async Task A_new_run_updates_visioniqs_own_earlier_brief_instead_of_adding_another()
+    public async Task A_new_run_posts_its_own_brief_and_leaves_earlier_ones()
     {
-        // Seen live: 117024 carried more than ten VisionIQ brief comments, one per run.
+        // Found live: a run's brief overwrote the brief of the earlier run, which got no pull request.
         var handler = new FakeHandler(
             Reply($$"""
                 {"comments": [
                   {"id": 70, "text": "ADV-001 accepted"},
-                  {"id": 66, "text": "<p>brief</p><p><small>visioniq-brief run={{EarlierRun}} result={{EarlierRun}}</small></p>"},
-                  {"id": 40, "text": "<p>older brief</p><p><small>visioniq-brief run={{EarlierRun}} result={{EarlierRun}}</small></p>"}
+                  {"id": 66, "text": "<p>brief</p><p><small>visioniq-brief run={{EarlierRun}} result={{EarlierRun}}</small></p>"}
                 ]}
                 """),
-            Reply("""{"id": 66}"""));
+            Reply("""{"id": 75}"""));
 
         var id = await Ado(handler).PublishAsync("Payments", 4711, "<p>new brief</p>", "visioniq-brief run=r2", false, default);
 
-        Assert.Equal("66", id); // the latest earlier brief, not the engineer's reply and not the oldest brief
-        Assert.Equal([HttpMethod.Get, HttpMethod.Patch], handler.Requests.Select(r => r.Method));
-        Assert.EndsWith("/workItems/4711/comments/66?api-version=7.1-preview.4", handler.Requests[1].Uri, StringComparison.Ordinal);
+        Assert.Equal("75", id);
+        Assert.Equal([HttpMethod.Get, HttpMethod.Post], handler.Requests.Select(r => r.Method));
         Assert.Equal("<p>new brief</p>", JsonNode.Parse(handler.Requests[1].Body!)!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_runs_retry_reuses_its_own_brief()
+    {
+        var handler = new FakeHandler(
+            Reply("""{"comments": [{"id": 76, "text": "<p>brief</p><small>visioniq-brief run=r2 result=x</small>"}]}"""));
+
+        var id = await Ado(handler).PublishAsync("Payments", 4711, "<p>brief</p>", "visioniq-brief run=r2", true, default);
+
+        Assert.Equal("76", id);
+        Assert.Equal([HttpMethod.Get], handler.Requests.Select(r => r.Method));
     }
 
     [Fact]
@@ -247,21 +257,6 @@ public sealed class BriefPublisherTests
 
         Assert.Equal("71", id);
         Assert.Equal([HttpMethod.Get, HttpMethod.Post], handler.Requests.Select(r => r.Method));
-    }
-
-    [Fact]
-    public async Task An_update_azure_devops_refuses_becomes_a_new_comment()
-    {
-        // Azure DevOps lets the bot change only the comments it wrote: someone else's copy of the marker stays.
-        var handler = new FakeHandler(
-            Reply($$"""{"comments": [{"id": 66, "text": "visioniq-brief run={{EarlierRun}} result={{EarlierRun}}"}]}"""),
-            Reply("{}", HttpStatusCode.Forbidden),
-            Reply("""{"id": 72}"""));
-
-        var id = await Ado(handler).PublishAsync("Payments", 4711, "<p>brief</p>", "visioniq-brief run=r2", false, default);
-
-        Assert.Equal("72", id);
-        Assert.Equal([HttpMethod.Get, HttpMethod.Patch, HttpMethod.Post], handler.Requests.Select(r => r.Method));
     }
 
     [Theory]

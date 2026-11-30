@@ -31,13 +31,21 @@
     -Mode test-files -TestPaths <a;b;c> -Report <file> several test files in one go: grouped by project /
                                                        package, one run each, one JUnit report with every case
     -Mode suite -Report <file>                         every suite; one JUnit report with every case
-    -Plan                                              with either mode: print what would run, run nothing
+    -Mode affected -ChangedPaths <a;b> -Report <file>  only the tests that can see the change: the test
+                                                       projects that reference a changed file's project
+                                                       (directly or through other projects), and a Node
+                                                       package's tests only when one of its files changed.
+                                                       Never the whole suite: a changed file in no project
+                                                       is named on a "no test chosen for" line; with none
+                                                       affected, nothing runs (an empty report)
+    -Plan                                              with any mode: print what would run, run nothing
   The exit code is the test runner's (non-zero when a test failed); 2 = the script could not run tests.
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('test-file', 'test-files', 'suite')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('test-file', 'test-files', 'suite', 'affected')][string]$Mode,
     [string]$TestPath = '',
     [string]$TestPaths = '',
+    [string]$ChangedPaths = '',
     [string]$Report = '',
     [switch]$Plan
 )
@@ -400,9 +408,81 @@ if ($Mode -eq 'test-files') {
     }
 }
 
+# affected: the test projects that reference a changed file's project, and a changed Node package's tests.
+function Get-AffectedTargets([string[]]$paths) {
+    $users = @{}  # project (lower-case full path) -> the projects that reference it
+    $unmapped = @()  # what no test could be chosen for
+    foreach ($project in @(Find-All '*.csproj')) {
+        $folder = Split-Path $project -Parent
+        $text = try { [IO.File]::ReadAllText($project) } catch { $null }
+        if ($null -eq $text) { $unmapped += Get-Relative $project; continue }
+        foreach ($match in [regex]::Matches($text, '<ProjectReference\s+Include="([^"]+)"')) {
+            $include = $match.Groups[1].Value -replace '[\\/]', [IO.Path]::DirectorySeparatorChar
+            $referenced = [IO.Path]::GetFullPath((Join-Path $folder $include)).ToLowerInvariant()
+            if (-not $users.ContainsKey($referenced)) { $users[$referenced] = New-Object System.Collections.Generic.List[string] }
+            $users[$referenced].Add($project)
+        }
+    }
+    $nodeTested = @(Get-NodeSuiteDirs)
+    $start = @(); $node = [ordered]@{}
+    foreach ($path in $paths) {
+        $relative = $path -replace '\\', '/'
+        $extension = [IO.Path]::GetExtension($relative).ToLowerInvariant()
+        if ($extension -eq '.csproj') { $start += [IO.Path]::GetFullPath((Join-Path $root $relative)); continue }
+        # Documentation cannot fail a test.
+        if ($extension -in '.md', '.txt') { continue }
+        if ($nodeExtensions -contains $extension) {
+            $found = Find-Above $relative 'package.json'
+            if (-not $found) { $unmapped += $relative; continue }
+            $dir = Get-Relative (Split-Path $found -Parent)
+            if ($nodeTested -contains $dir) { $node[$dir] = $true }
+            continue
+        }
+        $owner = Find-Above $relative '*.csproj'
+        if ($owner) { $start += $owner } else { $unmapped += $relative }
+    }
+    $seen = @{}
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    foreach ($project in $start) {
+        $key = $project.ToLowerInvariant()
+        if (-not $seen.ContainsKey($key)) { $seen[$key] = $project; $queue.Enqueue($key) }
+    }
+    while ($queue.Count -gt 0) {
+        $key = $queue.Dequeue()
+        if (-not $users.ContainsKey($key)) { continue }
+        foreach ($user in $users[$key]) {
+            $userKey = $user.ToLowerInvariant()
+            if (-not $seen.ContainsKey($userKey)) { $seen[$userKey] = $user; $queue.Enqueue($userKey) }
+        }
+    }
+    $tests = @($seen.Values | Where-Object { Select-String -LiteralPath $_ -Pattern 'Microsoft\.NET\.Test\.Sdk' -Quiet } |
+        ForEach-Object { Get-Relative $_ } | Sort-Object)
+    return @{ dotnet = $tests; node = @($node.Keys); unmapped = $unmapped }
+}
+
+$affected = $null
+if ($Mode -eq 'affected') {
+    $paths = @($ChangedPaths -split ';' | Where-Object { $_ })
+    if (-not $paths) { Fail 'affected needs -ChangedPaths (paths separated by ;).' }
+    $affected = Get-AffectedTargets $paths
+    # The local agent reads these lines.
+    if ($affected.unmapped) { "run-tests: no test chosen for: $($affected.unmapped -join '; ')" }
+    if (-not $affected.dotnet -and -not $affected.node) {
+        'run-tests: no test project depends on the changed files.'
+        if (-not $Plan) { ([xml]'<testsuites/>').Save($out) }
+        exit 0
+    }
+}
+
 # suite: everything found (or configured), one JUnit report (the reader takes every <testcase> in the file).
-$dotnetTargets = @(Get-DotnetSuiteTargets)
-$nodeDirs = @(Get-NodeSuiteDirs)
+if ($affected) {
+    # A configured .NET target replaces the affected projects.
+    $dotnetTargets = if ($affected.dotnet -and $env:VISIONIQ_DOTNET_TARGET) { @($env:VISIONIQ_DOTNET_TARGET) } else { @($affected.dotnet) }
+    $nodeDirs = @($affected.node)
+} else {
+    $dotnetTargets = @(Get-DotnetSuiteTargets)
+    $nodeDirs = @(Get-NodeSuiteDirs)
+}
 if (-not $dotnetTargets -and -not $nodeDirs) { Fail "No *.sln, test project or package.json with a '$nodeScript' script was found in the repository." }
 if ($Plan) {
     $dotnetTargets | ForEach-Object { "dotnet test $_" }

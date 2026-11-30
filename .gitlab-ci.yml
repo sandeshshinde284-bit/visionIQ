@@ -43,7 +43,7 @@ variables:
   EMBEDDING_DIMENSION: "768"
   EMBEDDING_QUERY_MAX_CHARS: "4000"
   # Pickup scope
-  PICKUP_ALLOWED_WORK_ITEM_IDS: "117024;117278;117279;117280"  # ";" because gcloud --set-env-vars splits on ","
+  PICKUP_ALLOWED_WORK_ITEM_IDS: "117024;117278;117279;117280;117830"  # ";" because gcloud --set-env-vars splits on ","
   # How often idle background workers look for new work. They never wait while there is work, so
   # this only delays the start of new work; at 1-2 s they queried the database all day for nothing.
   WORKER_POLL_SECONDS: "15"

@@ -26,6 +26,7 @@ from defect_support import (
 
 from app import progress
 from app.config import Settings
+from app.defect import report
 from app.defect.pipeline import FixSettings, run_fix
 from app.defect.schema import FixResult
 from app.defect.sources import HistoricalFix
@@ -147,6 +148,8 @@ def local(
                 "local_poll_seconds": 10,
                 # Room for the wait and for what it leaves the cloud fixer, the backup.
                 "max_seconds": 3600,
+                # The strict gate unless a test asks for labels (DEFECT_LOCAL_CHECKS).
+                "local_checks": "stop",
                 **overrides,
             },
         ),
@@ -289,7 +292,10 @@ def test_the_configured_model_of_the_runs_tier_goes_into_the_task(tmp_path: Path
         "review_max_turns",
         "baseline_reuse_hours",
     )
-    assert [task["agent"][name] for name in limits] == [45, 2, 30, 168]
+    # With no review turn cap set, the review gets the fix's own budget.
+    assert [task["agent"][name] for name in limits] == [45, 1, 55, 168]
+    # One revision when the review finds a blocker, and only the tests near the change.
+    assert task["agent"]["test_scope"] == "affected"
     (task,) = complex_.tasks.values()
     assert (task["agent"]["tier"], task["agent"]["model"]) == ("complex", "model-for-complex")
     assert task["agent"]["review_model"] == "review-for-complex"
@@ -331,7 +337,7 @@ def test_a_test_that_did_not_fail_before_the_fix_goes_to_the_cloud_fixer(tmp_pat
 
     result, runner = local(tmp_path, Machine(green_before), [TEST_ANSWER, SAFE_FIX])
 
-    assert backup_ran(result, runner, "proves nothing")
+    assert backup_ran(result, runner, "does not show the defect reproduced")
 
 
 def test_a_test_that_failed_for_another_reason_is_not_the_defect(tmp_path: Path) -> None:
@@ -814,7 +820,7 @@ def test_laptop_only_with_a_refused_result_ends_without_a_cloud_fix(tmp_path: Pa
         tmp_path, Machine(green_before), [TEST_ANSWER, SAFE_FIX], local_backup=False
     )
 
-    assert laptop_only_ended(result, runner, "proves nothing")
+    assert laptop_only_ended(result, runner, "does not show the defect reproduced")
 
 
 def test_laptop_only_with_a_bucket_that_cannot_be_reached_ends(tmp_path: Path) -> None:
@@ -1055,12 +1061,12 @@ def test_malformed_findings_are_not_taken(tmp_path: Path) -> None:
 
 
 def test_a_fix_with_no_review_or_no_readable_review_is_held(tmp_path: Path) -> None:
-    not_made = {"verdict": "not_reviewed", "reason": "no time left before the referee"}
+    not_made = {"verdict": "not_reviewed", "reason": "no time left before the test check"}
     for name, review in (("none", None), ("not_made", not_made)):
         result, runner = checked(tmp_path / name, rules=[PROVEN], review=review)
 
         assert held(result, runner), name
-    assert any("no time left before the referee" in line for line in result.limitations)
+    assert any("no time left before the test check" in line for line in result.limitations)
 
 
 def test_a_risk_the_machine_did_not_check_holds_the_fix(tmp_path: Path) -> None:
@@ -1256,19 +1262,21 @@ def test_a_long_review_finding_reaches_the_hold_whole(tmp_path: Path) -> None:
 
 
 class Silent(Machine):
-    """A bucket whose agents last checked in at ``seen`` (None: never), idle or busy."""
+    """A bucket whose agent last checked in at ``seen`` (None: never), idle or busy; ``others``
+    adds more agents as (checked in at, state)."""
 
-    def __init__(self, seen, state: str = "idle") -> None:
+    def __init__(self, seen, state: str = "idle", others=()) -> None:
         super().__init__(None, delay=99)
-        self.seen = seen
-        self.state = state
+        self.beats = {} if seen is None else {"fix-agents/a1.json": (seen, state)}
+        for index, (at, other) in enumerate(others):
+            self.beats[f"fix-agents/b{index}.json"] = (at, other)
 
-    def written(self, name: str):
-        return self.seen
+    def list(self, prefix: str):
+        return [(name, at) for name, (at, _) in self.beats.items() if name.startswith(prefix)]
 
     def get(self, name: str) -> bytes | None:
-        if name.startswith("fix-agents/"):
-            return json.dumps({"state": self.state}).encode()
+        if name in self.beats:
+            return json.dumps({"state": self.beats[name][1]}).encode()
         return super().get(name)
 
 
@@ -1327,6 +1335,25 @@ def test_the_wait_ends_early_when_no_agent_checks_in(tmp_path: Path) -> None:
     assert result.timings.fix_ms < 3600 * 1000
 
 
+def test_with_several_agents_one_free_agent_means_listening(tmp_path: Path, monkeypatch) -> None:
+    # Seen live with two laptops: they shared one heartbeat file and the newest hid the other.
+    from datetime import UTC, datetime, timedelta
+
+    stages: list[str] = []
+    monkeypatch.setattr(
+        progress, "record", lambda stage, part, status="done", **facts: stages.append(stage)
+    )
+    now, old = datetime.now(UTC), datetime.now(UTC) - timedelta(minutes=42)
+    local(tmp_path / "a", Silent(now, "busy", others=[(now, "idle")]), [TEST_ANSWER, SAFE_FIX])
+
+    assert "machine_busy" not in stages and "no_machine_listening" not in stages
+    stages.clear()
+    local(tmp_path / "b", Silent(now, "busy", others=[(old, "idle")]), [TEST_ANSWER, SAFE_FIX])
+
+    # The idle agent's heartbeat is old: only the busy one is listening.
+    assert "machine_busy" in stages
+
+
 def test_with_no_heartbeat_at_all_the_full_wait_is_kept(tmp_path: Path) -> None:
     # An older agent writes no heartbeat and may still be working on the task.
     result, _ = local(
@@ -1339,3 +1366,138 @@ def test_with_no_heartbeat_at_all_the_full_wait_is_kept(tmp_path: Path) -> None:
 
     assert not any("stopped waiting" in line for line in result.limitations)
     assert any("had ever checked in" in line for line in result.limitations)
+
+
+# ---- DEFECT_LOCAL_CHECKS=label: failed tests stop the fix, judgements mark the draft PR ----------
+
+
+def labelled(tmp_path: Path, **result: Any) -> tuple[FixResult, FakeRunner]:
+    """As deployed with labels: laptop only, drafts of incomplete fixes allowed."""
+    machine = Machine(lambda task: fixed(task, **result))
+    return local(
+        tmp_path,
+        machine,
+        sources=FakeFixSources(brief=RISKY_BRIEF),
+        local_backup=False,
+        incomplete_draft=True,
+        local_checks="label",
+    )
+
+
+def attention(result: FixResult) -> list[str]:
+    return [line for line in result.limitations if line.startswith(report.ATTENTION)]
+
+
+def test_with_labels_open_review_findings_mark_the_draft_pr_instead_of_holding_it(
+    tmp_path: Path,
+) -> None:
+    # Found live: three runs of one ticket, a correct fix each time, and no engineer saw any.
+    review = reviewed(
+        finding("F1", "blocking", "behaviour_change", "return fares change"), verdict="concerns"
+    )
+    result, runner = labelled(tmp_path, rules=[PROVEN], review=review)
+
+    assert result.pull_request is not None and not runner.calls
+    assert result.reason_codes != ["local_fix_held"]
+    assert any("return fares change" in line for line in attention(result))
+    pr = result.pull_request
+    assert pr.title.startswith("[VisionIQ draft] #")
+    assert pr.description.startswith("## \U0001f50e VisionIQ checks: \u26a0\ufe0f 1 item(s) need")
+    top = pr.description.index("Please check before merging")
+    assert top < pr.description.index("### Summary")
+    assert "**" in pr.description[top : top + 400]  # bold, not small print
+
+
+def test_with_labels_a_test_broken_by_the_fix_still_stops_it(tmp_path: Path) -> None:
+    # Failures seen once only arrive as flaky, so a broken test here failed twice with the fix.
+    broken = {"outcome": "FAIL_DIFFERENT_SIGNATURE", "cases": 12, "broken": ["tests/usb > timing"]}
+    result, runner = labelled(tmp_path, rules=[PROVEN], review=REVIEWED, suite=broken)
+
+    assert result.pull_request is None and not runner.calls
+    assert any("breaks tests/usb > timing" in line for line in result.limitations)
+
+
+def test_with_labels_an_unproven_test_still_stops_the_fix(tmp_path: Path) -> None:
+    def outcome(red: str, green: str) -> Machine:
+        def run(task: dict[str, Any]) -> dict[str, Any]:
+            value = fixed(task, rules=[PROVEN], review=REVIEWED)
+            value["tests"][0]["red"] = {"outcome": red}
+            value["tests"][0]["green"] = {"outcome": green}
+            return value
+
+        return Machine(run)
+
+    cases = {
+        "still fails with the machine's fix": ("FAIL_TARGET_SIGNATURE", "FAIL_TARGET_SIGNATURE"),
+        "did not fail on the original code": ("PASS", "PASS"),
+    }
+    for said, (red, green) in cases.items():
+        result, _ = local(
+            tmp_path / red,
+            outcome(red, green),
+            sources=FakeFixSources(brief=RISKY_BRIEF),
+            local_backup=False,
+            incomplete_draft=True,
+            local_checks="label",
+        )
+
+        assert result.pull_request is None
+        assert any(said in line for line in result.limitations)
+
+
+def test_with_labels_a_clean_fix_says_so_and_has_nothing_to_check(tmp_path: Path) -> None:
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED)
+
+    pr = result.pull_request
+    assert pr is not None and not attention(result)
+    assert pr.title.startswith("[VisionIQ draft] ")
+    assert "| Second-pass review | \u2705 No blocking findings |" in pr.description
+    assert "Please check before merging" not in pr.description
+
+
+def test_with_labels_an_outdated_agent_and_the_safety_rules_still_stop(tmp_path: Path) -> None:
+    old_agent = {"name": "claude-code", "version": "2.3.0", "model": "claude-sonnet-5-5"}
+    result, runner = labelled(tmp_path / "agent", agent=old_agent)
+
+    assert held(result, runner)
+    outside = [{"path": "README.md", "content": "changed"}]
+    result, _ = labelled(tmp_path / "path", rules=[PROVEN], review=REVIEWED, changes=outside)
+
+    assert result.pull_request is None
+
+
+def test_tests_near_the_change_are_shown_with_the_full_suite_left_to_the_pipeline(
+    tmp_path: Path,
+) -> None:
+    near = {"outcome": "PASS", "cases": 214, "scope": "affected", "flaky": ["Usb > timing"]}
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED, suite=near)
+
+    pr = result.pull_request
+    assert pr is not None
+    assert "| Tests near the change | ✅ 214 test(s) of the projects" in pr.description
+    assert "| Full suite | Runs in this repository's pipeline |" in pr.description
+    assert any("likely flaky" in line and "Usb > timing" in line for line in result.limitations)
+
+
+def test_no_test_depending_on_the_change_is_not_an_empty_suite(tmp_path: Path) -> None:
+    # A change no test project can see: nothing to run, which is not a suite that ran no test.
+    none = {"outcome": "PASS", "cases": 0, "scope": "affected"}
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED, suite=none)
+
+    assert result.pull_request is not None
+    assert any("no test project depends on the changed code" in line for line in result.limitations)
+    full = {"outcome": "PASS", "cases": 0}
+    result, _ = labelled(tmp_path / "full", rules=[PROVEN], review=REVIEWED, suite=full)
+
+    assert result.pull_request is None
+
+
+def test_changed_files_in_no_project_are_flagged_for_the_engineer(tmp_path: Path) -> None:
+    # The whole suite never runs on the machine; such a file is left to the pipeline, and said so.
+    near = {"outcome": "PASS", "cases": 12, "scope": "affected", "unmapped": ["tools/build.cs"]}
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED, suite=near)
+
+    pr = result.pull_request
+    assert pr is not None
+    assert any("tools/build.cs" in line for line in attention(result))
+    assert "Please check before merging" in pr.description

@@ -578,9 +578,15 @@ function ConvertFrom-ReviewAnswer([string]$text) {
     if (-not $answer) { return $null }
     if ($answer.PSObject.Properties.Name -notcontains 'findings' -or $answer.findings -isnot [array]) { return $null }
     if ("$($answer.impact_check)".Trim().Length -lt $MinImpactCheckChars) { return $null }
+    # A finding with no text (empty, null, or an object without "text") makes the whole answer
+    # unreadable: dropping it could drop a blocker (found in review).
+    foreach ($item in @($answer.findings)) {
+        $said = if ($item -is [string]) { $item } elseif ($item) { "$($item.text)" } else { '' }
+        if (-not $said.Trim()) { return $null }
+    }
     # A finding as sent, normalised: a plain line (an older answer) or a value not known is kept,
     # and blocks (Test-FindingBlocks). None is cut here: blocking findings are never dropped.
-    $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object {
+    $findings = @(@($answer.findings) | ForEach-Object {
             $item = if ($_ -is [string]) { [pscustomobject]@{ text = $_ } } else { $_ }
             $status = "$($item.status)".ToLower()
             [ordered]@{
@@ -589,13 +595,23 @@ function ConvertFrom-ReviewAnswer([string]$text) {
                 status = $(if ($status -in 'open', 'resolved', 'withdrawn') { $status } else { 'open' })
                 text = (Limit ([string]$item.text) $MaxFindingChars)
                 resolution = (Limit ([string]$item.resolution) $MaxFindingChars) }
-        } | Where-Object { $_.text.Trim() })
+        })
     # Found in review: "revise" with no findings counted as a clean review. Asking for changes
     # without naming them is a blocking finding.
     if ("$($answer.verdict)" -eq 'revise' -and -not @($findings | Where-Object { $_.status -eq 'open' }).Count) {
         $findings += [ordered]@{ id = ''; severity = 'blocking'; category = 'incomplete'; status = 'open'; text = 'The reviewer asked for changes without naming them.'; resolution = '' }
     }
     return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings; impact_check = (Limit ([string]$answer.impact_check) 600) }
+}
+
+# Why a review gave no answer, from Claude Code's own end state: @{ code; text }. The code goes
+# with the progress step; the text to the result, the ticket and the agent's log.
+function Get-ReviewFailure($answer, [bool]$timedOut, [int]$turns) {
+    if ($timedOut) { return @{ code = 'timeout'; text = 'the review ran out of time before the test check' } }
+    if ("$($answer.subtype)" -eq 'error_max_turns') { return @{ code = 'max_turns'; text = "the review used all its $turns turns before it answered" } }
+    if (-not $answer) { return @{ code = 'no_answer'; text = 'the reviewer ended without an answer' } }
+    if ($answer.is_error) { return @{ code = 'error'; text = "the review ended with an error ($(Limit "$($answer.subtype)" 60))" } }
+    return @{ code = 'unreadable'; text = 'the reviewer gave no readable answer' }
 }
 
 # Whether an open finding holds the fix: all do but advice of an advisory kind. A missing or
@@ -718,9 +734,8 @@ function New-Heartbeat([string]$state, [string]$run, [string]$agentId = '') {
     return ($beat | ConvertTo-Json -Compress)
 }
 
-# One heartbeat for every agent, read by name (AGENT_HEARTBEAT in app/defect/local_fix.py): the
-# newest one wins.
-$HeartbeatName = 'fix-agents/heartbeat.json'
+# Each agent's heartbeat object: <prefix><agent id>.json (HEARTBEAT_PREFIX in app/defect/local_fix.py).
+$HeartbeatPrefix = 'fix-agents/'
 
 # Same as MAX_FINDING_CHARS in app/defect/local_fix.py.
 $MaxFindingChars = 1500

@@ -59,11 +59,12 @@ from app.defect.generate import (
     select,
 )
 from app.defect.local_fix import (
-    AGENT_HEARTBEAT,
     BACKUP_RESERVE_SECONDS,
+    HEARTBEAT_PREFIX,
     MACHINE_SILENT_MINUTES,
     MACHINE_STEPS,
     PROGRESS_PREFIX,
+    QUALITY_POLICY,
     RESULT_PREFIX,
     RISK_WARNING,
     TASK_PREFIX,
@@ -299,9 +300,13 @@ class FixSettings:
     # The machine's limits (DEFECT_LOCAL_REFEREE_RESERVE_MINUTES, _MAX_REVISIONS,
     # _REVIEW_MAX_TURNS, _BASELINE_REUSE_HOURS).
     local_referee_reserve_minutes: int = 45
-    local_max_revisions: int = 2
-    local_review_max_turns: int = 30
+    local_max_revisions: int = 1
+    local_review_max_turns: int | None = None
     local_baseline_reuse_hours: int = 168
+    # DEFECT_LOCAL_CHECKS: "label" or "stop" (see app/config.py).
+    local_checks: str = "label"
+    # DEFECT_LOCAL_TEST_SCOPE: "affected" or "full" (see app/config.py).
+    local_test_scope: str = "affected"
 
     @staticmethod
     def local_runner_refused(app: Any) -> bool:
@@ -372,6 +377,8 @@ class FixSettings:
             local_max_revisions=app.defect_local_max_revisions,
             local_review_max_turns=app.defect_local_review_max_turns,
             local_baseline_reuse_hours=app.defect_local_baseline_reuse_hours,
+            local_checks=app.defect_local_checks,
+            local_test_scope=app.defect_local_test_scope,
         )
 
 
@@ -932,24 +939,38 @@ class _FixRun:
         self.fix_ms += int((self.clock() - step) * 1000)
         return self._finish("PUBLISHED" if verdict == "VERIFIED" else "PARTIAL", verdict)
 
+    def _heartbeats(self, channel: Any) -> list[tuple[int, dict[str, Any]]]:
+        """Every agent's heartbeat: minutes since it was written, and what a recent one says (an
+        old one is not read)."""
+        now = datetime.now(UTC)
+        beats: list[tuple[int, dict[str, Any]]] = []
+        for name, seen in channel.list(HEARTBEAT_PREFIX):
+            if not name.endswith(".json"):
+                continue
+            minutes = int((now - seen).total_seconds() // 60)
+            beat: Any = {}
+            if minutes <= MACHINE_SILENT_MINUTES:
+                try:
+                    beat = json.loads(channel.get(name) or b"{}")
+                except Exception:
+                    beat = {}
+            beats.append((minutes, beat if isinstance(beat, dict) else {}))
+        return beats
+
     def _machine_state(self, channel: Any) -> tuple[str, int | None]:
-        """Whether an agent is listening: ("idle" | "busy", None),
-        ("silent", minutes since it last checked in), ("never", None), or ("unknown", None)."""
-        name = AGENT_HEARTBEAT
+        """Whether an agent is listening, across every agent's heartbeat: ("idle", None) when a
+        recent one is free, ("busy", None) when every recent one is working, ("silent", minutes
+        since the latest checked in) when none is recent, ("never", None), or ("unknown", None)."""
         try:
-            seen = channel.written(name)
+            beats = self._heartbeats(channel)
         except Exception:
             return "unknown", None
-        if seen is None:
+        if not beats:
             return "never", None
-        minutes = int((datetime.now(UTC) - seen).total_seconds() // 60)
-        if minutes > MACHINE_SILENT_MINUTES:
-            return "silent", minutes
-        try:
-            beat = json.loads(channel.get(name) or b"{}")
-        except Exception:
-            beat = {}
-        return ("busy" if beat.get("state") == "busy" else "idle"), None
+        recent = [beat for minutes, beat in beats if minutes <= MACHINE_SILENT_MINUTES]
+        if not recent:
+            return "silent", min(minutes for minutes, _ in beats)
+        return ("idle" if any(beat.get("state") != "busy" for beat in recent) else "busy"), None
 
     def _stop_waiting(self, channel: Any, since: float) -> Callable[[], bool]:
         """Ends the wait early once the agents' heartbeat has gone stale for MACHINE_SILENT_MINUTES
@@ -969,13 +990,16 @@ class _FixRun:
         return stop
 
     def _still_working(self, channel: Any, run_id: str) -> bool:
-        """Whether the agents' heartbeat says a machine is busy with this very run."""
+        """Whether a recent heartbeat says a machine is busy with this very run."""
         try:
-            beat = json.loads(channel.get(AGENT_HEARTBEAT) or b"{}")
+            beats = self._heartbeats(channel)
         except Exception:
             return False
-        return (
-            isinstance(beat, dict) and beat.get("state") == "busy" and beat.get("run_id") == run_id
+        return any(
+            minutes <= MACHINE_SILENT_MINUTES
+            and beat.get("state") == "busy"
+            and beat.get("run_id") == run_id
+            for minutes, beat in beats
         )
 
     def _watch_machine(self, channel: Any, run_id: str) -> Callable[[], None]:
@@ -1377,13 +1401,13 @@ class _FixRun:
             return self._local_unused(detail)
 
         self._record_machine_proof(result)
-        # A fix with open review concerns, an unchecked risk or an unproven rule is held for an
-        # engineer, not published as a draft that could be taken for a checked fix.
+        # label: a failed test always stops; review findings and rules go on the draft PR.
+        label = self.settings.local_checks == "label"
         holds, notes = quality_check(result, self._task_risk_advice, clean)
         self.rule_notes = tuple(notes)
-        if holds:
+        if holds and (not label or result.agent.quality_policy != QUALITY_POLICY):
             return self._local_hold(holds)
-
+        attention = list(holds)
         added = [test for test in result.tests if test.change == "added"]
         modified = [test for test in result.tests if test.change == "modified"]
         lowered = {path.lower() for path in baseline}
@@ -1436,39 +1460,46 @@ class _FixRun:
                 return refuse(f"The test file {test.path} was refused: {problem}. ({appended})")
             if touched or inserted:
                 changed_lines[test.path] = (touched, inserted)
-        # The referee's claims, checked before anything is written. Found in review: a test that
-        # failed for another reason counted as the defect, and contradictory claims were taken.
+        # Check the test check's claims before anything is written.
         if primary.red.outcome != "FAIL_TARGET_SIGNATURE":
-            return refuse(
+            said = (
                 f"The new test {primary.path} did not fail on the original code because of the "
-                f"defect (the referee reported {primary.red.outcome}), so it proves nothing."
+                "defect (the automatic test check reported "
+                f"{primary.red.outcome}), so it does not show the defect reproduced."
             )
+            return refuse(said)
         suite = result.suite
-        if suite is not None and suite.outcome == "PASS" and (suite.broken or suite.cases == 0):
+        # 0 cases is valid when no test project depends on the change.
+        no_cases = suite is not None and suite.cases == 0 and suite.scope != "affected"
+        if suite is not None and suite.outcome == "PASS" and (suite.broken or no_cases):
             return refuse(
                 "The project's suite was reported as passing with broken tests or with no tests, "
                 "which cannot both be true."
             )
         # Found in review: a fix whose own tests or suite failed ended the run as FAIL with no
         # backup. Every claim is known now, so such a fix hands over to the cloud fixer instead.
+        unproved: list[str] = []
         if primary.green.outcome != "PASS":
-            return refuse(
+            unproved.append(
                 f"The new test {primary.path} still fails with the machine's fix "
-                f"(the referee reported {primary.green.outcome})."
+                f"(the automatic test check reported {primary.green.outcome})."
             )
         for test in added[1:]:
             if test.red.outcome != "FAIL_TARGET_SIGNATURE" or test.green.outcome != "PASS":
-                return refuse(
+                unproved.append(
                     f"The added test {test.path} was not proven to fail before the fix and pass "
                     "with it."
                 )
         updates = [test for test in modified if test is not primary]
         for test in updates:
             if test.red.outcome not in _FAILED or test.green.outcome != "PASS":
-                return refuse(
+                unproved.append(
                     f"The updated test {test.path} was not proven to fail before the fix and "
                     "pass with it."
                 )
+        if unproved:
+            return refuse(unproved[0])
+        # Failures seen once only were re-run and reported as flaky, so these are real breaks.
         if suite is not None and suite.outcome in _FAILED:
             names = "; ".join(suite.broken[:3]) or "tests of the project's suite"
             return refuse(f"The machine's fix breaks {names}.")
@@ -1588,10 +1619,10 @@ class _FixRun:
             green_ids[test.path] = self._record(
                 "candidate", "candidate", sha, green_manifest, test.green, test.test_ids[0]
             )
-        red = primary.red  # FAIL_TARGET_SIGNATURE, checked before anything was written
+        red = primary.red  # FAIL_TARGET_SIGNATURE unless marked for the engineer above
         signature = redact(red.signature).text if red.signature else None
         self.reproduction = Reproduction(
-            reproducibility="REPRODUCED",
+            reproducibility=_REPRODUCIBILITY.get(red.outcome, "INCONCLUSIVE"),
             test=GeneratedTest(
                 path=primary.path,
                 test_id=primary.test_ids[0],
@@ -1608,7 +1639,7 @@ class _FixRun:
                 execution_ids=[red_ids[primary.path]],
                 failure_signature=signature,
             ),
-            detail="Failed on the original code on the developer's machine (referee check).",
+            detail="Failed on the original code on the developer's machine (automatic test check).",
         )
         green = primary.green
         self.candidate_test = CheckEvidence(
@@ -1619,7 +1650,7 @@ class _FixRun:
             execution_ids=[green_ids[primary.path]],
             failure_signature=redact(green.signature).text if green.signature else None,
         )
-        # Every test was checked red before and green with the fix before anything was written.
+        # Every test was checked red and green, or the gap is marked for the engineer.
         for test in modified:
             if test.path in changed_lines:
                 # Not "proven red then green": the referee ran the test ids the machine named,
@@ -1647,7 +1678,10 @@ class _FixRun:
             else "INCONCLUSIVE",
             historical_found=historical,
             detail=(
-                "Covered by the full suite on the developer's machine, compared test by test "
+                "Covered by the tests of the projects that depend on the changed code, on the "
+                "developer's machine; this repository's pipeline runs the full suite."
+                if result.suite is not None and result.suite.scope == "affected"
+                else "Covered by the full suite on the developer's machine, compared test by test "
                 "with the original code."
                 if self.suite is not None
                 else "The suite was not run on the developer's machine."
@@ -1675,12 +1709,18 @@ class _FixRun:
             )
         self.limitations.append(
             f"The tests and the fix were written by {agent} on a developer's machine "
-            f"({machine_os}); the proof comes from a referee check there with no AI, and "
+            f"({machine_os}); the proof comes from an automatic test check there, with no AI, and "
             "VisionIQ did not run the tests again, so the fix is not verified. Commands on that "
             "machine ran without the sandbox's network isolation. Its model calls went through "
             "the developer's own account, outside VisionIQ's gateway, so their cost is not in "
             "this report."
         )
+        # Items to check go first, marked by their prefix.
+        self.limitations[0:0] = [f"{report.ATTENTION} {clean(line)}" for line in attention]
+        if label and result.review is not None and not holds:
+            self.limitations.append(report.REVIEW_CLEAN)
+        if attention:
+            progress.record("fix_flagged", "intelligence", "done", problems=len(attention))
         if failed:
             self.reasons.extend(failed)
             return self._finish("PARTIAL", "FAIL")
@@ -1706,6 +1746,28 @@ class _FixRun:
                 f"{len(suite.already_failing)} test(s) of the project's suite already failed on "
                 f"the code before the fix and still fail; they are not counted against it: "
                 f"{clean(names)}{more}."
+            )
+        if suite.flaky:
+            flaky = clean("; ".join(suite.flaky[:5]))
+            self.limitations.append(
+                f"{len(suite.flaky)} test(s) failed once with the fix and passed when run again, "
+                f"so they are not counted against it (likely flaky): {flaky}."
+            )
+        if suite.unmapped:
+            files = clean("; ".join(suite.unmapped[:5]))
+            self.limitations.insert(
+                0,
+                f"{report.ATTENTION} No nearby test could be chosen for these changed files, which "
+                f"are in no project: {files}. Only the pipeline's full suite covers them.",
+            )
+        if suite.scope == "affected":
+            ran = (
+                "no test project depends on the changed code"
+                if suite.cases == 0
+                else f"{suite.cases} test(s) of the projects that depend on the changed code ran"
+            )
+            self.limitations.append(
+                f"{report.AFFECTED} {ran}; this repository's pipeline runs the full suite."
             )
         broken = "; ".join(suite.broken[:3])
         self.suite = CheckEvidence(
@@ -1804,8 +1866,10 @@ class _FixRun:
             "max_turns": self.settings.local_max_turns,
             "referee_reserve_minutes": self.settings.local_referee_reserve_minutes,
             "max_revisions": self.settings.local_max_revisions,
-            "review_max_turns": self.settings.local_review_max_turns,
+            "review_max_turns": self.settings.local_review_max_turns
+            or self.settings.local_max_turns,
             "baseline_reuse_hours": self.settings.local_baseline_reuse_hours,
+            "test_scope": self.settings.local_test_scope,
             "tier": complexity.tier,
             "reasons": list(complexity.reasons),
         }

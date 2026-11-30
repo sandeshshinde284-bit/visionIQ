@@ -55,8 +55,10 @@ _FACT_NAME = re.compile(r"[a-z_]{1,30}")
 _FACT_TEXT = re.compile(r"[A-Za-z0-9._ -]{1,60}")
 _RESERVED_FACTS = {"stage", "component", "status"}
 MAX_PROGRESS_BYTES = 64 * 1024
-# Every running agent writes this every few minutes (the agent's $HeartbeatName); the newest wins.
-AGENT_HEARTBEAT = "fix-agents/heartbeat.json"
+# Each agent's heartbeat: <prefix><agent id>.json (the agent's $HeartbeatPrefix).
+HEARTBEAT_PREFIX = "fix-agents/"
+# Heartbeats read at most.
+MAX_HEARTBEATS = 50
 # An agent beats every 5 minutes; silent for longer than this, it is not listening.
 MACHINE_SILENT_MINUTES = 15
 TASK_VERSION = 1
@@ -140,6 +142,12 @@ class LocalSuite(_Model):
     already_failing: list[_Name] = Field(default_factory=list, max_length=500)
     duration_ms: int = Field(default=0, ge=0)
     log: str | None = Field(default=None, max_length=300)
+    # affected: only the test projects that depend on the change ran (0 cases when none does).
+    scope: Literal["full", "affected"] = "full"
+    # Failed once with the fix and passed when run again: not counted against it.
+    flaky: list[_Name] = Field(default_factory=list, max_length=50)
+    # Changed files in no project: no nearby test could be chosen for them.
+    unmapped: list[_Name] = Field(default_factory=list, max_length=50)
 
 
 class LocalChange(_Model):
@@ -371,8 +379,8 @@ def quality_check(
             )
         cases = "; ".join(clean(case) for case in impact.cases[:4] if clean(case))
         notes.append(
-            f"Impact: {clean(impact.changed) or 'not stated'}"
-            + (f" Other cases checked: {cases}" if cases else "")
+            f"Impact: {(clean(impact.changed) or 'not stated').rstrip('.')}."
+            + (f" Other cases checked: {cases}." if cases else "")
         )
     sources = " ".join(rule.source for rule in result.rules)
     for advice_id, statement in risk_advice:
@@ -605,18 +613,23 @@ class BucketChannel:
             f"{STORAGE_API}/storage/v1/b/{self._bucket}/o/{quote(name, safe='')}", timeout=30
         )
 
-    def written(self, name: str) -> datetime | None:
-        """When an object was last written (storage's clock), or None when it does not exist."""
+    def list(self, prefix: str, limit: int = MAX_HEARTBEATS) -> list[tuple[str, datetime]]:
+        """The objects under ``prefix``, at most ``limit``: name and when last written (storage's
+        clock)."""
         response = self._session.get(
-            f"{STORAGE_API}/storage/v1/b/{self._bucket}/o/{quote(name, safe='')}",
-            params={"fields": "updated"},
+            f"{STORAGE_API}/storage/v1/b/{self._bucket}/o",
+            params={"prefix": prefix, "fields": "items(name,updated)", "maxResults": limit},
             timeout=30,
         )
-        if response.status_code == 404:
-            return None
         if response.status_code != 200:
-            raise RuntimeError(f"metadata_http_{response.status_code}")
-        return datetime.fromisoformat(str(response.json()["updated"]).replace("Z", "+00:00"))
+            raise RuntimeError(f"list_http_{response.status_code}")
+        return [
+            (
+                str(item["name"]),
+                datetime.fromisoformat(str(item["updated"]).replace("Z", "+00:00")),
+            )
+            for item in response.json().get("items", [])
+        ][:limit]
 
 
 def machine_steps(raw: bytes | None, run_id: str) -> list[dict[str, Any]]:
