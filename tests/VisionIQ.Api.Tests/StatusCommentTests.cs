@@ -11,7 +11,7 @@ using VisionIQ.Api.Features.RunPage;
 namespace VisionIQ.Api.Tests;
 
 /// <summary>
-/// The status comment: one comment per ticket that follows the run (started, brief posted, working on a fix,
+/// The status comment: one comment per run that follows the execution (started, brief posted, working on a fix,
 /// pull request or none) and is rewritten only when the stage changes. Everything here uses fakes; no test
 /// contacts a real ADO organization.
 /// </summary>
@@ -88,11 +88,33 @@ public sealed class StatusCommentTests
         var html = StatusCommentRenderer.Render(snapshot, StatusStage.From(snapshot), page);
 
         Assert.Contains("Draft pull request 38805 is ready for an engineer to review;", html, StringComparison.Ordinal);
-        Assert.Contains("<tr><td>Pull request</td><td>✅ Draft 38805</td></tr>", html, StringComparison.Ordinal);
+        Assert.Contains("<strong>Draft pull request</strong> &mdash; ✅ Draft 38805", html, StringComparison.Ordinal);
+        Assert.Contains("<strong>Fix and verification</strong> &mdash; ✅ Candidate prepared", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<table", html, StringComparison.Ordinal);
         Assert.Contains(">▶ Track live execution</a>", html, StringComparison.Ordinal);
         Assert.Contains("href=\"" + page.AbsoluteUri + "\"", html, StringComparison.Ordinal);
         Assert.Contains("<span style=\"display:none\">visioniq-brief status=payments-core/4711 run=" + Run.ToString("D") + "</span>", html, StringComparison.Ordinal);
-        Assert.StartsWith("<h3>VisionIQ | Draft pull request ready for review</h3>", html, StringComparison.Ordinal);
+        Assert.StartsWith("<p><strong>VisionIQ &middot; Draft pull request ready for review</strong></p>", html, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(StatusStage.Started, "Analysis started", "⏳ In progress", "○ Pending")]
+    [InlineData(StatusStage.BriefPosted, "Brief posted", "✅ Posted", "○ Pending")]
+    [InlineData(StatusStage.FixRunning, "Fix in progress", "✅ Posted", "⏳ In progress")]
+    [InlineData(StatusStage.DefectReproduced, "Defect reproduced", "✅ Posted", "⏳ Defect reproduced; checks in progress")]
+    public void Active_status_comments_have_a_compact_layout_and_only_claim_the_known_stage(
+        string kind, string headline, string brief, string fix)
+    {
+        var snapshot = Snapshot(null, false, null, null);
+        var html = StatusCommentRenderer.Render(snapshot, new StatusStage(kind), null);
+
+        Assert.StartsWith("<p><strong>VisionIQ &middot; " + headline + "</strong></p>", html, StringComparison.Ordinal);
+        Assert.Contains("<strong>Engineering brief</strong> &mdash; " + brief + "<br>", html, StringComparison.Ordinal);
+        Assert.Contains("<strong>Fix and verification</strong> &mdash; " + fix + "<br>", html, StringComparison.Ordinal);
+        Assert.Contains("<strong>Draft pull request</strong> &mdash; ○ Pending", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<table", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<hr", html, StringComparison.Ordinal);
+        Assert.Contains(Marker, html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -115,7 +137,8 @@ public sealed class StatusCommentTests
 
         Assert.Contains("The engineering brief is posted on this ticket.</p>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("preparing a fix", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("Fix and tests", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Fix and verification", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Draft pull request", html, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -237,21 +237,43 @@ always true, and set aside the brief's warning that a case had to stay blocked, 
 3. the behaviours the change must keep (`rules`): each RISK advice and each nearby behaviour is
    checked against the code, its tests and its history, not taken as true and not dismissed. A
    real one gets a test that proves it still holds; one that is not a rule today gets a reason;
-4. the narrowest change; an always-true condition, or one that only satisfies the tests, is not a
-   fix;
-5. the tests, rule tests included.
+4. the impact, from the code, before any change (`impact`): the callers of the code it will change,
+   the other cases that reach that code (other product, fare or user types, options, flows) and
+   whether each is affected. Found on a real ticket: a fix for two single tickets also changed how
+   a Return fare behaves, which the ticket never mentions;
+5. the smallest change that is correct and complete for the ticket's cases; shared code keeps its
+   behaviour for the others. An always-true condition, or one that only satisfies the tests, is not
+   a fix;
+6. the tests, rule tests included.
 
 Then a second-pass review: another Claude Code call, which may not edit anything, reviews the
 diff as a strict reviewer: always-true conditions, cases the ticket does not mention, rules
 without a real test, a narrower change. It gets the fix's tests and rules, but not the fixer's own
-explanation, so it judges the code rather than the argument. It may read the code and its history
-(`git show`, `git log`, `git blame`) and run the fix's tests with the project's runner, so a test
-it calls unable to fail is one it ran. Each finding names the change it would make instead. If it
-finds problems, the fix goes back to the same session with them, at most `DEFECT_LOCAL_MAX_REVISIONS` times
-(default 2), and is reviewed again each time; the revision is told to make the proposed change, and
-never to answer a finding with an always-true condition, a deleted check or a test that cannot
-fail. When it still has concerns the whole suite is not run: the fix is held anyway, and the
-referee's time is saved. Nor is it run when red and green already rule the fix out by the
+explanation, so it judges the code rather than the argument; it does get the fix's impact analysis,
+and checks it against the code itself. It may read the code and its history (`git show`, `git log`,
+`git blame`) and run the fix's tests with the project's runner, so a test it calls unable to fail
+is one it ran. The fixer may read the original code only at the task's base commit
+(`git show <base>:<path>`, `git blame <base>`).
+
+Each finding has an id (`F1`, `F2`, ...), a severity and a kind. Blocking: correctness,
+regression, `behaviour_change` (what an existing case does changes, even outside the ticket),
+security and incomplete. Advisory: only style, maintainability, test_quality and scope (code
+beyond the ticket that changes no existing behaviour). A missing or unknown severity or kind
+blocks, and so does advice of a blocking kind. Found on a real ticket: three reviews in a row each
+found "3 problems", a later one asking to undo what an earlier one asked for, and a fix the
+reviewers called correct was held.
+
+While a blocking finding is open, the fix goes back to the same session with the open findings, at
+most `DEFECT_LOCAL_MAX_REVISIONS` times (default 2). The revision checks each against the ticket and
+the code and answers it in `responses`: `accepted` (what it changed) or `disputed` (the evidence,
+file and line). It never widens the change to other cases to satisfy a review, and never answers
+a finding with an always-true condition, a deleted check or a test that cannot fail. The next
+review gets the earlier findings with those answers, keeps their ids and marks each `resolved`,
+`withdrawn` (the dispute's evidence is right) or `open`. A finding a later review does not mention
+stays as it was, and a blocking one never becomes advice, so a review that forgets or contradicts
+an earlier one cannot clear it; a disputed finding stays open until a reviewer accepts the
+evidence. Open advice goes on the pull request as notes. When a blocking finding is still open the
+whole suite is not run: the fix is held anyway, and the referee's time is saved. Nor is it run when red and green already rule the fix out by the
 service's own rules (the main test and every added test fail a check on the original code, every
 other changed test fails there, every test passes with the fix): the service refuses such a fix
 whatever the suite says. A fix that may be taken always gets the whole suite.
@@ -260,16 +282,19 @@ For each confirmed rule the referee (no AI) records how its test ran on the orig
 the fix: `PASS`, `FAIL`, `SKIPPED`, `NOT_RUN`, or `ERROR` (it passed, but the test run exited with
 an error). A behaviour that held and still holds passes both; skipped never counts as passed.
 
-A fix task that asks for the `fix-quality-v1` policy gets these checks, and the agent says in its
+A fix task that asks for the `fix-quality-v2` policy gets these checks, and the agent says in its
 result that it followed it; a task that does not ask gets none of them, and no new result fields.
-So the order to roll out is: **update every agent first, then the cloud.** An updated agent works
-with the old cloud (it is not asked, so it sends the old result); an old agent with the new cloud
-has every fix held, with a note to update it. The cloud **holds** the fix for an engineer, with no pull request (in laptop-only mode the run
+`fix-quality-v2` (findings with ids and severity, the fix's answers, the impact analysis) replaced
+`fix-quality-v1`, and neither side accepts the other: **deploy the cloud and restart every agent
+from the same main together.** Until both are updated, every fix is held, with a note to update the
+agent; none is taken without the new checks. The cloud **holds** the fix for an engineer, with no pull request (in laptop-only mode the run
 ends and the ticket comment lists why), when:
 
-- the result does not say it followed `fix-quality-v1` (an agent without these checks);
-- the review is missing, could not be made (no readable answer, out of time) or still has concerns
-  after the fix was revised (an "ok" that lists findings counts as concerns);
+- the result does not say it followed `fix-quality-v2` (an agent without these checks);
+- the review is missing or could not be made (no readable answer, out of time), or a blocking
+  finding is still open, judged from the findings and not from the agent's verdict (a disputed one
+  stays open until a reviewer accepts the evidence);
+- the fix gave no impact analysis (no callers and no other cases named);
 - a RISK advice of the brief was neither shown to still hold nor shown not to apply (its id must
   appear in a rule's `source`);
 - a behaviour said to hold has no test among the fix's tests, or its test did not pass both on the

@@ -61,7 +61,7 @@ AGENT_HEARTBEAT = "fix-agents/heartbeat.json"
 MACHINE_SILENT_MINUTES = 15
 TASK_VERSION = 1
 # The fix-quality policy every task asks for; the agent says in its result that it followed it.
-QUALITY_POLICY = "fix-quality-v1"
+QUALITY_POLICY = "fix-quality-v2"
 # Starts a note the pull request shows first: a RISK of the brief that the fix set aside.
 RISK_WARNING = "Warning:"
 MAX_RESULT_BYTES = 8 * 1024 * 1024
@@ -87,6 +87,15 @@ _Short = Annotated[str, StringConstraints(max_length=100)]
 # Longest review finding accepted (the agent's $MaxFindingChars).
 MAX_FINDING_CHARS = 1500
 _Finding = Annotated[str, StringConstraints(max_length=MAX_FINDING_CHARS)]
+# Findings kept across the review rounds of one fix, closed ones included (the agent's
+# $MaxReviewFindings).
+MAX_REVIEW_FINDINGS = 12
+# The only kinds of finding that may be advice; anything else (correctness, a regression, a change
+# to existing behaviour, security, an incomplete fix, or a kind not named) blocks, whatever
+# severity the reviewer gave it.
+ADVISORY_CATEGORIES = frozenset({"style", "maintainability", "test_quality", "scope"})
+# A finding the reviewer saw fixed ("resolved"), or whose dispute it accepted ("withdrawn").
+CLOSED_FINDINGS = frozenset({"resolved", "withdrawn"})
 
 
 class LocalRun(_Model):
@@ -169,14 +178,48 @@ class LocalRule(_Model):
     after: _CaseOutcome | None = None
 
 
+class LocalFinding(_Model):
+    """One finding of the second-pass review, kept by its id across the review rounds. Severity,
+    category and status are taken as sent and judged by ``quality_check``: an unknown value
+    blocks, it does not refuse the whole result."""
+
+    id: str = Field(pattern=r"^F\d{1,3}$")
+    severity: _Short = ""
+    category: _Short = ""
+    status: _Short = "open"
+    text: _Finding
+    # The fix's answer: "accepted" (changed) or "disputed", and what changed or the code evidence.
+    response: _Short = ""
+    evidence: _Finding = ""
+
+
+def blocks(finding: LocalFinding) -> bool:
+    """Whether an open finding holds the fix: all do but advice of an advisory kind."""
+    return not (finding.severity == "advisory" and finding.category in ADVISORY_CATEGORIES)
+
+
 class LocalReview(_Model):
     """A second Claude Code call that reviewed the diff as a strict reviewer before the result was
-    written. "concerns": problems still open after the fix went back to Claude Code ("revised");
-    "not_reviewed": no review was made (no readable answer, or no time left), with the reason."""
+    written, and again after each revision with the earlier findings and the fix's answers.
+    "concerns": blocking findings still open; "not_reviewed": no review was made (no readable
+    answer, or no time left), with the reason."""
 
     verdict: Literal["ok", "concerns", "not_reviewed"]
-    findings: list[_Finding] = Field(default_factory=list, max_length=6)
+    findings: list[LocalFinding] = Field(default_factory=list, max_length=MAX_REVIEW_FINDINGS)
+    reason: _Line = ""
     revised: bool = False
+    # The reviewer's own check of the fix's impact analysis against the code.
+    impact_check: _Line = ""
+
+
+class LocalImpact(_Model):
+    """What the fix found before changing code: the callers and shared code it checked, the other
+    cases that reach that code (product or user types, flows) and whether each is affected, and
+    the behaviour it changes."""
+
+    callers: list[_Line] = Field(default_factory=list, max_length=12)
+    cases: list[_Line] = Field(default_factory=list, max_length=12)
+    changed: _Line = ""
 
 
 _Count = Annotated[int, Field(ge=0)]
@@ -213,6 +256,7 @@ class LocalFixResult(_Model):
     # Absent from the results of older agents, so all are optional.
     rules: list[LocalRule] = Field(default_factory=list, max_length=12)
     review: LocalReview | None = None
+    impact: LocalImpact | None = None
     context: LocalContext | None = None
     suite: LocalSuite | None = None
     machine: LocalMachine
@@ -225,10 +269,13 @@ def quality_check(
     """The fix-quality gate on a fixed result: (reasons to hold it, notes for the pull request).
 
     Held, the result gets no pull request; the reasons stay on the run and the ticket. It is held
-    when the second-pass review is missing, not made or still has concerns; when a RISK advice of
-    the brief was not checked; and when a behaviour said to hold has no test of the fix that the
-    referee saw pass on the original code and with the fix. Notes: a rule found not to hold today
-    and why, and whether the ticket was read from Azure DevOps.
+    when the second-pass review is missing or not made; when a blocking finding is still open
+    (judged here from the findings, not from the agent's verdict; a finding the fix disputed stays
+    open until a reviewer accepts the evidence); when the fix gave no impact analysis; when a RISK
+    advice of the brief was not checked; and when a behaviour said to hold has no test of the fix
+    that the referee saw pass on the original code and with the fix. Notes: open advice of the
+    review, the impact analysis, a rule found not to hold today and why, and whether the ticket was
+    read from Azure DevOps.
 
     Every task asks for ``QUALITY_POLICY``; a result from an agent that does not say it follows that
     policy (an older agent) is held, not taken as before (found in review: a result shaped like
@@ -252,18 +299,40 @@ def quality_check(
     if review is None:
         holds.append("The change had no second-pass review.")
     elif review.verdict == "not_reviewed":
-        said = [clean(line, MAX_FINDING_CHARS) for line in review.findings]
-        why = "; ".join(line for line in said if line) or "no reason"
-        holds.append(f"The change was not reviewed ({why}).")
-    elif review.verdict == "concerns" or any(line.strip() for line in review.findings):
-        # Found in review: "ok" with findings was accepted; listing problems is not a clean review.
-        found = [
-            clean(line, MAX_FINDING_CHARS) or "a finding (withheld)"
-            for line in review.findings
-            if line.strip()
-        ]
+        holds.append(f"The change was not reviewed ({clean(review.reason) or 'no reason'}).")
+    else:
         after = "after the fix was revised" if review.revised else "and the fix was not revised"
-        holds.extend(f"Second-pass review, still open {after}: {line}" for line in found or ["?"])
+        open_ = [finding for finding in review.findings if finding.status not in CLOSED_FINDINGS]
+        blockers = [finding for finding in open_ if blocks(finding)]
+        for finding in blockers:
+            text = clean(finding.text, MAX_FINDING_CHARS) or "a finding (withheld)"
+            kind = clean(finding.category) or "kind not given"
+            line = f"Second-pass review, still open {after} ({finding.id}, {kind}): {text}"
+            if finding.response == "disputed":
+                evidence = clean(finding.evidence, MAX_FINDING_CHARS) or "no evidence given"
+                line += f" The fix disputed it, and no reviewer accepted that: {evidence}"
+            holds.append(line)
+        if review.verdict == "concerns" and not blockers:
+            # The agent's verdict and its findings disagree: not a clean review.
+            holds.append("Second-pass review: its verdict names concerns its findings do not show.")
+        notes.extend(
+            f"Review advice ({finding.id}, {clean(finding.category)}): "
+            f"{clean(finding.text, MAX_FINDING_CHARS) or 'withheld'}"
+            for finding in open_
+            if not blocks(finding)
+        )
+    impact = result.impact
+    if impact is None or not (impact.callers or impact.cases):
+        holds.append(
+            "The fix gave no impact analysis: the callers of the changed code and the other cases "
+            "that reach it were not named."
+        )
+    else:
+        cases = "; ".join(clean(case) for case in impact.cases[:4] if clean(case))
+        notes.append(
+            f"Impact: {clean(impact.changed) or 'not stated'}"
+            + (f" Other cases checked: {cases}" if cases else "")
+        )
     sources = " ".join(rule.source for rule in result.rules)
     for advice_id, statement in risk_advice:
         # Anywhere in a source ("ADV-002", "ADV-002 (brief)", "ADV-002, code"), not only as the

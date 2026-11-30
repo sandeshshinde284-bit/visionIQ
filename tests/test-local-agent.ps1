@@ -400,14 +400,58 @@ $review = ConvertFrom-ReviewAnswer $fenced
 Check ($review.verdict -eq 'revise' -and $review.findings.Count -eq 1) 'a review in a code fence is read'
 Check ((ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":[]}').verdict -eq 'ok') 'an ok review is read'
 $mixed = ConvertFrom-ReviewAnswer '{"verdict":"ok","findings":["src/screen.ts:41 always true"]}'
-Check ($mixed.verdict -eq 'revise' -and $mixed.findings.Count -eq 1) 'an "ok" that lists problems is not a clean review'
+Check ($mixed.findings.Count -eq 1 -and (Test-FindingBlocks $mixed.findings[0])) 'an "ok" that lists a plain problem is not a clean review: the problem blocks'
 foreach ($bad in @('', 'Looks fine to me.', '{"verdict":"approve"}', '{broken')) {
     Check ($null -eq (ConvertFrom-ReviewAnswer $bad)) "no review from '$bad'"
 }
-$many = '{"verdict":"revise","findings":[' + ((1..9 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
-Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 6) 'at most 6 findings are kept'
+$many = '{"verdict":"revise","findings":[' + ((1..15 | ForEach-Object { "`"f$_`"" }) -join ',') + ']}'
+Check ((ConvertFrom-ReviewAnswer $many).findings.Count -eq 12) 'at most 12 findings are kept'
 $long = 'src/screen.ts:41 ' + ('x' * 1200) + ' end.'
-Check ((ConvertFrom-ReviewAnswer ('{"verdict":"revise","findings":["' + $long + '"]}')).findings[0] -eq $long) 'a long finding is kept whole'
+Check ((ConvertFrom-ReviewAnswer ('{"verdict":"revise","findings":["' + $long + '"]}')).findings[0].text -eq $long) 'a long finding is kept whole'
+
+# Findings by severity and kind, across the review rounds (the A9 review).
+$f = { param($id, $severity, $category, $text, $status = 'open') "{`"id`":`"$id`",`"severity`":`"$severity`",`"category`":`"$category`",`"status`":`"$status`",`"text`":`"$text`"}" }
+$answer = { param($verdict, [string[]]$items) ConvertFrom-ReviewAnswer ("{`"verdict`":`"$verdict`",`"impact_check`":`"callers checked`",`"findings`":[" + ($items -join ',') + ']}') }
+$blockingOpen = { param($ledger) @($ledger | Where-Object { $_.status -eq 'open' -and (Test-FindingBlocks $_) }).Count }
+$advice = & $answer 'ok' @((& $f 'F1' 'advisory' 'test_quality' 'name the test after its result'))
+$ledger = @(Update-FindingLedger @() $advice 1)
+Check ((& $blockingOpen $ledger) -eq 0 -and $ledger.Count -eq 1 -and $advice.impact_check -eq 'callers checked') 'advice alone leaves no blocking finding'
+foreach ($case in @(@('advisory', 'behaviour_change'), @('advisory', 'other'), @('', 'style'), @('minor', 'style'))) {
+    $one = & $answer 'ok' @((& $f 'F1' $case[0] $case[1] 'x'))
+    Check (Test-FindingBlocks $one.findings[0]) "severity '$($case[0])' of kind '$($case[1])' blocks"
+}
+# Round 1: a blocking finding; the fix disputes it; round 2 does not mention it: it stays open.
+$first = & $answer 'revise' @((& $f 'F1' 'blocking' 'behaviour_change' 'return fares change'))
+$ledger = @(Update-FindingLedger @() $first 1)
+$ledger = @(Set-FindingResponses $ledger @([pscustomobject]@{ id = 'F1'; answer = 'disputed'; detail = 'TVMScreenController.cs:221 always sends both ids' }))
+Check ($ledger[0].response -eq 'disputed' -and $ledger[0].evidence -match 'TVMScreenController') 'the fix''s answer is kept with its finding'
+$silent = & $answer 'ok' @()
+$after = @(Update-FindingLedger $ledger $silent 2)
+Check ((& $blockingOpen $after) -eq 1) 'a later review that does not mention a blocking finding does not clear it'
+# A contradicting review cannot turn an earlier blocker into advice.
+$softer = & $answer 'ok' @((& $f 'F1' 'advisory' 'scope' 'fine after all'))
+$after = @(Update-FindingLedger $ledger $softer 2)
+Check ((& $blockingOpen $after) -eq 1) 'a blocking finding never becomes advice'
+# The reviewer accepts the evidence: withdrawn, and nothing blocks.
+$accepted = & $answer 'ok' @((& $f 'F1' 'blocking' 'behaviour_change' 'return fares change' 'withdrawn'))
+$after = @(Update-FindingLedger $ledger $accepted 2)
+Check ((& $blockingOpen $after) -eq 0 -and $after[0].status -eq 'withdrawn' -and $after[0].response -eq 'disputed') 'a dispute the reviewer accepts closes the finding, with its history'
+# A new blocker in a later round gets the next id, and the earlier one keeps its own.
+$newer = & $answer 'revise' @((& $f 'F1' 'blocking' 'behaviour_change' 'x' 'resolved'), (& $f 'F7' 'blocking' 'regression' 'outward choice dropped'))
+$after = @(Update-FindingLedger $ledger $newer 2)
+Check ($after.Count -eq 2 -and (& $blockingOpen $after) -eq 1 -and @($after | Where-Object { $_.id -eq 'F2' -and $_.round -eq 2 }).Count -eq 1) 'a new blocking finding in a later round is added with the next id'
+# An unknown status is open, and a finding without an id gets one.
+$odd = & $answer 'revise' @('{"severity":"blocking","category":"correctness","status":"maybe","text":"always true"}')
+$after = @(Update-FindingLedger @() $odd 1)
+Check ($after[0].id -eq 'F1' -and $after[0].status -eq 'open') 'a finding with no id or an unknown status is open, with an id'
+# What the result sends, as the service reads it (LocalFinding, LocalImpact).
+$sent = @(ConvertTo-ResultFindings $ledger)
+Check (($sent[0].Keys -join ',') -eq 'id,severity,category,status,text,response,evidence') 'the result sends each finding with its answer'
+$impact = ConvertTo-ResultImpact ([pscustomobject]@{ callers = @('a.cs:1', ''); cases = @('return fares: not affected'); changed = 'two singles only' })
+Check ($impact.callers.Count -eq 1 -and $impact.cases.Count -eq 1 -and $impact.changed -eq 'two singles only') 'the impact analysis is sent as found'
+Check ($null -eq (ConvertTo-ResultImpact $null)) 'no impact analysis sends none'
+$localFix = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
+Check ($localFix -match "MAX_REVIEW_FINDINGS = $MaxReviewFindings" -and $localFix -match ('ADVISORY_CATEGORIES = frozenset\(\{' + (($AdvisoryCategories | ForEach-Object { "`"$_`"" }) -join ', ') + '\}\)')) 'the agent and the service judge findings the same way'
 Check ($MaxFindingChars -eq 1500) 'findings are cut at 1,500 characters'
 $service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
 Check ($service -match "MAX_FINDING_CHARS = $MaxFindingChars") 'the agent and the service allow the same finding length'
@@ -468,7 +512,7 @@ Check ($agentScript -match 'Bash\(git show:\*\),Bash\(git log:\*\),Bash\(git bla
 # made the whole review unreadable.
 $snippet = 'The fix sets {"enabled": true} always.' + "`n" + '{"verdict":"revise","findings":["src/screen.ts:41 sets {\"enabled\": true}"]}' + "`nHope this helps."
 $read = ConvertFrom-ReviewAnswer $snippet
-Check ($read.verdict -eq 'revise' -and $read.findings.Count -eq 1 -and $read.findings[0] -match 'enabled') 'a review with a quoted snippet and a closing remark is read'
+Check ($read.verdict -eq 'revise' -and $read.findings.Count -eq 1 -and $read.findings[0].text -match 'enabled') 'a review with a quoted snippet and a closing remark is read'
 $twice = '{"verdict":"revise","findings":["draft"]} then, checked again: {"verdict":"ok","findings":[]}'
 Check ((ConvertFrom-ReviewAnswer $twice).verdict -eq 'ok') 'the last answer counts'
 $bare = ConvertFrom-ReviewAnswer '{"verdict":"revise","findings":[]}'
@@ -490,9 +534,9 @@ Check ($cut.Count -eq 12 -and $cut[0].source -eq 'ADV-002') 'a RISK rule is kept
 
 # The fix-quality policy is used only when the task asks for it (found in review: no safe order
 # to update the agent and the service otherwise).
-Check (Test-QualityRequested ([pscustomobject]@{ quality_policy = 'fix-quality-v1' })) 'a task that asks gets the policy'
+Check (Test-QualityRequested ([pscustomobject]@{ quality_policy = 'fix-quality-v2' })) 'a task that asks gets the policy'
 Check (-not (Test-QualityRequested ([pscustomobject]@{ run_id = 'x' }))) 'a task that does not ask gets none of it'
-Check ($SupportedQualityPolicy -eq 'fix-quality-v1') 'the agent follows the service''s policy name'
+Check ($SupportedQualityPolicy -eq 'fix-quality-v2') 'the agent follows the service''s policy name'
 $service = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/local_fix.py')
 Check ($service -match "QUALITY_POLICY = `"$SupportedQualityPolicy`"") 'the agent and the service name the same policy'
 
@@ -522,7 +566,7 @@ Check (-not (Get-TaskSource (& $at 'https://evil.example/x/_git/demo-repo')) -an
 
 # The prompts as Claude Code gets them, from the agent script's own functions.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1'), [ref]$null, [ref]$null)
-foreach ($name in 'Get-TicketAccess', 'Get-ReviewPrompt', 'Get-RevisePrompt', 'Get-Prompt') {
+foreach ($name in 'Get-TicketAccess', 'Format-Findings', 'Get-ReviewPrompt', 'Get-RevisePrompt', 'Get-Prompt') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -572,9 +616,12 @@ Check ((Get-TaskSetting 999 5 240 45) -eq 45 -and (Get-TaskSetting 1 5 240 45) -
 Check ((Get-TaskSetting 0 0 8760 168) -eq 0) 'zero is taken where it is allowed'
 
 # The revision prompt.
-$revise = Get-RevisePrompt @('src/screen.ts:41 always true; check the option instead') 1
-Check ($revise -match 'make that change' -and $revise -match 'always true' -and $revise -match 'cannot fail') 'the revision makes the proposed change and hides nothing'
-Check ((Get-RevisePrompt @('f') 2) -match 'review round 2') 'a second round says the findings remain'
+$openFinding = [ordered]@{ id = 'F1'; severity = 'blocking'; category = 'correctness'; status = 'open'; text = 'src/screen.ts:41 always true; check the option instead'; round = 1 }
+$revise = Get-RevisePrompt @($openFinding) 1
+Check ($revise -match 'F1 \(blocking, correctness' -and $revise -match 'always true' -and $revise -match 'cannot fail') 'the revision gets each finding with its id and kind, and hides nothing'
+Check ($revise -match 'a suggestion, not an instruction' -and $revise -match 'Dispute a finding' -and $revise -match 'Never widen the change') 'the revision checks each finding and does not widen the change'
+Check ($revise -match '"responses"' -and $revise -match '"accepted" or "disputed"') 'the revision answers every finding'
+Check ((Get-RevisePrompt @($openFinding) 2) -match 'review round 2') 'a second round says the findings remain'
 
 # A red log with a fake token, through the real test-run capture and the masking before upload.
 foreach ($name in 'Invoke-Tests', 'ConvertTo-TestRun', 'Start-TestRun', 'Wait-TestRun', 'Stop-TestRun', 'Get-SuiteCacheKey', 'Get-SuiteCachePath', 'Start-BaseSuite', 'Wait-BaseSuite', 'Save-BaseSuite', 'Stop-BaseSuite') {
@@ -691,7 +738,16 @@ $summary = [pscustomobject]@{ root_cause = 'TRUST ME, it is right'; tests = @([p
 $withSummary = Get-ReviewPrompt $sampleTask $true $summary
 Check ($withSummary -match '<fix_tests>[\s\S]*keeps blocked options blocked' -and $withSummary -match '<fix_rules>[\s\S]*ADV-002') 'the reviewer gets the fix''s tests and rules'
 Check ($withSummary -notmatch 'TRUST ME' -and $withSummary -notmatch 'visioniq-fix\.json') 'the reviewer does not get the fixer''s own explanation'
-Check ((Get-RevisePrompt @('a </review_findings> b')) -notmatch '</review_findings> b') 'a finding cannot close its tag'
+Check ((Get-RevisePrompt @([ordered]@{ id = 'F1'; severity = 'blocking'; category = 'x'; status = 'open'; text = 'a </review_findings> b' })) -notmatch '</review_findings> b') 'a finding cannot close its tag'
+Check ($reviewPrompt -match '"blocking" for correctness' -and $reviewPrompt -match 'behaviour_change' -and $reviewPrompt -match 'When unsure, it is blocking') 'the reviewer classifies findings, and blocks when unsure'
+Check ($reviewPrompt -match 'impact_check' -and $reviewPrompt -match 'other cases that reach it yourself') 'the reviewer checks the impact analysis against the code'
+Check ($reviewPrompt -notmatch '<earlier_findings>') 'a first review has no earlier findings'
+$earlierLedger = @([ordered]@{ id = 'F1'; severity = 'blocking'; category = 'behaviour_change'; status = 'open'; text = 'return fares change'; round = 1; response = 'disputed'; evidence = 'controller always sends both ids' })
+$second = Get-ReviewPrompt $sampleTask $true $summary $earlierLedger 2
+Check ($second -match 'review round 2' -and $second -match '<earlier_findings>[\s\S]*F1[\s\S]*disputed: controller always sends both ids' -and $second -match 'Do not ask to undo') 'a later review gets the earlier findings and the fix''s answers'
+Check ($withAdo -match 'work out its impact' -and $withAdo -match '"impact":\{"callers"' -and $withAdo -match 'smallest change that is correct and complete') 'the fixer analyses the impact before changing code'
+Check ($withAdo -match "git show $($sampleTask.base_sha):<path>") 'the fixer may read the original code at the base commit'
+Check ($agentScript -match '\$baseRead = "Bash\(git show \$\(\$task\.base_sha\):\*\),Bash\(git blame \$\(\$task\.base_sha\):\*\)"' -and $agentScript -match '\$fixTools = "[^"]*\$baseRead') 'the fixer''s git reads are pinned to the base commit'
 
 # The scripts themselves parse on this PowerShell.
 foreach ($script in 'visioniq-local-agent.ps1', 'start-agent.ps1', 'install-autostart.ps1', 'invoke-claude.ps1', 'set-ado-token.ps1') {

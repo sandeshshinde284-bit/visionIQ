@@ -69,6 +69,13 @@ class Machine:
         self.deleted.append(name)
 
 
+IMPACT = {
+    "callers": ["src/payments/retry.py:12 should_retry, called by the capture job"],
+    "cases": ["refunds: do not reach should_retry, not affected"],
+    "changed": "a captured payment is no longer retried",
+}
+
+
 def fixed(task: dict[str, Any], **changes: Any) -> dict[str, Any]:
     value = {
         "task_version": 1,
@@ -95,10 +102,11 @@ def fixed(task: dict[str, Any], **changes: Any) -> dict[str, Any]:
             "name": "claude-code",
             "version": "2.3.0",
             "model": "claude-sonnet-5-5",
-            "quality_policy": "fix-quality-v1",
+            "quality_policy": "fix-quality-v2",
         },
-        # A clean independent review; tests of the gate change it.
+        # A clean independent review and an impact analysis; tests of the gate change them.
         "review": {"verdict": "ok", "findings": [], "revised": False},
+        "impact": IMPACT,
     }
     value.update(changes)
     return value
@@ -836,6 +844,14 @@ REVIEWED = {"verdict": "ok", "findings": [], "revised": False}
 HELD = "held for an engineer"
 
 
+def finding(id_: str, severity: str, category: str, text: str, **more: Any) -> dict[str, Any]:
+    return {"id": id_, "severity": severity, "category": category, "text": text, **more}
+
+
+def reviewed(*findings: dict[str, Any], verdict: str = "ok", revised: bool = True) -> dict[str, Any]:
+    return {"verdict": verdict, "findings": list(findings), "revised": revised}
+
+
 def held(result: FixResult, runner: FakeRunner) -> bool:
     """The gate held the machine's fix: the run ends BLOCKED, no cloud fix, no pull request, and
     the first of its notes on the hold says so."""
@@ -864,22 +880,97 @@ def test_a_fix_whose_rules_are_proven_and_review_is_clean_is_taken(tmp_path: Pat
 
 def test_open_review_concerns_hold_the_fix(tmp_path: Path) -> None:
     # An always-true condition the revision did not remove (found in a live test).
-    review = {
-        "verdict": "concerns",
-        "findings": ["src/screen.ts:41 always true"],
-        "revised": True,
-    }
+    review = reviewed(
+        finding("F1", "blocking", "correctness", "src/screen.ts:41 always true"),
+        verdict="concerns",
+    )
     result, runner = checked(tmp_path, rules=[PROVEN], review=review)
 
     assert held(result, runner)
     assert any(
-        "still open after the fix was revised" in line and "always true" in line
+        "still open after the fix was revised (F1, correctness)" in line and "always true" in line
         for line in result.limitations
     )
 
 
+def test_advice_alone_does_not_hold_the_fix_and_goes_on_the_pull_request(tmp_path: Path) -> None:
+    review = reviewed(
+        finding("F1", "advisory", "test_quality", "name the test after the result it checks"),
+        finding("F2", "blocking", "correctness", "always true", status="resolved"),
+    )
+    result, runner = checked(tmp_path, rules=[PROVEN], review=review)
+
+    assert not runner.calls and result.state != "BLOCKED"
+    assert any("Review advice (F1, test_quality)" in line for line in result.limitations)
+    assert not any("always true" in line for line in result.limitations)
+
+
+def test_advice_of_a_blocking_kind_or_unknown_severity_holds_the_fix(tmp_path: Path) -> None:
+    # Called advice, a change to existing behaviour still blocks; so does a severity not given.
+    for name, item in (
+        ("behaviour", finding("F1", "advisory", "behaviour_change", "return fares now differ")),
+        ("unknown_kind", finding("F1", "advisory", "other", "something")),
+        ("no_severity", finding("F1", "", "style", "rename it")),
+    ):
+        result, runner = checked(tmp_path / name, rules=[PROVEN], review=reviewed(item))
+
+        assert held(result, runner), name
+
+
+def test_a_disputed_finding_holds_until_a_reviewer_accepts_the_evidence(tmp_path: Path) -> None:
+    disputed = finding(
+        "F1", "blocking", "behaviour_change", "remove the return-fare lines",
+        response="disputed", evidence="TVMScreenController.cs:221 always sends both ids",
+    )
+    result, runner = checked(tmp_path / "open", rules=[PROVEN], review=reviewed(disputed))
+
+    assert held(result, runner)
+    assert any(
+        "The fix disputed it" in line and "TVMScreenController.cs:221" in line
+        for line in result.limitations
+    )
+    withdrawn = {**disputed, "status": "withdrawn"}
+    result, runner = checked(tmp_path / "accepted", rules=[PROVEN], review=reviewed(withdrawn))
+
+    assert not runner.calls and result.state != "BLOCKED"
+
+
+def test_the_gate_judges_the_findings_not_the_agents_verdict(tmp_path: Path) -> None:
+    # A later review contradicting an earlier one: the earlier blocker is still open, whatever
+    # verdict was sent; and "concerns" with nothing open is not a clean review either.
+    contradicted = reviewed(
+        finding("F1", "blocking", "regression", "the outward choice is dropped"),
+        finding("F2", "advisory", "scope", "the return-fare guard is beyond the ticket"),
+    )
+    result, runner = checked(tmp_path / "ok", rules=[PROVEN], review=contradicted)
+
+    assert held(result, runner)
+    empty = reviewed(verdict="concerns")
+    result, runner = checked(tmp_path / "concerns", rules=[PROVEN], review=empty)
+
+    assert held(result, runner)
+    assert any("verdict names concerns" in line for line in result.limitations)
+
+
+def test_a_fix_without_an_impact_analysis_is_held(tmp_path: Path) -> None:
+    for name, impact in (("none", None), ("empty", {"changed": "only the outward single"})):
+        result, runner = checked(tmp_path / name, rules=[PROVEN], review=REVIEWED, impact=impact)
+
+        assert held(result, runner), name
+    assert any("no impact analysis" in line for line in result.limitations)
+
+
+def test_malformed_findings_are_not_taken(tmp_path: Path) -> None:
+    # A finding without its id or text is not a result VisionIQ can judge.
+    for name, item in (("no_id", {"severity": "blocking", "text": "x"}), ("text", "a plain line")):
+        result, runner = checked(tmp_path / name, rules=[PROVEN], review=reviewed(item))
+
+        assert result.pull_request is None, name
+        assert result.state in ("BLOCKED", "PARTIAL", "FAIL"), name
+
+
 def test_a_fix_with_no_review_or_no_readable_review_is_held(tmp_path: Path) -> None:
-    not_made = {"verdict": "not_reviewed", "findings": ["no time left before the referee"]}
+    not_made = {"verdict": "not_reviewed", "reason": "no time left before the referee"}
     for name, review in (("none", None), ("not_made", not_made)):
         result, runner = checked(tmp_path / name, rules=[PROVEN], review=review)
 
@@ -936,7 +1027,12 @@ def test_a_result_from_an_older_agent_is_held_not_taken(tmp_path: Path) -> None:
     result, runner = checked(tmp_path, agent=old_agent, review=None)
 
     assert held(result, runner)
-    assert any("does not follow the fix-quality-v1 policy" in line for line in result.limitations)
+    assert any("does not follow the fix-quality-v2 policy" in line for line in result.limitations)
+    # An agent of the previous policy is held the same way.
+    previous = {**old_agent, "quality_policy": "fix-quality-v1"}
+    result, runner = checked(tmp_path / "v1", agent=previous)
+
+    assert held(result, runner)
 
 
 def test_every_task_asks_for_the_fix_quality_policy(tmp_path: Path) -> None:
@@ -945,7 +1041,7 @@ def test_every_task_asks_for_the_fix_quality_policy(tmp_path: Path) -> None:
     local(tmp_path, machine)
 
     (task,) = machine.tasks.values()
-    assert task["quality_policy"] == "fix-quality-v1"
+    assert task["quality_policy"] == "fix-quality-v2"
 
 
 def test_whether_the_ticket_was_read_from_azure_devops_is_said(tmp_path: Path) -> None:
@@ -999,7 +1095,7 @@ def test_a_similar_advice_id_does_not_count_as_checked(tmp_path: Path) -> None:
 
 def test_an_ok_review_that_lists_problems_holds_the_fix(tmp_path: Path) -> None:
     # Found in review: "ok" with findings was accepted as a clean review.
-    review = {"verdict": "ok", "findings": ["src/screen.ts:41 always true"], "revised": False}
+    review = reviewed(finding("F1", "blocking", "correctness", "src/screen.ts:41 always true"))
     result, runner = checked(tmp_path, rules=[PROVEN], review=review)
 
     assert held(result, runner)
@@ -1021,7 +1117,9 @@ def test_many_problems_keep_the_summary_and_where_the_fix_is(tmp_path: Path) -> 
 def test_a_held_fix_ends_the_run_also_with_the_backup_on(tmp_path: Path) -> None:
     # Found in review: with the backup on, the cloud fixer ran in place of the held fix. The agent
     # sends no suite for a fix whose review is not clean; it is still held, not refused.
-    review = {"verdict": "concerns", "findings": ["src/screen.ts:41 always true"], "revised": True}
+    review = reviewed(
+        finding("F1", "blocking", "correctness", "src/screen.ts:41 always true"), verdict="concerns"
+    )
     machine = Machine(lambda task: fixed(task, rules=[PROVEN], review=review, suite=None))
     result, runner = local(
         tmp_path, machine, [TEST_ANSWER, SAFE_FIX], sources=FakeFixSources(brief=RISKY_BRIEF)
@@ -1049,7 +1147,9 @@ def test_a_held_fix_shows_its_hold_and_the_machines_red_and_green(
         "record",
         lambda stage, part, status="done", **facts: stages.append((stage, status, facts)),
     )
-    review = {"verdict": "concerns", "findings": ["src/screen.ts:41 always true"], "revised": True}
+    review = reviewed(
+        finding("F1", "blocking", "correctness", "src/screen.ts:41 always true"), verdict="concerns"
+    )
     result, runner = checked(tmp_path, rules=[PROVEN], review=review)
 
     assert held(result, runner)
@@ -1061,9 +1161,9 @@ def test_a_held_fix_shows_its_hold_and_the_machines_red_and_green(
 
 
 def test_a_long_review_finding_reaches_the_hold_whole(tmp_path: Path) -> None:
-    finding = "src/screen.ts:41 " + "the condition is always true " * 45 + "end of finding."
-    assert 1000 < len(finding) <= 1500
-    review = {"verdict": "concerns", "findings": [finding], "revised": True}
+    text = "src/screen.ts:41 " + "the condition is always true " * 45 + "end of finding."
+    assert 1000 < len(text) <= 1500
+    review = reviewed(finding("F1", "blocking", "correctness", text), verdict="concerns")
     result, runner = checked(tmp_path, rules=[PROVEN], review=review)
 
     assert held(result, runner)

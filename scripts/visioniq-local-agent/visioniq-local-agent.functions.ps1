@@ -576,12 +576,79 @@ function ConvertFrom-ReviewAnswer([string]$text) {
         if ($candidate -and "$($candidate.verdict)" -in @('ok', 'revise')) { $answer = $candidate }
     }
     if (-not $answer) { return $null }
-    $findings = @(@($answer.findings) | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) $MaxFindingChars } | Select-Object -First 6)
-    # Found in review: "revise" with no findings counted as a clean review, and "ok" with findings
-    # was accepted. An answer that contradicts itself is not a clean review.
-    if ("$($answer.verdict)" -eq 'revise' -and -not $findings.Count) { $findings = @('The reviewer asked for changes without naming them.') }
-    if ("$($answer.verdict)" -eq 'ok' -and $findings.Count) { return [pscustomobject]@{ verdict = 'revise'; findings = $findings } }
-    return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings }
+    # A finding as sent, normalised: a plain line (an older answer) or a value not known is kept,
+    # and blocks (Test-FindingBlocks); only its id may be given later (Update-FindingLedger).
+    $findings = @(@($answer.findings) | Where-Object { $_ } | Select-Object -First $MaxReviewFindings | ForEach-Object {
+            $item = if ($_ -is [string]) { [pscustomobject]@{ text = $_ } } else { $_ }
+            $status = "$($item.status)".ToLower()
+            [ordered]@{
+                id = $(if ("$($item.id)" -match '^F\d{1,3}$') { "$($item.id)" } else { '' })
+                severity = "$($item.severity)".ToLower(); category = "$($item.category)".ToLower()
+                status = $(if ($status -in 'open', 'resolved', 'withdrawn') { $status } else { 'open' })
+                text = (Limit ([string]$item.text) $MaxFindingChars) }
+        } | Where-Object { $_.text.Trim() })
+    # Found in review: "revise" with no findings counted as a clean review. Asking for changes
+    # without naming them is a blocking finding.
+    if ("$($answer.verdict)" -eq 'revise' -and -not @($findings | Where-Object { $_.status -eq 'open' }).Count) {
+        $findings += [ordered]@{ id = ''; severity = 'blocking'; category = 'incomplete'; status = 'open'; text = 'The reviewer asked for changes without naming them.' }
+    }
+    return [pscustomobject]@{ verdict = "$($answer.verdict)"; findings = $findings; impact_check = (Limit ([string]$answer.impact_check) 600) }
+}
+
+# Whether an open finding holds the fix: all do but advice of an advisory kind. A missing or
+# unknown severity or kind blocks (the service judges the same way: blocks in local_fix.py).
+function Test-FindingBlocks($finding) {
+    return -not ("$($finding.severity)" -eq 'advisory' -and $AdvisoryCategories -contains "$($finding.category)")
+}
+
+# The findings of one fix across its review rounds, by id. A later review closes an earlier finding
+# ("resolved", "withdrawn") or leaves it open; one it does not mention stays as it was, so a review
+# that forgets or contradicts an earlier one cannot clear it. A blocking finding never becomes
+# advice. A new finding, or one without a known id, gets the next id.
+function Update-FindingLedger($ledger, $answer, [int]$round) {
+    $entries = @($ledger | Where-Object { $_ })
+    $next = 1 + (@($entries | ForEach-Object { [int]"$($_.id)".Substring(1) }) + 0 | Measure-Object -Maximum).Maximum
+    foreach ($found in @($answer.findings)) {
+        $known = if ($found.id) { $entries | Where-Object { $_.id -eq $found.id } | Select-Object -First 1 }
+        if ($known) {
+            $known.status = $found.status
+            if (-not (Test-FindingBlocks $known) -and (Test-FindingBlocks $found)) { $known.severity = $found.severity; $known.category = $found.category }
+            continue
+        }
+        $entries += [ordered]@{ id = "F$next"; severity = $found.severity; category = $found.category; status = $found.status
+            text = $found.text; round = $round; response = ''; evidence = '' }
+        $next++
+    }
+    # Open findings first: they are the ones kept when there are too many.
+    return @(@($entries | Where-Object { $_.status -eq 'open' }) + @($entries | Where-Object { $_.status -ne 'open' }) | Select-Object -First $MaxReviewFindings)
+}
+
+# The fix's answer to each finding it was sent back with, from visioniq-fix.json "responses".
+function Set-FindingResponses($ledger, $responses) {
+    foreach ($response in @($responses | Where-Object { $_ })) {
+        $entry = @($ledger) | Where-Object { $_.id -eq "$($response.id)" } | Select-Object -First 1
+        if (-not $entry) { continue }
+        $answer = "$($response.answer)".ToLower()
+        $entry.response = $(if ($answer -in 'accepted', 'disputed') { $answer } else { '' })
+        $entry.evidence = Limit ([string]$response.detail) $MaxFindingChars
+    }
+    return @($ledger)
+}
+
+# The findings as the result sends them (LocalFinding in app/defect/local_fix.py).
+function ConvertTo-ResultFindings($ledger) {
+    return @(@($ledger) | Where-Object { $_ } | ForEach-Object {
+            [ordered]@{ id = $_.id; severity = (Limit $_.severity 100); category = (Limit $_.category 100); status = $_.status
+                text = $_.text; response = $_.response; evidence = $_.evidence } })
+}
+
+# What the fix found before changing code (LocalImpact in app/defect/local_fix.py).
+function ConvertTo-ResultImpact($impact) {
+    if (-not $impact) { return $null }
+    return [ordered]@{
+        callers = @(@($impact.callers) | Where-Object { $_ } | Select-Object -First 12 | ForEach-Object { Limit ([string]$_) 600 })
+        cases = @(@($impact.cases) | Where-Object { $_ } | Select-Object -First 12 | ForEach-Object { Limit ([string]$_) 600 })
+        changed = (Limit ([string]$impact.changed) 600) }
 }
 
 # The behaviours Claude Code checked its fix keeps, as VisionIQ accepts them (LocalRule in
@@ -599,7 +666,7 @@ function ConvertTo-ResultRules($rules) {
 }
 
 # The fix-quality policy this agent follows: the service's QUALITY_POLICY (app/defect/local_fix.py).
-$SupportedQualityPolicy = 'fix-quality-v1'
+$SupportedQualityPolicy = 'fix-quality-v2'
 
 # The task's repository address, used only when it is an Azure DevOps https address of the task's
 # own repository: the task comes from a bucket, and the agent runs the code it fetches.
@@ -643,6 +710,10 @@ $HeartbeatName = 'fix-agents/heartbeat.json'
 
 # Same as MAX_FINDING_CHARS in app/defect/local_fix.py.
 $MaxFindingChars = 1500
+# Findings kept across the review rounds of one fix (the service's MAX_REVIEW_FINDINGS).
+$MaxReviewFindings = 12
+# The only kinds of finding that may be advice (the service's ADVISORY_CATEGORIES).
+$AdvisoryCategories = @('style', 'maintainability', 'test_quality', 'scope')
 
 # Whether a task asks for the fix-quality policy. Only then does the agent run the second-pass
 # review and send the result fields that go with it: a service that does not ask cannot read them
