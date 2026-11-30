@@ -35,7 +35,7 @@ public sealed class BriefPublisherTests
         Assert.Equal(("Payments Core", 4711, false), (post.Project, post.WorkItemId, post.MayAlreadyExist));
         Assert.Equal("visioniq-brief run=7c9e6679-7425-40de-944b-e07fc1f90ae7", post.Marker);
         Assert.Contains(post.Marker, post.Html, StringComparison.Ordinal);
-        Assert.Contains("<p><b>ADV-001</b> &middot;", post.Html, StringComparison.Ordinal);
+        Assert.Contains("<tr><td><b>ADV-001</b> &middot;", post.Html, StringComparison.Ordinal);
         var published = Assert.Single(store.Published);
         Assert.Equal((RunId, BriefPublishMode.Ado, "comment-1"), (published.RunId, published.Mode, published.CommentId));
         Assert.Matches("^[0-9a-f]{64}$", published.Sha256);

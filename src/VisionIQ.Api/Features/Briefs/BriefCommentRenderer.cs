@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace VisionIQ.Api.Features.Briefs;
 
@@ -73,7 +74,7 @@ public static class BriefCommentRenderer
         };
         // ENH-01: an enhancement gets guidance in eight sections instead of a flat advice list.
         var guidance = brief is { IsEnhancementGuidance: true };
-        html.Append("<p><strong>VisionIQ &middot; ").Append(guidance ? "Enhancement Guidance" : "Engineering Brief").Append("</strong></p>");
+        html.Append("<h3><b>VisionIQ &middot; ").Append(guidance ? "Enhancement Guidance" : "Engineering Brief").Append("</b></h3><hr>");
         html.Append("<p>Ticket #").Append(Encode(target.TicketId)).Append(" &middot; ").Append(status);
         if (brief is not null)
         {
@@ -154,7 +155,7 @@ public static class BriefCommentRenderer
             return;
         }
 
-        html.Append("<p><strong>Risk assessment</strong> &middot; ").Append(RiskBadge(risk.Band)).Append("</p>");
+        html.Append("<hr><br><h4><b>Risk assessment</b> &middot; ").Append(RiskBadge(risk.Band)).Append("</h4>");
         if (!string.IsNullOrWhiteSpace(risk.Explanation))
         {
             html.Append("<p><i>").Append(Encode(risk.Explanation)).Append("</i></p>");
@@ -166,18 +167,22 @@ public static class BriefCommentRenderer
             return;
         }
 
+        html.Append("<table><tr><th>Risk factor</th><th>Assessment</th></tr>");
         foreach (var factor in factors)
         {
-            html.Append("<p><b>").Append(Encode(factor.Label)).Append("</b> &mdash; ")
-                .Append(factor.Missing || factor.Value is null
-                    ? "<i>Not available</i>"
-                    : "<b>" + factor.Value.Value.ToString(CultureInfo.InvariantCulture) + "</b>")
-                .Append("</p>");
+            // A factor without data is never shown as a count.
+            html.Append("<tr><td>").Append(Encode(factor.Label));
             if (!factor.Missing && factor.Value is not null)
             {
                 AppendReferences(html, factor.References ?? []);
             }
+
+            html.Append("</td><td>").Append(factor.Missing || factor.Value is null
+                ? "<i>Not available</i>"
+                : "<b>" + factor.Value.Value.ToString(CultureInfo.InvariantCulture) + "</b>").Append("</td></tr>");
         }
+
+        html.Append("</table>");
     }
 
     /// <summary>
@@ -250,7 +255,7 @@ public static class BriefCommentRenderer
 
         var evidence = (brief.Evidence ?? []).ToDictionary(e => e.Id, StringComparer.Ordinal);
         html.Append(Section("Engineering advice"));
-        AppendAdviceBlocks(html, confirmed, evidence, disputes);
+        AppendAdviceTable(html, confirmed, evidence, disputes);
     }
 
     /// <summary>Advice a second review questioned: kept for transparency, apart from the advice to act on.</summary>
@@ -265,12 +270,12 @@ public static class BriefCommentRenderer
         var evidence = (brief.Evidence ?? []).ToDictionary(e => e.Id, StringComparer.Ordinal);
         html.Append(Section("Not confirmed by a second review"))
             .Append("<p><i>Shown for transparency; treat with care.</i></p>");
-        AppendAdviceBlocks(html, items, evidence, disputes);
+        AppendAdviceTable(html, items, evidence, disputes);
     }
 
     private static void AppendFooter(StringBuilder html, BriefTarget target, bool canRateAdvice)
     {
-        html.Append("<p>");
+        html.Append("<hr><br><p>");
         if (canRateAdvice)
         {
             html.Append("<b>Was this brief useful?</b> Rate the advice by replying on this ticket, one line per item: ")
@@ -370,37 +375,41 @@ public static class BriefCommentRenderer
         html.Append("</li>");
     }
 
-    /// <summary>Each advice item has its own readable block and source links.</summary>
-    private static void AppendAdviceBlocks(
+    /// <summary>Advice as one table row per item: id, kind, the advice and its sources.</summary>
+    private static void AppendAdviceTable(
         StringBuilder html, IEnumerable<BriefAdvice> items, Dictionary<string, BriefEvidence> evidence,
         ILookup<string, BriefDisagreement> disputes)
     {
         var rows = items.ToList();
-        var allUnverified = rows.Count > 0 &&
-            rows.All(item => string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal));
-        if (allUnverified)
+        // Said once: repeated in every row it wrapped over three lines (seen on a real ticket).
+        if (rows.Count > 0 && rows.All(item => string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal)))
         {
             html.Append("<p><i>Historical evidence links are not yet verified. Check applicability to the current ticket.</i></p>");
         }
 
+        // Two columns: in a column of its own the advice id wrapped ("ADV-" / "001").
+        html.Append("<table><tr><th>Advice</th><th>Evidence</th></tr>");
         foreach (var item in rows)
         {
-            html.Append("<p><b>").Append(Encode(item.AdviceId)).Append("</b> &middot; ").Append(KindCell(item.Kind))
-                .Append("<br>").Append(Encode(item.Statement))
-                .Append("<br>Supporting evidence: ").Append(Sources(item, evidence));
-            if (!allUnverified && string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal))
-            {
-                html.Append(" <i>(not yet verified)</i>");
-            }
-
+            html.Append("<tr><td><b>").Append(Encode(item.AdviceId)).Append("</b> &middot; ").Append(KindCell(item.Kind))
+                .Append("<br>").Append(Encode(item.Statement));
             foreach (var dispute in disputes[item.AdviceId])
             {
                 html.Append("<br><i>A second review found this ").Append(Encode(dispute.Verdict)).Append(": ")
                     .Append(Encode(dispute.Reason)).Append("</i>");
             }
 
-            html.Append("</p>");
+            html.Append("</td><td>").Append(Sources(item, evidence));
+            if (string.Equals(item.EvidenceState, "UNVERIFIED", StringComparison.Ordinal) &&
+                !rows.All(other => string.Equals(other.EvidenceState, "UNVERIFIED", StringComparison.Ordinal)))
+            {
+                html.Append(" <small>(not yet verified)</small>");
+            }
+
+            html.Append("</td></tr>");
         }
+
+        html.Append("</table>");
     }
 
     private static string Sources(BriefAdvice item, Dictionary<string, BriefEvidence> evidence) =>
@@ -415,29 +424,30 @@ public static class BriefCommentRenderer
         }
 
         html.Append(Section("Potentially affected files"))
-            .Append("<p><i>Investigation leads, not confirmed root-cause locations.</i></p><ul>");
+            .Append("<p><i>Investigation leads, not confirmed root-cause locations. Historical files were changed by past fixes of similar tickets.</i></p>")
+            .Append("<table><tr><th>File</th><th>Folder</th><th>Basis</th></tr>");
         foreach (var item in scope.Take(MaxScope))
         {
             var path = item.Path.Replace('\\', '/');
             var slash = path.TrimEnd('/').LastIndexOf('/');
             var name = slash < 0 ? path : path[(slash + 1)..];
-            html.Append("<li><b>").Append(Encode(name)).Append("</b>");
+            html.Append("<tr><td><b>").Append(Encode(name)).Append("</b></td><td>");
             if (slash >= 0)
             {
-                html.Append("<br>").Append(Encode(path));
+                html.Append(Encode(path[..(slash == 0 ? 1 : slash)]));
             }
 
-            html.Append("<br>").Append(item.Basis == "named_in_ticket"
-                ? "Named in the ticket" : "Changed by past fixes of similar tickets").Append("</li>");
+            html.Append("</td><td>")
+                .Append(item.Basis == "named_in_ticket" ? "Named in ticket" : "Historical fix")
+                .Append("</td></tr>");
         }
 
+        html.Append("</table>");
         if (scope.Count > MaxScope)
         {
-            html.Append("<li>and ").Append((scope.Count - MaxScope).ToString(CultureInfo.InvariantCulture))
-                .Append(" more</li>");
+            html.Append("<p><i>Showing ").Append(MaxScope.ToString(CultureInfo.InvariantCulture))
+                .Append(" of ").Append(scope.Count.ToString(CultureInfo.InvariantCulture)).Append(" files.</i></p>");
         }
-
-        html.Append("</ul>");
     }
 
     private static void AppendEvidence(StringBuilder html, IReadOnlyList<BriefEvidence> evidence, HashSet<string> used)
@@ -517,20 +527,29 @@ public static class BriefCommentRenderer
         const string note = "<p><i>(shortened)</i></p>";
         if (html.Length + marker.Length > MaxLength)
         {
-            // Cut after a complete list or paragraph, never inside a tag, attribute or entity: a
-            // broken tag could swallow the marker, which is what lets a retry find this comment again
-            // and stops the brief from being read as a rating.
+            // Cut only after a complete top-level block, including a table with nested lists.
+            // All block tags are renderer-owned; source text is HTML-encoded.
             var text = html.ToString(0, MaxLength - marker.Length - note.Length);
-            var cut = Math.Max(text.LastIndexOf("</ul>", StringComparison.Ordinal), text.LastIndexOf("</p>", StringComparison.Ordinal));
-            html.Length = cut < 0 ? 0 : text.IndexOf('>', cut) + 1;
+            var depth = 0;
+            var cut = 0;
+            foreach (Match tag in Regex.Matches(text, @"</?(?:table|ul|p|h3|h4)>", RegexOptions.CultureInvariant))
+            {
+                depth += tag.Value[1] == '/' ? -1 : 1;
+                if (depth == 0)
+                {
+                    cut = tag.Index + tag.Length;
+                }
+            }
+
+            html.Length = cut;
             html.Append(note);
         }
 
         return html.Append(marker).ToString();
     }
 
-    // Native rich-text paragraphs keep headings readable without depending on ADO CSS.
-    private static string Section(string title) => "<p><strong>" + Encode(title) + "</strong></p>";
+    // Azure DevOps drops a heading's margin, so a blank line keeps the title off the rule.
+    private static string Section(string title) => "<hr><br><h4><b>" + Encode(title) + "</b></h4>";
 
     // "work_item_current" is the current state of a work item; readers only need the kind.
     private static string EvidenceKind(string kind) =>
@@ -566,20 +585,25 @@ public static class BriefCommentRenderer
         _ => "\u26AA <b>Not enough data for risk</b>",
     };
 
-    /// <summary>Three figures at a glance without a wide table.</summary>
+    /// <summary>Compact summary table, with labels separate from values.</summary>
     private static void AppendFigures(StringBuilder html, BriefDocument brief)
     {
         var fixes = (brief.Risk.Factors ?? []).FirstOrDefault(f => f.Code == "recent_fixes");
-        html.Append("<p><b>").Append((brief.Evidence ?? []).Count.ToString(CultureInfo.InvariantCulture))
-            .Append("</b> Evidence items &middot; <b>")
-            .Append((brief.Advice ?? []).Count.ToString(CultureInfo.InvariantCulture)).Append("</b> Advice items");
-        if (fixes is { Missing: false, Value: not null })
+        var hasFixCount = fixes is { Missing: false, Value: not null };
+        html.Append("<table><tr><th>Evidence items</th><th>Advice items</th>");
+        if (hasFixCount)
         {
-            html.Append(" &middot; <b>").Append(fixes.Value.Value.ToString(CultureInfo.InvariantCulture))
-                .Append("</b> Past defect fixes in these files");
+            html.Append("<th>Past defect fixes in these files</th>");
         }
 
-        html.Append("</p>");
+        html.Append("</tr><tr><td><b>").Append((brief.Evidence ?? []).Count.ToString(CultureInfo.InvariantCulture))
+            .Append("</b></td><td><b>").Append((brief.Advice ?? []).Count.ToString(CultureInfo.InvariantCulture)).Append("</b></td>");
+        if (hasFixCount && fixes?.Value is { } count)
+        {
+            html.Append("<td><b>").Append(count.ToString(CultureInfo.InvariantCulture)).Append("</b></td>");
+        }
+
+        html.Append("</tr></table>");
     }
 
     /// <summary>An anchor for an http(s) URL, else just the encoded text: other schemes never become links.</summary>
