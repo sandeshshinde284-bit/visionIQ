@@ -228,34 +228,10 @@ function Send-Result([string]$run) {
 }
 
 
-# Run tests with run-tests.ps1 in a tree; returns @{ outcome; signature; cases; ms; log }.
-function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$logs) {
-    # The runner's stderr lines are captured, never raised as errors.
-    $ErrorActionPreference = 'Continue'
-    $report = Join-Path $logs "$label.xml"
-    $log = Join-Path $logs "$label.log"
-    # A report left by an earlier try of this run must not be read as this one's.
-    Remove-Item -Force -ErrorAction SilentlyContinue $report, $log
-    # run-tests.ps1 takes the report path relative to the repository root; every tree sits next
-    # to the logs folder, so the report never lands inside a tree.
-    $relative = "..\logs\$label.xml"
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    Push-Location $tree
-    try {
-        # Written line by line as UTF-8, so a run that hangs or is stopped still leaves its log
-        # ("*>" writes UTF-16 in Windows PowerShell).
-        $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false))
-        $writer.AutoFlush = $true
-        try {
-            if ($tests) {
-                & powershell -NoProfile -ExecutionPolicy Bypass -File $runTests -Mode test-files -TestPaths ($tests -join ';') -Report $relative 2>&1 | ForEach-Object { $writer.WriteLine("$_") }
-            } else {
-                & powershell -NoProfile -ExecutionPolicy Bypass -File $runTests -Mode suite -Report $relative 2>&1 | ForEach-Object { $writer.WriteLine("$_") }
-            }
-            $code = $LASTEXITCODE
-        } finally { $writer.Dispose() }
-    } finally { Pop-Location }
-    return ConvertTo-TestRun $report $code ([int]$watch.ElapsedMilliseconds) $log
+# Run tests with run-tests.ps1 in a tree; returns @{ outcome; cases; ms; log }, or $null when the
+# run is still going at $stopAt (it is then stopped with everything it started).
+function Invoke-Tests([string]$tree, [string[]]$tests, [string]$label, [string]$logs, [int64]$stopAt = [int64]::MaxValue) {
+    return Wait-TestRun (Start-TestRun $tree $label $logs $tests) $stopAt
 }
 
 function ConvertTo-TestRun([string]$report, [int]$code, [int]$ms, [string]$log) {
@@ -266,38 +242,51 @@ function ConvertTo-TestRun([string]$report, [int]$code, [int]$ms, [string]$log) 
     return @{ outcome = $outcome; cases = $cases; ms = $ms; log = $log }
 }
 
-# Runs the suite in a tree as a separate process, so it can run beside Claude Code or be stopped
-# at the deadline.
-function Start-TestRun([string]$tree, [string]$label, [string]$logs) {
+# Runs tests in a tree as a process of its own, so they can run beside Claude Code and be stopped
+# at the deadline. The whole suite, or only the given test files. Its output goes to <label>.log,
+# its errors to <label>.log.err.log; the report path is relative to the tree, which sits next to
+# the logs folder, so the report never lands inside a tree.
+function Start-TestRun([string]$tree, [string]$label, [string]$logs, [string[]]$tests = @()) {
     $report = Join-Path $logs "$label.xml"; $log = Join-Path $logs "$label.log"
+    # A report left by an earlier try of this run must not be read as this one's.
     Remove-Item -Force -ErrorAction SilentlyContinue $report, $log, "$log.err.log"
+    $quote = { param([string]$text) "'" + $text.Replace("'", "''") + "'" }
+    $mode = if ($tests) { "-Mode test-files -TestPaths $(& $quote ($tests -join ';'))" } else { '-Mode suite' }
+    # The log as UTF-8, as the report: a test name with accents must not reach it garbled.
+    $command = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false); try { & $(& $quote $runTests) $mode -Report $(& $quote "..\logs\$label.xml"); exit `$LASTEXITCODE } catch { [Console]::Error.WriteLine(`$_); exit 1 }"
     $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
-        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$runTests`"", '-Mode', 'suite', '-Report', "..\logs\$label.xml") `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "`"$command`"") `
         -WorkingDirectory $tree -RedirectStandardOutput $log -RedirectStandardError "$log.err.log" -WindowStyle Hidden -PassThru
     $null = $process.Handle
-    return @{ process = $process; report = $report; log = $log; watch = [Diagnostics.Stopwatch]::StartNew() }
+    return @{ process = $process; report = $report; log = $log }
 }
 
 # The run's result once it ends; $null when it is still running at $stopAt (it is then stopped).
+# Its duration is the process's own, not the time until it was collected: a suite that ran beside
+# Claude Code is often collected long after it ended.
 function Wait-TestRun($testRun, [int64]$stopAt) {
     $seconds = $stopAt - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     if (-not $testRun.process.WaitForExit([int]([Math]::Max(0, [Math]::Min($seconds, 86400)) * 1000))) {
         Stop-TestRun $testRun
         return $null
     }
-    return ConvertTo-TestRun $testRun.report $testRun.process.ExitCode ([int]$testRun.watch.ElapsedMilliseconds) $testRun.log
+    $ms = [int]($testRun.process.ExitTime - $testRun.process.StartTime).TotalMilliseconds
+    return ConvertTo-TestRun $testRun.report $testRun.process.ExitCode $ms $testRun.log
 }
 
+# Stops a test run with every process it started (the runner, dotnet, node, test hosts).
 function Stop-TestRun($testRun) {
-    if ($testRun -and $testRun.process -and -not $testRun.process.HasExited) {
-        try { & taskkill.exe /PID $testRun.process.Id /T /F 2>&1 | Out-Null } catch { }
-    }
+    if (-not $testRun -or -not $testRun.process -or $testRun.process.HasExited) { return }
+    try { & taskkill.exe /PID $testRun.process.Id /T /F 2>&1 | Out-Null } catch { }
+    $null = $testRun.process.WaitForExit(15000)
 }
 
-# The suite on the original code is kept per repository, commit, test runner and toolchain:
-# any of them changing gives another key, so a kept result is only reused for the same setup.
+# The suite on the original code is kept per repository, commit, test runner, toolchain and the
+# runner's VISIONIQ_ settings (which tests it runs): any of them changing gives another key, so a
+# kept result is only reused for the same setup; results of an older $SuiteCacheFormat never are.
 function Get-SuiteCacheKey($task) {
-    $setup = @((Get-FileHash -Algorithm SHA256 $runTests).Hash, ((& dotnet --version 2>$null) -join ''), ((& node --version 2>$null) -join '')) -join '|'
+    $selection = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'VISIONIQ_*' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
+    $setup = @("format=$SuiteCacheFormat", (Get-FileHash -Algorithm SHA256 $runTests).Hash, ((& dotnet --version 2>$null) -join ''), ((& node --version 2>$null) -join '')) + $selection -join '|'
     $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($setup))).Replace('-', '').Substring(0, 12).ToLower()
     $repository = "$($task.repository.id)" -replace '[^A-Za-z0-9._-]', '_'
     $sha = "$($task.base_sha)" -replace '[^0-9a-fA-F]', ''
@@ -320,7 +309,7 @@ function Start-BaseSuite($task, [string]$work, [string]$logs) {
         try {
             $meta = Get-Content -Raw -Encoding UTF8 $keptMeta | ConvertFrom-Json
             $age = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse("$($meta.at)")).TotalHours
-            if ($age -le $hours) {
+            if ($age -le $hours -and [int]$meta.format -eq $SuiteCacheFormat) {
                 Copy-Item -Force $kept $report
                 $done = ConvertTo-TestRun $report ([int]$meta.code) 0 $log
                 # A kept report that does not read back as it was written is not used.
@@ -374,7 +363,7 @@ function Save-BaseSuite($task, [string]$key, [int]$hours, $done) {
         $folder = Split-Path (Get-SuiteCachePath $key 'xml') -Parent
         New-Item -ItemType Directory -Force -Path $folder | Out-Null
         Get-ChildItem $folder -File | Where-Object { $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-$hours) } | Remove-Item -Force -ErrorAction SilentlyContinue
-        $meta = [ordered]@{ run = "$($task.run_id)"; at = (Get-Date).ToUniversalTime().ToString('o'); cases = $done.cases.Count; ms = $done.ms
+        $meta = [ordered]@{ format = $SuiteCacheFormat; run = "$($task.run_id)"; at = (Get-Date).ToUniversalTime().ToString('o'); cases = $done.cases.Count; ms = $done.ms
             code = $(if ($done.outcome -eq 'PASS') { 0 } else { 1 }) }
         foreach ($item in @(@{ ext = 'xml'; from = (Join-Path (Split-Path $done.log -Parent) 'suite-base.xml') }, @{ ext = 'json' })) {
             $target = Get-SuiteCachePath $key $item.ext
@@ -665,6 +654,8 @@ function Invoke-TaskSteps($task) {
     # streamed, so the tools Claude Code really called are counted; the review is not.
     $adoRead = @{ ok = @{}; failed = @{}; items = @() }  # the fix and revision calls, merged
     $callState = @{ timedOut = $false }  # whether the last call ran out of time
+    # Actual durations of the run's parts, sent with the step that ends each part.
+    $timing = @{ fix_ms = 0; investigate_ms = -1; review_ms = 0; revise_ms = 0 }
     $callClaude = {
         param([string]$prompt, [int]$maxTurns, [string]$allowed, [string]$denied, [string]$name, [string]$resume, [bool]$stream, [string]$model = $chosen)
         $format = if ($stream) { @('--output-format', 'stream-json', '--verbose') } else { @('--output-format', 'json') }
@@ -682,13 +673,20 @@ function Invoke-TaskSteps($task) {
         $promptFile = Join-Path $work "$name.prompt.txt"; $argsFile = Join-Path $work "$name.args.json"
         [IO.File]::WriteAllText($promptFile, $prompt, [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($argsFile, (ConvertTo-Json -InputObject @($arguments | ForEach-Object { "$_" })), [Text.UTF8Encoding]::new($false))
-        Remove-Item -Force -ErrorAction SilentlyContinue $out
+        Remove-Item -Force -ErrorAction SilentlyContinue $out, "$out.first-edit"
         $helper = ConvertTo-TaskArguments (Join-Path $PSScriptRoot 'invoke-claude.ps1') ([ordered]@{
                 Claude = $Claude; PromptFile = $promptFile; ArgsFile = $argsFile; OutFile = $out; ErrFile = (Join-Path $logs "$name.err") })
         $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
             -ArgumentList $helper -WorkingDirectory $fixTree -WindowStyle Hidden -PassThru
         $null = $process.Handle
         $callState.timedOut = -not $process.WaitForExit([int]([Math]::Min($seconds, 86400) * 1000))
+        $elapsed = [int]((Get-Date) - $process.StartTime).TotalMilliseconds
+        $kind = if ($name -like 'claude-review*') { 'review_ms' } elseif ($name -like 'claude-revise*') { 'revise_ms' } else { 'fix_ms' }
+        $timing[$kind] += $elapsed
+        # Until the first file edit: the investigation, before tests and fix are written.
+        if ($kind -eq 'fix_ms' -and (Test-Path "$out.first-edit")) {
+            try { $timing.investigate_ms = [int]([DateTime]::Parse((Get-Content -Raw "$out.first-edit").Trim()).ToUniversalTime() - $process.StartTime.ToUniversalTime()).TotalMilliseconds } catch { }
+        }
         if ($callState.timedOut) {
             & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
             Write-Step "Claude Code call '$name' stopped: its time ran out ($([Math]::Floor($seconds / 60)) min)"
@@ -711,7 +709,9 @@ function Invoke-TaskSteps($task) {
         $fixTimedOut = $callState.timedOut
         # A fix stopped half-way is not taken, even if it left a summary behind.
         $summary = if ($fixTimedOut) { $null } else { & $readSummary }
-        Send-Progress 'fix_done' @{ turns = [int]$meta.num_turns; timed_out = [bool]$fixTimedOut; summary = [bool]$summary }
+        $facts = @{ turns = [int]$meta.num_turns; timed_out = [bool]$fixTimedOut; summary = [bool]$summary; fix_ms = $timing.fix_ms }
+        if ($timing.investigate_ms -ge 0) { $facts.investigate_ms = $timing.investigate_ms }
+        Send-Progress 'fix_done' $facts
         # The second-pass review, as a scriptblock: the fixer's own summary file is moved out of
         # the worktree while it runs, so the reviewer judges the diff, not the fixer's account.
         $hiddenSummary = Join-Path $work 'visioniq-fix.under-review.json'
@@ -776,7 +776,7 @@ function Invoke-TaskSteps($task) {
         Remove-Item -Force -ErrorAction SilentlyContinue $tokenFile
         Pop-Location
     }
-    if ($review) { Send-Progress 'review_done' @{ verdict = "$($review.verdict)"; findings = @($review.findings).Count; revised = [bool]$review.revised } }
+    if ($review) { Send-Progress 'review_done' @{ verdict = "$($review.verdict)"; findings = @($review.findings).Count; revised = [bool]$review.revised; review_ms = $timing.review_ms; revise_ms = $timing.revise_ms } }
     $context = Get-AdoContext $ado $adoRead
     Remove-Item -Force -ErrorAction SilentlyContinue $summaryPath
     $machine = @{ os = 'windows'; architecture = (Limit ("$env:PROCESSOR_ARCHITECTURE".ToLower()) 40); toolchain = @{
@@ -849,6 +849,8 @@ function Invoke-TaskSteps($task) {
 
     # The referee: no AI from here on. Each test file's outcome is that of the test ids it names,
     # not of every case in the file (found in review).
+    # Every test run stops at the deadline minus the upload margin, so the result still arrives.
+    $stopAt = [int64]$task.deadline_epoch - 60 * $UploadMarginMinutes
     $redTree = Join-Path $work 'red'
     try {
         Write-Step 'referee: red (original code with the test files only)'
@@ -859,10 +861,12 @@ function Invoke-TaskSteps($task) {
             New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
             [IO.File]::WriteAllText($target, $test.content)
         }
-        $red = Invoke-Tests $redTree $testPaths 'red' $logs
+        $red = Invoke-Tests $redTree $testPaths 'red' $logs $stopAt
     } finally { Remove-Worktree $redTree }
     Write-Step 'referee: green (with the fix)'
-    $green = Invoke-Tests $fixTree $testPaths 'green' $logs
+    if (-not $red) { return & $fail 'The new tests on the original code (red) did not end before the task''s deadline and were stopped.' }
+    $green = Invoke-Tests $fixTree $testPaths 'green' $logs $stopAt
+    if (-not $green) { return & $fail 'The new tests with the fix (green) did not end before the task''s deadline and were stopped.' }
     # The exact cases the named test ids are (found in review: matching ids against the whole suite
     # let a short id such as "renders" hide another file's broken test).
     $ownKeys = @(); $unproved = @()
@@ -876,7 +880,7 @@ function Invoke-TaskSteps($task) {
         $test.green = @{ outcome = $after.outcome; signature = $after.signature; duration_ms = $green.ms; log = "fix-results/$run/logs/green.log" }
     }
     $ownKeys = @($ownKeys | Where-Object { $_ } | Select-Object -Unique)
-    Send-Progress 'red_green_done' @{ files = $tests.Count
+    Send-Progress 'red_green_done' @{ files = $tests.Count; red_ms = $red.ms; green_ms = $green.ms
         failed_before = @($tests | Where-Object { $_.red.outcome -ne 'PASS' }).Count
         passed_after = @($tests | Where-Object { $_.green.outcome -eq 'PASS' }).Count }
 
@@ -888,7 +892,6 @@ function Invoke-TaskSteps($task) {
     $runSuite = -not ($wantsQuality -and $review -and $review.verdict -ne 'ok')
     # Without the suite the fix still goes back, and the service rates it at best INCONCLUSIVE:
     # a result sent in time beats one that arrives after VisionIQ stopped waiting.
-    $stopAt = [int64]$task.deadline_epoch - 60 * $UploadMarginMinutes
     $suiteMissing = ''
     if ($runSuite) {
         Write-Step 'referee: full suite on the original code and with the fix'
@@ -905,12 +908,15 @@ function Invoke-TaskSteps($task) {
     }
     if ($suiteMissing) {
         Write-Step "referee: $suiteMissing"
-        Send-Progress 'suite_skipped' @{ reason = 'deadline' }
+        $facts = @{ reason = 'deadline'; base_reused = [bool]$script:baseSuite.reused }
+        if ($before) { $facts.base_ms = $before.ms }
+        Send-Progress 'suite_skipped' $facts
         $runSuite = $false
     } elseif ($runSuite) {
         $suite = Get-SuiteBreaks $before $after $ownKeys
         $broken = @($suite.broken); $already = @($suite.already); $suiteOutcome = $suite.outcome
-        Send-Progress 'suite_done' @{ outcome = "$suiteOutcome"; cases = $after.cases.Count; broken = $broken.Count; already_failing = $already.Count }
+        Send-Progress 'suite_done' @{ outcome = "$suiteOutcome"; cases = $after.cases.Count; broken = $broken.Count; already_failing = $already.Count
+            base_ms = $before.ms; base_reused = [bool]$script:baseSuite.reused; fix_suite_ms = $after.ms }
     } else {
         Write-Step "referee: whole suite not run, the review is '$($review.verdict)' and the service will hold the fix"
         Send-Progress 'suite_skipped' @{ review = "$($review.verdict)" }
@@ -1041,8 +1047,9 @@ while ($true) {
             [IO.File]::WriteAllText($file, (ConvertTo-ResultJson $result))
             Remove-Worktree (Join-Path $work 'fix')
         }
+        $sending = [Diagnostics.Stopwatch]::StartNew()
         if (-not (Send-Result $task.run_id)) { continue }
-        Send-Progress 'result_sent'
+        Send-Progress 'result_sent' @{ upload_ms = [int]$sending.ElapsedMilliseconds }
         $script:progressRun = $null
         Add-Content $done $name
         Write-Step "task $($task.run_id): result sent"

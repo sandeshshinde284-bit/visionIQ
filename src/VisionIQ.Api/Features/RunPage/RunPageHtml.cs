@@ -111,6 +111,7 @@ h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
 .tile .more{color:var(--soft);font-size:13px;overflow-wrap:anywhere}
 .tile.red{border-top-color:var(--red)}.tile.red .big{color:var(--red)}
 .tile.green{border-top-color:var(--green)}.tile.green .big{color:var(--green)}
+.tile.amber{border-top-color:var(--amber)}.tile.amber .big{color:var(--amber)}
 .tile.wait{border-top-color:var(--blue)}.tile.wait .big{color:var(--blue);animation:blink 1.4s ease-in-out infinite}
 .tile.flip{animation:flip .6s ease-out}
 @keyframes flip{0%{transform:perspective(600px) rotateX(88deg);opacity:.2}100%{transform:none;opacity:1}}
@@ -271,7 +272,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "machine_red_green_done": return "Referee: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
       case "machine_suite_started": return "Full test suite on the original and the fixed code (it takes a while)";
       case "machine_suite_done": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + (Number(f.already_failing) ? ", " + f.already_failing + " already failing before" : "") + ")";
-      case "machine_suite_skipped": return "Full test suite skipped: the review held the fix";
+      case "machine_suite_skipped": return f.reason === "deadline" ? "Full test suite not completed before the deadline: the fix is not verified" : "Full test suite skipped: the review held the fix";
       case "machine_ended": return "The developer machine ended without a fix (" + words(f.result) + ")";
       case "machine_result_sent": return "Result sent to VisionIQ";
       default: return null;
@@ -539,6 +540,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     var mFix = find(function (r) { return r.stage === "machine_fix_done"; });
     var mRef = find(function (r) { return r.stage === "machine_red_green_done"; });
     var mSuite = find(function (r) { return r.stage === "machine_suite_done"; });
+    // The suite did not finish in time: shown as incomplete, never as passed.
+    var cut = !mSuite && find(function (r) { return r.stage === "machine_suite_skipped" && (r.facts || {}).reason === "deadline"; });
     var picked = items.some(function (r) { return r.stage === "picked_up"; });
     var briefDone = latest.length > 0 || items.some(function (r) { return r.stage === "brief_comment_posted"; });
 
@@ -636,10 +639,11 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
       green ? (onMachine(green) ? "Reported by the developer machine's referee (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
-    tile(2, suite ? (suite.status === "done" ? "green" : "red") : "", suite ? words((suite.facts || {}).outcome) : held ? "Not run" : null,
+    tile(2, suite ? (suite.status === "done" ? "green" : "red") : cut ? "amber" : "", suite ? words((suite.facts || {}).outcome) : cut ? "Not completed" : held ? "Not run" : null,
       suite ? "Other tests" : "Other tests still pass",
       suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")
         + (Number((suite.facts || {}).already_failing) ? "; " + (suite.facts || {}).already_failing + " already failing before" : "")
+        : cut ? "The suite did not finish before the deadline, so nothing shows the rest of the project still works. The fix is not verified."
         : held ? "Not run: the fix was held, so the full suite was skipped." : null);
     tile(3, pull ? "green" : held ? "red" : "", pull ? "PR " + pull : held ? "Held" : end ? words((end.facts || {}).verdict) : null,
       pull ? "Draft pull request for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",

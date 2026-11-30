@@ -6,6 +6,10 @@ function Limit([string]$text, [int]$length) {
     if ($text.Length -le $length) { $text } else { $text.Substring(0, $length) }
 }
 
+# What a kept result of the suite on the original code holds; raised when that changes, so older
+# kept results are never reused (format 1 recorded wrong durations).
+$SuiteCacheFormat = 2
+
 # A whole number the task sets, within its bounds; the fallback when it names none or another.
 function Get-TaskSetting($value, [int]$min, [int]$max, [int]$fallback) {
     if ("$value" -match '^[0-9]{1,6}$' -and [int]"$value" -ge $min -and [int]"$value" -le $max) { return [int]"$value" }

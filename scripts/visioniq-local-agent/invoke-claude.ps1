@@ -29,5 +29,15 @@ Remove-Item -Force -ErrorAction SilentlyContinue $PromptFile
 # its time limit left no log of what it had done).
 $writer = [IO.StreamWriter]::new($OutFile, $false, [Text.UTF8Encoding]::new($false))
 $writer.AutoFlush = $true
-try { $prompt | & $Claude @arguments 2> $ErrFile | ForEach-Object { $writer.WriteLine("$_") } }
+# The time of the first file edit, so the agent can tell investigation from writing the change.
+$edit = @{ seen = $false }
+try {
+    $prompt | & $Claude @arguments 2> $ErrFile | ForEach-Object {
+        $writer.WriteLine("$_")
+        if (-not $edit.seen -and "$_" -match '"type":"tool_use"[^{}]*"name":"(Edit|MultiEdit|Write|NotebookEdit)"') {
+            $edit.seen = $true
+            [IO.File]::WriteAllText("$OutFile.first-edit", [DateTime]::UtcNow.ToString('o'))
+        }
+    }
+}
 finally { $writer.Dispose() }

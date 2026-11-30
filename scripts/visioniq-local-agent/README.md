@@ -136,16 +136,26 @@ parameters are used only for a task that names none:
 
 The suite on the original code starts beside Claude Code as soon as the code is fetched, and its
 result is kept in `<WorkRoot>\suite-cache`. It is reused only for the same repository, commit,
-test runner (`run-tests.ps1`) and toolchain (`dotnet`, `node` versions), within the reuse limit,
-and only when the kept report reads back with the number of cases recorded for it. A result the
+test runner (`run-tests.ps1`), toolchain (`dotnet`, `node` versions) and the runner's `VISIONIQ_*`
+settings (`VISIONIQ_DOTNET_TARGET`, `VISIONIQ_NODE_DIR`, `VISIONIQ_NODE_SCRIPT` and any other,
+which decide what runs), within the reuse limit, and only when the kept report reads back with the
+number of cases recorded for it. Results of an older format (`$SuiteCacheFormat`) are never reused. A result the
 runner could not produce is not kept; a kept result is written whole or not at all. Delete the
 folder to run it again. The comparison is the same as before: every case of the suite, with the
 fix against the original code.
 
-The suite stops at the task's deadline minus `-UploadMarginMinutes` (default 2), so the result
-still arrives in time. When the suite with the fix cannot finish by then (it is not started when
-the original code's run shows it would not), the fix is sent without the suite, with the reason
-among its gaps: VisionIQ then rates it at most INCONCLUSIVE, never VERIFIED.
+Every test run (red, green and both suites) is a process of its own that stops, with everything it
+started, at the task's deadline minus `-UploadMarginMinutes` (default 2), so the result still
+arrives in time. Red or green cut short means nothing is proven: the result is a failure. When the
+suite with the fix cannot finish by then (it is not started when the original code's run, by its
+own duration, shows it would not), the fix is sent without the suite, with the reason among its
+gaps: VisionIQ rates it at most INCONCLUSIVE, never VERIFIED, and the run page shows the suite as
+not completed.
+
+Each part's actual duration goes with the progress step that ends it: `fix_done` (`fix_ms`, and
+`investigate_ms` until Claude Code's first file edit), `review_done` (`review_ms`, `revise_ms`),
+`red_green_done` (`red_ms`, `green_ms`), `suite_done` or `suite_skipped` (`base_ms`, 0 when reused,
+`base_reused`, `fix_suite_ms`) and `result_sent` (`upload_ms`).
 
 Size the wait to the repository: the referee runs red, green and the suite with the fix after
 Claude Code; on a suite of several thousand tests that is about 15 minutes.

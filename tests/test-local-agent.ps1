@@ -414,7 +414,7 @@ Check ($service -match "MAX_FINDING_CHARS = $MaxFindingChars") 'the agent and th
 
 $agentScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1')
 Check ($agentScript -match '\[ValidateRange\(1, 3\)\]\[int\]\$MaxRevisions = 2') 'the fix may go back twice by default'
-Check ($agentScript -notmatch '\*> \$log' -and $agentScript -match '\[IO\.StreamWriter\]::new\(\$log, \$false, \[Text\.UTF8Encoding\]::new\(\$false\)\)' -and $agentScript -match '\$writer\.AutoFlush = \$true') 'test logs are written line by line as UTF-8'
+Check ($agentScript -notmatch '\*> \$log' -and $agentScript -match '-RedirectStandardOutput \$log' -and $agentScript -match '\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new') 'test logs are written as they come, as UTF-8'
 Check ($agentScript -match 'if \(\$SupervisorPid -and -not \(Get-Process -Id \$SupervisorPid') 'the agent ends when its supervisor has stopped'
 $supervisorScript = Get-Content -Raw (Join-Path $root 'scripts/visioniq-local-agent/start-agent.ps1')
 Check ($supervisorScript -match 'SupervisorPid = \$PID' -and $supervisorScript -match 'supervisor started \(process \$PID\)') 'the supervisor passes its process id and logs its start'
@@ -577,6 +577,7 @@ try {
     Set-Content -Path $runTests -Encoding UTF8 -Value @'
 param($Mode, $TestPaths, $Report)
 Write-Output "GITHUB_TOKEN=$env:VIQ_FAKE_TOKEN"
+Write-Output "Caf$([char]0xE9) > shows it"
 [Console]::Error.WriteLine("Authorization: Bearer $env:VIQ_FAKE_TOKEN")
 Set-Content -Path $Report -Value '<testsuites><testsuite><testcase classname="Screen" name="shows it"><failure message="expected true"/></testcase></testsuite></testsuites>'
 exit 1
@@ -585,7 +586,7 @@ exit 1
     $red = Invoke-Tests $tree @('screen.test.ts') 'red' $logs
     $redLog = Join-Path $logs 'red.log'
     $raw = [IO.File]::ReadAllBytes($redLog)
-    Check ($raw -notcontains 0 -and [Text.Encoding]::UTF8.GetString($raw) -match 'GITHUB_TOKEN=') 'the red log is written as UTF-8 text'
+    Check ($raw -notcontains 0 -and [Text.Encoding]::UTF8.GetString($raw) -match 'GITHUB_TOKEN=' -and [Text.Encoding]::UTF8.GetString($raw).Contains("Caf$([char]0xE9) >")) 'the red log is written as UTF-8 text, accents included'
     Check ($red.outcome -eq 'FAIL_DIFFERENT_SIGNATURE') 'the red run is read from its report'
     Protect-Log $redLog
     Check ([IO.File]::ReadAllText($redLog) -notmatch $env:VIQ_FAKE_TOKEN) 'a token in the red log is masked before upload'
@@ -601,8 +602,11 @@ exit 1
     try {
         Start-BaseSuite $suiteTask $work $suiteLogs
         Check ([bool]$script:baseSuite.run -and -not $script:baseSuite.reused) 'with nothing kept, the suite on the original code starts beside Claude Code'
+        # Collected well after it ended: its duration is still the run's own.
+        Start-Sleep -Seconds 8
         $first = Wait-BaseSuite $suiteTask $work $suiteLogs $later
         Check ($first.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and $first.cases.Count -eq 1) 'that run is read from its report'
+        Check ($first.ms -gt 0 -and $first.ms -lt 7000) "a run collected late keeps its own duration ($($first.ms) ms)"
         $key = Get-SuiteCacheKey $suiteTask
         Check ((Test-Path (Get-SuiteCachePath $key 'xml')) -and -not (Test-Path "$(Get-SuiteCachePath $key 'xml').tmp")) 'its result is kept for the setup'
         Start-BaseSuite $suiteTask $work $suiteLogs
@@ -618,15 +622,34 @@ exit 1
         Start-BaseSuite $suiteTask $work $suiteLogs
         Check (-not $script:baseSuite.reused) 'a kept report that does not match its record is not used'
         Stop-BaseSuite
+        # A kept result of an older format (wrong durations) is never reused.
+        $metaPath = Get-SuiteCachePath $key 'json'
+        Start-BaseSuite $suiteTask $work $suiteLogs
+        $null = Wait-BaseSuite $suiteTask $work $suiteLogs $later
+        Start-BaseSuite $suiteTask $work $suiteLogs
+        Check ($script:baseSuite.reused) 'a run that replaced a broken kept result is reused'
+        Stop-BaseSuite
+        $old = Get-Content -Raw $metaPath | ConvertFrom-Json
+        $old.format = 1
+        Set-Content -Path $metaPath -Value ($old | ConvertTo-Json)
+        Start-BaseSuite $suiteTask $work $suiteLogs
+        Check (-not $script:baseSuite.reused) 'a kept result of an older format is not reused'
+        Stop-BaseSuite
+        $env:VISIONIQ_DOTNET_TARGET = 'Other.Tests.csproj'
+        try { Check ((Get-SuiteCacheKey $suiteTask) -ne $key) 'another test selection has another key' }
+        finally { Remove-Item Env:VISIONIQ_DOTNET_TARGET -ErrorAction SilentlyContinue }
         $suiteTask.base_sha = 'def456'
         Check ((Get-SuiteCacheKey $suiteTask) -ne $key) 'another commit has another key'
-        # A run still going at the deadline is stopped and gives no result.
+        # Red or green still going at the deadline is stopped, with the processes it started.
         $slow = Join-Path $runDir 'slow-run-tests.ps1'
-        Set-Content -Path $slow -Value 'Start-Sleep -Seconds 60'
+        $childFile = Join-Path $runDir 'child.pid'
+        Set-Content -Path $slow -Value "`$child = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru; Set-Content -Path '$childFile' -Value `$child.Id; Start-Sleep -Seconds 120"
         $savedRunner = $runTests; $runTests = $slow
-        try { $stopped = Wait-TestRun (Start-TestRun $work 'slow' $suiteLogs) ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 2) }
+        try { $stopped = Invoke-Tests $work @('screen.test.ts') 'slow' $suiteLogs ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 6) }
         finally { $runTests = $savedRunner }
-        Check ($null -eq $stopped) 'a suite still running at the deadline is stopped'
+        Check ($null -eq $stopped) 'tests still running at the deadline are stopped'
+        $childId = if (Test-Path $childFile) { [int](Get-Content $childFile) } else { 0 }
+        Check ($childId -gt 0 -and -not (Get-Process -Id $childId -ErrorAction SilentlyContinue)) 'the processes those tests started are stopped too'
     } finally { Stop-BaseSuite; $WorkRoot = $savedWorkRoot }
 } finally {
     $runTests = $savedRunTests
