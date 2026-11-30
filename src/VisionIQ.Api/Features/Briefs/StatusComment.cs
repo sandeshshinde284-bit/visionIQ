@@ -100,15 +100,24 @@ public static class StatusCommentRenderer
         var defect = string.Equals(snapshot.TicketKind, "defect", StringComparison.Ordinal);
         var fixes = defect || snapshot.FixRunId is not null;
         var html = new StringBuilder();
-        html.Append("<h3>VisionIQ | ").Append(Encode(Headline(stage))).Append("</h3><hr>");
+        // Use native rich-text elements rather than a table, custom fonts or CSS layout:
+        // Azure DevOps controls the comment's typography and may remove inline styling.
+        html.Append("<p><strong>VisionIQ &middot; ").Append(Encode(Headline(stage))).Append("</strong></p>");
         html.Append("<p>").Append(Encode(Sentence(stage, fixes))).Append("</p>");
-        html.Append("<table><tr><th>Step</th><th>Status</th></tr>");
+        html.Append("<p>");
+        var first = true;
         foreach (var (step, status) in Steps(stage, fixes))
         {
-            html.Append("<tr><td>").Append(Encode(step)).Append("</td><td>").Append(Encode(status)).Append("</td></tr>");
+            if (!first)
+            {
+                html.Append("<br>");
+            }
+
+            html.Append("<strong>").Append(Encode(step)).Append("</strong> &mdash; ").Append(Encode(status));
+            first = false;
         }
 
-        html.Append("</table>");
+        html.Append("</p>");
         if (runPage is not null)
         {
             html.Append("<p><a href=\"").Append(Encode(runPage.AbsoluteUri)).Append("\">▶ Track live execution</a></p>");
@@ -125,7 +134,7 @@ public static class StatusCommentRenderer
             StatusStage.Started => "Analysis started",
             StatusStage.BriefPosted => "Brief posted",
             StatusStage.BriefFailed => "Brief not posted",
-            StatusStage.FixRunning => "Working on a fix",
+            StatusStage.FixRunning => "Fix in progress",
             StatusStage.DefectReproduced => "Defect reproduced",
             StatusStage.PullRequest => "Draft pull request ready for review",
             StatusStage.PullRequestFailed => "Pull request not opened",
@@ -141,11 +150,11 @@ public static class StatusCommentRenderer
             StatusStage.Started => "VisionIQ has picked up this " + (fixes ? "defect" : "ticket") +
                 " and started investigating the reported behaviour, relevant engineering history and source code.",
             StatusStage.BriefPosted => fixes
-                ? "The engineering brief is posted on this ticket. VisionIQ is now preparing a fix: a test that shows the defect, then a change that makes it pass."
+                ? "The engineering brief is posted on this ticket. Fix preparation is pending."
                 : "The engineering brief is posted on this ticket.",
             StatusStage.BriefFailed => "VisionIQ could not post the engineering brief for this ticket.",
-            StatusStage.FixRunning => "VisionIQ is working on a fix: a test that shows the defect, then a change that makes it pass.",
-            StatusStage.DefectReproduced => "A failing test now shows the defect. VisionIQ is writing the change that makes it pass.",
+            StatusStage.FixRunning => "VisionIQ is investigating the root cause, preparing a fix and checking the affected scenarios.",
+            StatusStage.DefectReproduced => "A failing test now shows the defect. Fix and verification are in progress.",
             StatusStage.PullRequest => stage.Detail is null
                 ? "A draft pull request is ready for an engineer to review; VisionIQ cannot approve or merge it."
                 : "Draft pull request " + stage.Detail + " is ready for an engineer to review; VisionIQ cannot approve or merge it.",
@@ -159,29 +168,30 @@ public static class StatusCommentRenderer
     private const string Working = "⏳ ";
     private const string Failed = "❌ ";
     private const string Skipped = "➖ ";
+    private const string Pending = "○ Pending";
 
-    // One row per step; a ticket without a fix shows the brief only.
+    // One line per step; a ticket without a fix shows the brief only.
     private static IEnumerable<(string Step, string Status)> Steps(StatusStage stage, bool fixes)
     {
         var (brief, fix, pullRequest) = stage.Kind switch
         {
-            StatusStage.Started => (Working + "In progress", "Waiting", "Waiting"),
-            StatusStage.BriefPosted => (Done + "Posted", Working + "In progress", "Waiting"),
+            StatusStage.Started => (Working + "In progress", Pending, Pending),
+            StatusStage.BriefPosted => (Done + "Posted", Pending, Pending),
             StatusStage.BriefFailed => (Failed + "Not posted", Skipped + "Not started", Skipped + "Not opened"),
             StatusStage.BriefFinished => (Skipped + "Not posted", Skipped + "Not started", Skipped + "Not opened"),
-            StatusStage.FixRunning => (Done + "Posted", Working + "In progress", "Waiting"),
-            StatusStage.DefectReproduced => (Done + "Posted", Working + "Defect reproduced, writing the change", "Waiting"),
-            StatusStage.PullRequest => (Done + "Posted", Done + "Change ready",Done + (stage.Detail is null ? "Draft opened" : "Draft " + stage.Detail)),
+            StatusStage.FixRunning => (Done + "Posted", Working + "In progress", Pending),
+            StatusStage.DefectReproduced => (Done + "Posted", Working + "Defect reproduced; checks in progress", Pending),
+            StatusStage.PullRequest => (Done + "Posted", Done + "Candidate prepared", Done + (stage.Detail is null ? "Draft opened" : "Draft " + stage.Detail)),
             StatusStage.PullRequestFailed => (Done + "Posted", Done + "Prepared", Failed + "Not opened"),
             StatusStage.FixFinished => (Done + "Posted", Done + "Finished", Skipped + "Not requested"),
-            _ => (Done + "Posted", Skipped + "Ended without a change", Skipped + "Not opened"),
+            _ => (Done + "Posted", Skipped + "Run ended", Skipped + "Not opened"),
         };
 
         yield return ("Engineering brief", brief);
         if (fixes)
         {
-            yield return ("Fix and tests", fix);
-            yield return ("Pull request", pullRequest);
+            yield return ("Fix and verification", fix);
+            yield return ("Draft pull request", pullRequest);
         }
     }
 
