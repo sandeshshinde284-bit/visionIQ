@@ -10,6 +10,27 @@ function Limit([string]$text, [int]$length) {
 # kept results are never reused (format 1 recorded wrong durations).
 $SuiteCacheFormat = 2
 
+# Why the service is sure to refuse the fix from red and green alone, or '' when it may take it.
+# The same rules as the service's check of the machine's claims (app/defect/pipeline.py): the main
+# test (the first added, else the first changed) and every added test fail a check on the original
+# code; every other changed test fails there; every test passes with the fix.
+function Get-RedGreenRefusal($tests) {
+    $all = @($tests | Where-Object { $_ })
+    if (-not $all) { return '' }
+    $added = @($all | Where-Object { $_.change -eq 'added' })
+    $main = if ($added) { $added[0] } else { $all[0] }
+    foreach ($test in $all) {
+        $red = "$($test.red.outcome)"
+        if ([object]::ReferenceEquals($test, $main) -or $test.change -eq 'added') {
+            if ($red -ne 'FAIL_TARGET_SIGNATURE') { return "the test $($test.path) did not fail on the original code because of the defect ($red)" }
+        } elseif ($red -notin 'FAIL_TARGET_SIGNATURE', 'FAIL_DIFFERENT_SIGNATURE') {
+            return "the changed test $($test.path) did not fail on the original code ($red)"
+        }
+        if ("$($test.green.outcome)" -ne 'PASS') { return "the test $($test.path) does not pass with the fix ($($test.green.outcome))" }
+    }
+    return ''
+}
+
 # A whole number the task sets, within its bounds; the fallback when it names none or another.
 function Get-TaskSetting($value, [int]$min, [int]$max, [int]$fallback) {
     if ("$value" -match '^[0-9]{1,6}$' -and [int]"$value" -ge $min -and [int]"$value" -le $max) { return [int]"$value" }

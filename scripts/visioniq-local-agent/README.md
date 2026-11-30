@@ -251,7 +251,10 @@ finds problems, the fix goes back to the same session with them, at most `DEFECT
 (default 2), and is reviewed again each time; the revision is told to make the proposed change, and
 never to answer a finding with an always-true condition, a deleted check or a test that cannot
 fail. When it still has concerns the whole suite is not run: the fix is held anyway, and the
-referee's time is saved.
+referee's time is saved. Nor is it run when red and green already rule the fix out by the
+service's own rules (the main test and every added test fail a check on the original code, every
+other changed test fails there, every test passes with the fix): the service refuses such a fix
+whatever the suite says. A fix that may be taken always gets the whole suite.
 
 For each confirmed rule the referee (no AI) records how its test ran on the original code and with
 the fix: `PASS`, `FAIL`, `SKIPPED`, `NOT_RUN`, or `ERROR` (it passed, but the test run exited with

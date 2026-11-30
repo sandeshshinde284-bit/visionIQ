@@ -890,6 +890,9 @@ function Invoke-TaskSteps($task) {
     # A fix the service is sure to hold (its review not clean) does not get the whole suite, about
     # 22 minutes on a large repository (found in review): the result goes back without it.
     $runSuite = -not ($wantsQuality -and $review -and $review.verdict -ne 'ok')
+    # Nor does a fix red and green already rule out: the service refuses it whatever the suite says.
+    $refused = Get-RedGreenRefusal $tests
+    if ($refused) { $runSuite = $false }
     # Without the suite the fix still goes back, and the service rates it at best INCONCLUSIVE:
     # a result sent in time beats one that arrives after VisionIQ stopped waiting.
     $suiteMissing = ''
@@ -917,6 +920,10 @@ function Invoke-TaskSteps($task) {
         $broken = @($suite.broken); $already = @($suite.already); $suiteOutcome = $suite.outcome
         Send-Progress 'suite_done' @{ outcome = "$suiteOutcome"; cases = $after.cases.Count; broken = $broken.Count; already_failing = $already.Count
             base_ms = $before.ms; base_reused = [bool]$script:baseSuite.reused; fix_suite_ms = $after.ms }
+    } elseif ($refused) {
+        Write-Step "referee: whole suite not run: $refused"
+        Send-Progress 'suite_skipped' @{ reason = 'red_green' }
+        Stop-BaseSuite
     } else {
         Write-Step "referee: whole suite not run, the review is '$($review.verdict)' and the service will hold the fix"
         Send-Progress 'suite_skipped' @{ review = "$($review.verdict)" }
@@ -932,6 +939,7 @@ function Invoke-TaskSteps($task) {
     $warning = @()
     if ($unproved) { $warning += Limit "Expected to fail on the original code but passed, so this may not be reproduced: $($unproved -join '; ')" 600 }
     if ($suiteMissing) { $warning += Limit $suiteMissing 600 }
+    if ($refused) { $warning += Limit "The full suite was not run: $refused, so the fix is not taken." 600 }
     $result.uncovered = @(@($warning) + @($summary.uncovered | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 }) | Select-Object -First 6)
     if ($wantsQuality) {
         # The behaviours the fix keeps and the second-pass review; the cloud shows gaps on the PR.

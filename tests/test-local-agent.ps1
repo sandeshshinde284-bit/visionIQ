@@ -552,6 +552,19 @@ try {
     Check ((Get-Prompt $olderBase $false) -match 'PR 4242') 'one it has is listed'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history; $repo = $root }
 
+# The suite is not run for a fix red and green already rule out, by the service's own rules.
+$proven = { param($change, $red, $green, $path = 'a.test.ts') [ordered]@{ path = $path; change = $change; red = @{ outcome = $red }; green = @{ outcome = $green } } }
+Check ((Get-RedGreenRefusal @((& $proven 'added' 'FAIL_TARGET_SIGNATURE' 'PASS'), (& $proven 'modified' 'FAIL_DIFFERENT_SIGNATURE' 'PASS' 'b.test.ts'))) -eq '') 'a proven fix gets the suite'
+Check ((Get-RedGreenRefusal @(& $proven 'added' 'PASS' 'PASS')) -match 'did not fail') 'a new test that passes on the original code rules the fix out'
+Check ((Get-RedGreenRefusal @(& $proven 'added' 'FAIL_DIFFERENT_SIGNATURE' 'PASS')) -match 'did not fail') 'so does one that fails for another reason'
+Check ((Get-RedGreenRefusal @(& $proven 'added' 'INCONCLUSIVE' 'PASS')) -match 'did not fail') 'or whose red is inconclusive'
+Check ((Get-RedGreenRefusal @(& $proven 'added' 'FAIL_TARGET_SIGNATURE' 'FAIL_DIFFERENT_SIGNATURE')) -match 'does not pass') 'a test still failing with the fix rules it out'
+Check ((Get-RedGreenRefusal @((& $proven 'added' 'FAIL_TARGET_SIGNATURE' 'PASS'), (& $proven 'added' 'PASS' 'PASS' 'b.test.ts'))) -match 'b\.test\.ts') 'every added test must fail on the original code'
+Check ((Get-RedGreenRefusal @((& $proven 'modified' 'FAIL_DIFFERENT_SIGNATURE' 'PASS'))) -match 'did not fail') 'with no added test, the first changed test is the main one'
+Check ((Get-RedGreenRefusal @((& $proven 'added' 'FAIL_TARGET_SIGNATURE' 'PASS'), (& $proven 'modified' 'PASS' 'PASS' 'b.test.ts'))) -match 'changed test b\.test\.ts') 'another changed test must fail on the original code'
+$pipeline = Get-Content -Raw (Join-Path $root 'src/VisionIQ.Intelligence/app/defect/pipeline.py')
+Check ($pipeline -match 'primary = \(added or modified\)\[0\]' -and $pipeline -match 'primary\.red\.outcome != "FAIL_TARGET_SIGNATURE"' -and $pipeline -match 'primary\.green\.outcome != "PASS"' -and $pipeline -match 'test\.red\.outcome != "FAIL_TARGET_SIGNATURE" or test\.green\.outcome != "PASS"' -and $pipeline -match 'test\.red\.outcome not in _FAILED or test\.green\.outcome != "PASS"' -and $pipeline -match '_FAILED: tuple\[Outcome, \.\.\.\] = \("FAIL_TARGET_SIGNATURE", "FAIL_DIFFERENT_SIGNATURE"\)') 'the agent and the service refuse the same red and green'
+
 # The service's settings in the task, within bounds; the parameter otherwise.
 Check ((Get-TaskSetting 30 5 240 45) -eq 30) 'a setting the task names is used'
 Check ((Get-TaskSetting $null 5 240 45) -eq 45 -and (Get-TaskSetting 'x' 5 240 45) -eq 45) 'one it does not name falls back'

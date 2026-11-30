@@ -272,7 +272,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "machine_red_green_done": return "Referee: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
       case "machine_suite_started": return "Full test suite on the original and the fixed code (it takes a while)";
       case "machine_suite_done": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + (Number(f.already_failing) ? ", " + f.already_failing + " already failing before" : "") + ")";
-      case "machine_suite_skipped": return f.reason === "deadline" ? "Full test suite not completed before the deadline: the fix is not verified" : "Full test suite skipped: the review held the fix";
+      case "machine_suite_skipped": return f.reason === "deadline" ? "Full test suite not completed before the deadline: the fix is not verified"
+        : f.reason === "red_green" ? "Full test suite skipped: the new tests did not prove the fix" : "Full test suite skipped: the review held the fix";
       case "machine_ended": return "The developer machine ended without a fix (" + words(f.result) + ")";
       case "machine_result_sent": return "Result sent to VisionIQ";
       default: return null;
@@ -542,6 +543,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     var mSuite = find(function (r) { return r.stage === "machine_suite_done"; });
     // The suite did not finish in time: shown as incomplete, never as passed.
     var cut = !mSuite && find(function (r) { return r.stage === "machine_suite_skipped" && (r.facts || {}).reason === "deadline"; });
+    var unproven = !mSuite && find(function (r) { return r.stage === "machine_suite_skipped" && (r.facts || {}).reason === "red_green"; });
     var picked = items.some(function (r) { return r.stage === "picked_up"; });
     var briefDone = latest.length > 0 || items.some(function (r) { return r.stage === "brief_comment_posted"; });
 
@@ -639,11 +641,12 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
       green ? (onMachine(green) ? "Reported by the developer machine's referee (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
-    tile(2, suite ? (suite.status === "done" ? "green" : "red") : cut ? "amber" : "", suite ? words((suite.facts || {}).outcome) : cut ? "Not completed" : held ? "Not run" : null,
+    tile(2, suite ? (suite.status === "done" ? "green" : "red") : cut ? "amber" : "", suite ? words((suite.facts || {}).outcome) : cut ? "Not completed" : held || unproven ? "Not run" : null,
       suite ? "Other tests" : "Other tests still pass",
       suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")
         + (Number((suite.facts || {}).already_failing) ? "; " + (suite.facts || {}).already_failing + " already failing before" : "")
         : cut ? "The suite did not finish before the deadline, so nothing shows the rest of the project still works. The fix is not verified."
+        : unproven ? "Not run: the new tests did not prove the fix, so it cannot be taken."
         : held ? "Not run: the fix was held, so the full suite was skipped." : null);
     tile(3, pull ? "green" : held ? "red" : "", pull ? "PR " + pull : held ? "Held" : end ? words((end.facts || {}).verdict) : null,
       pull ? "Draft pull request for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
