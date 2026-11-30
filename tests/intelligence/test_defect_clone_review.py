@@ -159,7 +159,13 @@ def service_configuration(**overrides) -> SimpleNamespace:
         "defect_local_model_standard": "sonnet-x",
         "defect_local_model_complex": "opus-x",
         "defect_local_max_turns": 55,
-        "defect_local_review_model": "review-x",
+        "defect_local_review_model_simple": "review-haiku",
+        "defect_local_review_model_standard": "review-sonnet",
+        "defect_local_review_model_complex": "review-opus",
+        "defect_local_referee_reserve_minutes": 33,
+        "defect_local_max_revisions": 3,
+        "defect_local_review_max_turns": 21,
+        "defect_local_baseline_reuse_hours": 12,
         "report_bucket": "some-reports-bucket",
         "report_prefix": "visioniq-reports",
         "llm_data_classification": "RESTRICTED",
@@ -177,6 +183,9 @@ def test_every_fix_setting_comes_from_the_service_configuration(tmp_path: Path) 
     assert built.repo_cache_dir == Path("/var/cache/visioniq")
     assert built.model_selection == "by_complexity"
     assert built.local_models == {"simple": "haiku", "standard": "sonnet-x", "complex": "opus-x"}
+    assert built.local_review_models == {
+        "simple": "review-haiku", "standard": "review-sonnet", "complex": "review-opus"
+    }
     # A field added to FixSettings later must be wired here too: with distinctive values, none
     # may still hold its default (work_dir and artifact_dir have none).
     defaults = {f.name: f.default for f in dataclasses.fields(FixSettings)}

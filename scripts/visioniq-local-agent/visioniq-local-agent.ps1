@@ -53,6 +53,12 @@ param(
     [int]$RefereeReserveMinutes = 45,
     # How many times a fix goes back to Claude Code with the second-pass review's findings.
     [ValidateRange(1, 3)][int]$MaxRevisions = 2,
+    # Fallbacks for a task that names none: the second-pass review's turn budget, and how many
+    # hours a kept result of the suite on the original code is reused (0: never).
+    [int]$ReviewMaxTurns = 30,
+    [int]$BaselineReuseHours = 168,
+    # Minutes kept before the task's deadline to send the result.
+    [int]$UploadMarginMinutes = 2,
     # Minutes between heartbeats in the bucket, so the cloud can tell no agent is listening.
     [int]$HeartbeatMinutes = 5,
     # Set by start-agent.ps1: the agent ends at its next poll once that process is gone.
@@ -260,82 +266,133 @@ function ConvertTo-TestRun([string]$report, [int]$code, [int]$ms, [string]$log) 
     return @{ outcome = $outcome; cases = $cases; ms = $ms; log = $log }
 }
 
-# The suite on the original code, kept per repository and commit: every run on that commit gets
-# the same answer, so it runs once.
-function Get-SuiteCachePath($task, [string]$extension) {
-    $name = ("$($task.repository.id)" -replace '[^A-Za-z0-9._-]', '_') + '-' + ("$($task.base_sha)" -replace '[^0-9a-fA-F]', '')
-    Join-Path (Join-Path $WorkRoot 'suite-cache') "$name.$extension"
+# Runs the suite in a tree as a separate process, so it can run beside Claude Code or be stopped
+# at the deadline.
+function Start-TestRun([string]$tree, [string]$label, [string]$logs) {
+    $report = Join-Path $logs "$label.xml"; $log = Join-Path $logs "$label.log"
+    Remove-Item -Force -ErrorAction SilentlyContinue $report, $log, "$log.err.log"
+    $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$runTests`"", '-Mode', 'suite', '-Report', "..\logs\$label.xml") `
+        -WorkingDirectory $tree -RedirectStandardOutput $log -RedirectStandardError "$log.err.log" -WindowStyle Hidden -PassThru
+    $null = $process.Handle
+    return @{ process = $process; report = $report; log = $log; watch = [Diagnostics.Stopwatch]::StartNew() }
 }
 
-# Starts the suite on the original code in its own worktree while Claude Code works, unless a
-# result for the commit is kept. Sets $script:baseSuite.
+# The run's result once it ends; $null when it is still running at $stopAt (it is then stopped).
+function Wait-TestRun($testRun, [int64]$stopAt) {
+    $seconds = $stopAt - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if (-not $testRun.process.WaitForExit([int]([Math]::Max(0, [Math]::Min($seconds, 86400)) * 1000))) {
+        Stop-TestRun $testRun
+        return $null
+    }
+    return ConvertTo-TestRun $testRun.report $testRun.process.ExitCode ([int]$testRun.watch.ElapsedMilliseconds) $testRun.log
+}
+
+function Stop-TestRun($testRun) {
+    if ($testRun -and $testRun.process -and -not $testRun.process.HasExited) {
+        try { & taskkill.exe /PID $testRun.process.Id /T /F 2>&1 | Out-Null } catch { }
+    }
+}
+
+# The suite on the original code is kept per repository, commit, test runner and toolchain:
+# any of them changing gives another key, so a kept result is only reused for the same setup.
+function Get-SuiteCacheKey($task) {
+    $setup = @((Get-FileHash -Algorithm SHA256 $runTests).Hash, ((& dotnet --version 2>$null) -join ''), ((& node --version 2>$null) -join '')) -join '|'
+    $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($setup))).Replace('-', '').Substring(0, 12).ToLower()
+    $repository = "$($task.repository.id)" -replace '[^A-Za-z0-9._-]', '_'
+    $sha = "$($task.base_sha)" -replace '[^0-9a-fA-F]', ''
+    return "$repository-$sha-$hash"
+}
+
+function Get-SuiteCachePath([string]$key, [string]$extension) {
+    Join-Path (Join-Path $WorkRoot 'suite-cache') "$key.$extension"
+}
+
+# Starts the suite on the original code beside Claude Code, unless a kept result for the same
+# setup is younger than the task's reuse limit. Sets $script:baseSuite.
 function Start-BaseSuite($task, [string]$work, [string]$logs) {
+    $hours = Get-TaskSetting $task.agent.baseline_reuse_hours 0 8760 $BaselineReuseHours
+    $key = try { Get-SuiteCacheKey $task } catch { '' }
+    $script:baseSuite = @{ key = $key; hours = $hours; reused = $false; estimate_ms = 0 }
     $report = Join-Path $logs 'suite-base.xml'; $log = Join-Path $logs 'suite-base.log'
-    Remove-Item -Force -ErrorAction SilentlyContinue $report, $log, "$log.err.log"
-    $kept = Get-SuiteCachePath $task 'xml'; $keptMeta = Get-SuiteCachePath $task 'json'
-    if ((Test-Path $kept) -and (Test-Path $keptMeta)) {
+    $kept = Get-SuiteCachePath $key 'xml'; $keptMeta = Get-SuiteCachePath $key 'json'
+    if ($key -and $hours -gt 0 -and (Test-Path $kept) -and (Test-Path $keptMeta)) {
         try {
             $meta = Get-Content -Raw -Encoding UTF8 $keptMeta | ConvertFrom-Json
-            Copy-Item -Force $kept $report
-            [IO.File]::WriteAllText($log, "Suite on the original code reused: run $($meta.run) at $($meta.at) on commit $($task.base_sha).", [Text.UTF8Encoding]::new($false))
-            $script:baseSuite = @{ done = (ConvertTo-TestRun $report ([int]$meta.code) 0 $log); reused = $true }
-            Write-Step "suite on the original code: reused the result of $($meta.at)"
-            return
+            $age = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse("$($meta.at)")).TotalHours
+            if ($age -le $hours) {
+                Copy-Item -Force $kept $report
+                $done = ConvertTo-TestRun $report ([int]$meta.code) 0 $log
+                # A kept report that does not read back as it was written is not used.
+                if ($done.outcome -ne 'ENVIRONMENT_ERROR' -and $done.cases.Count -eq [int]$meta.cases) {
+                    [IO.File]::WriteAllText($log, "Suite on the original code reused: run $($meta.run) at $($meta.at) on commit $($task.base_sha).", [Text.UTF8Encoding]::new($false))
+                    $script:baseSuite.done = $done; $script:baseSuite.reused = $true; $script:baseSuite.estimate_ms = [int]$meta.ms
+                    Write-Step "suite on the original code: reused the result of $($meta.at)"
+                    return
+                }
+                Write-Step 'suite on the original code: the kept result does not match its record; running it again'
+            }
         } catch { Write-Step "suite on the original code: the kept result could not be read ($($_.Exception.Message))" }
+        Remove-Item -Force -ErrorAction SilentlyContinue $report
     }
     $tree = Join-Path $work 'base'
     try {
         New-Worktree $tree $task.base_sha
-        $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
-            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$runTests`"", '-Mode', 'suite', '-Report', '..\logs\suite-base.xml') `
-            -WorkingDirectory $tree -RedirectStandardOutput $log -RedirectStandardError "$log.err.log" -WindowStyle Hidden -PassThru
-        $null = $process.Handle
-        $script:baseSuite = @{ process = $process; tree = $tree; report = $report; log = $log; watch = [Diagnostics.Stopwatch]::StartNew(); reused = $false }
-        Write-Step 'suite on the original code: started in the background'
+        $script:baseSuite.run = Start-TestRun $tree 'suite-base' $logs
+        $script:baseSuite.tree = $tree
+        Write-Step 'suite on the original code: started beside Claude Code'
     } catch {
-        Write-Step "suite on the original code: not started in the background ($($_.Exception.Message))"
+        Write-Step "suite on the original code: not started beside Claude Code ($($_.Exception.Message))"
         Remove-Worktree $tree
     }
 }
 
-# The original code's suite result: the kept one, the background run once it ends (by the
-# deadline), or a run now. $null when the deadline passed first.
-function Wait-BaseSuite($task, [string]$work, [string]$logs) {
+# The original code's suite result: the kept one, the run started beside Claude Code once it ends,
+# or a run now. $null when it does not end by $stopAt.
+function Wait-BaseSuite($task, [string]$work, [string]$logs, [int64]$stopAt) {
     $suite = $script:baseSuite
-    if ($suite -and $suite.done) { return $suite.done }
-    if ($suite -and $suite.process) {
-        $seconds = [int64]$task.deadline_epoch - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        if (-not $suite.process.WaitForExit([int]([Math]::Max(0, [Math]::Min($seconds, 86400)) * 1000))) { Stop-BaseSuite; return $null }
-        $done = ConvertTo-TestRun $suite.report $suite.process.ExitCode ([int]$suite.watch.ElapsedMilliseconds) $suite.log
-        Remove-Worktree $suite.tree
-    } else {
-        $tree = Join-Path $work 'base'
-        try {
+    if (-not $suite) { $suite = @{ key = ''; hours = 0 }; $script:baseSuite = $suite }
+    if ($suite.done) { return $suite.done }
+    $tree = if ($suite.tree) { $suite.tree } else { Join-Path $work 'base' }
+    try {
+        if (-not $suite.run) {
             New-Worktree $tree $task.base_sha
-            $done = Invoke-Tests $tree @() 'suite-base' $logs
-        } finally { Remove-Worktree $tree }
-    }
-    $script:baseSuite = @{ done = $done; reused = $false }
-    # A run that could not run the suite is not kept.
-    if ($done.outcome -ne 'ENVIRONMENT_ERROR') {
-        try {
-            $kept = Get-SuiteCachePath $task 'xml'
-            New-Item -ItemType Directory -Force -Path (Split-Path $kept -Parent) | Out-Null
-            Copy-Item -Force (Join-Path $logs 'suite-base.xml') $kept
-            $meta = @{ run = "$($task.run_id)"; at = (Get-Date).ToUniversalTime().ToString('o'); code = $(if ($done.outcome -eq 'PASS') { 0 } else { 1 }) }
-            [IO.File]::WriteAllText((Get-SuiteCachePath $task 'json'), ($meta | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
-        } catch { Write-Step "suite on the original code: not kept ($($_.Exception.Message))" }
-    }
+            $suite.run = Start-TestRun $tree 'suite-base' $logs
+        }
+        $done = Wait-TestRun $suite.run $stopAt
+    } finally { Remove-Worktree $tree; $suite.run = $null; $suite.tree = $null }
+    if (-not $done) { return $null }
+    $suite.done = $done; $suite.estimate_ms = $done.ms
+    if ($suite.key -and $suite.hours -gt 0 -and $done.outcome -ne 'ENVIRONMENT_ERROR') { Save-BaseSuite $task $suite.key $suite.hours $done }
     return $done
 }
 
-# Stops a background suite still running, with every process it started.
+# Keeps a finished run of the original code's suite. Written to a temporary name and moved, so
+# a stopped agent never leaves half a file; results past the reuse limit are removed.
+function Save-BaseSuite($task, [string]$key, [int]$hours, $done) {
+    try {
+        $folder = Split-Path (Get-SuiteCachePath $key 'xml') -Parent
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Get-ChildItem $folder -File | Where-Object { $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-$hours) } | Remove-Item -Force -ErrorAction SilentlyContinue
+        $meta = [ordered]@{ run = "$($task.run_id)"; at = (Get-Date).ToUniversalTime().ToString('o'); cases = $done.cases.Count; ms = $done.ms
+            code = $(if ($done.outcome -eq 'PASS') { 0 } else { 1 }) }
+        foreach ($item in @(@{ ext = 'xml'; from = (Join-Path (Split-Path $done.log -Parent) 'suite-base.xml') }, @{ ext = 'json' })) {
+            $target = Get-SuiteCachePath $key $item.ext
+            $temporary = "$target.tmp"
+            if ($item.from) { Copy-Item -Force $item.from $temporary }
+            else { [IO.File]::WriteAllText($temporary, ($meta | ConvertTo-Json), [Text.UTF8Encoding]::new($false)) }
+            Move-Item -Force $temporary $target
+        }
+    } catch { Write-Step "suite on the original code: not kept ($($_.Exception.Message))" }
+}
+
+# Stops a suite still running beside Claude Code, with every process it started.
 function Stop-BaseSuite {
     $suite = $script:baseSuite
     $script:baseSuite = $null
-    if (-not $suite -or -not $suite.process) { return }
-    if (-not $suite.process.HasExited) { try { & taskkill.exe /PID $suite.process.Id /T /F 2>&1 | Out-Null } catch { } }
-    Remove-Worktree $suite.tree
+    if (-not $suite -or -not $suite.run) { return }
+    Stop-TestRun $suite.run
+    if ($suite.tree) { Remove-Worktree $suite.tree }
 }
 
 function New-Worktree([string]$path, [string]$sha) {
@@ -573,6 +630,10 @@ function Invoke-TaskSteps($task) {
     # The review only reads and judges the change: the task may name a lighter model for it.
     $reviewModel = if ("$($task.agent.review_model)" -match '^[A-Za-z0-9._-]{1,80}$') { "$($task.agent.review_model)" } else { $chosen }
     $turns = if ("$($task.agent.max_turns)" -match '^[0-9]{1,3}$' -and [int]$task.agent.max_turns -gt 0) { [int]$task.agent.max_turns } else { $MaxTurns }
+    # The service's limits for this run; the parameters only for a task that names none.
+    $reserveMinutes = Get-TaskSetting $task.agent.referee_reserve_minutes 5 240 $RefereeReserveMinutes
+    $revisionRounds = Get-TaskSetting $task.agent.max_revisions 1 3 $MaxRevisions
+    $reviewTurns = Get-TaskSetting $task.agent.review_max_turns 5 100 $ReviewMaxTurns
     # Read-only Azure DevOps access, when this machine has the token and the ticket names its
     # organization. Neither the configuration file nor Claude Code's environment holds the token:
     # ado-mcp.cmd decrypts it for the MCP server alone (see New-AdoMcpConfig).
@@ -599,7 +660,7 @@ function Invoke-TaskSteps($task) {
     # The review and the revision run only while the referee still has its time (found in
     # review: they could use it up, and the suite then never ran).
     $minutesLeft = { [Math]::Floor(([int64]$task.deadline_epoch - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) / 60) }
-    $timeForMore = { (& $minutesLeft) -gt $RefereeReserveMinutes }
+    $timeForMore = { (& $minutesLeft) -gt $reserveMinutes }
     # One Claude Code call in the worktree, kept in logs/<name>.json. The fix and its revision are
     # streamed, so the tools Claude Code really called are counted; the review is not.
     $adoRead = @{ ok = @{}; failed = @{}; items = @() }  # the fix and revision calls, merged
@@ -612,7 +673,7 @@ function Invoke-TaskSteps($task) {
         if ($resume) { $arguments += @('--resume', $resume) }
         # A hard limit: the call is stopped, with everything it started, when it would eat into the
         # referee's time (found in review: the reserve was only checked before a call began).
-        $seconds = [int64]$task.deadline_epoch - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 60 * $RefereeReserveMinutes
+        $seconds = [int64]$task.deadline_epoch - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 60 * $reserveMinutes
         if ($seconds -lt 60) { $callState.timedOut = $true; Write-Step "Claude Code call '$name' not started: no time left before the referee"; return $null }
         # The MCP server's helper deletes the token file as soon as it has read it: written again
         # for each call, it exists only while the server starts.
@@ -657,7 +718,7 @@ function Invoke-TaskSteps($task) {
         $reviewOnce = {
             param([string]$name)
             Move-Item -Force -LiteralPath $summaryPath -Destination $hiddenSummary -ErrorAction SilentlyContinue
-            try { & $callClaude (Get-ReviewPrompt $task $ado $summary) 30 $reviewTools $reviewDeny $name '' $false $reviewModel }
+            try { & $callClaude (Get-ReviewPrompt $task $ado $summary) $reviewTurns $reviewTools $reviewDeny $name '' $false $reviewModel }
             finally { if (Test-Path $hiddenSummary) { Move-Item -Force -LiteralPath $hiddenSummary -Destination $summaryPath } }
         }
         # Only a task that asks for the fix-quality policy gets the review (and the new result
@@ -679,10 +740,10 @@ function Invoke-TaskSteps($task) {
                     # Not sent back: the problems stay open and the cloud holds the fix.
                     $review = [ordered]@{ verdict = 'concerns'; findings = @($first.findings); revised = $false }
                 } else {
-                    # Up to $MaxRevisions rounds of revise and review, while time allows.
+                    # Up to $revisionRounds rounds of revise and review, while time allows.
                     $open = $first
-                    for ($round = 1; $round -le $MaxRevisions; $round++) {
-                        Write-Step "review found $($open.findings.Count) problem(s): back to the fix (round $round of $MaxRevisions)"
+                    for ($round = 1; $round -le $revisionRounds; $round++) {
+                        Write-Step "review found $($open.findings.Count) problem(s): back to the fix (round $round of $revisionRounds)"
                         Send-Progress 'revise_started' @{ round = $round; findings = @($open.findings).Count }
                         $suffix = if ($round -eq 1) { '' } else { "-$round" }
                         $null = & $callClaude (Get-RevisePrompt $open.findings $round) ([Math]::Min($turns, 40)) $fixTools $deny "claude-revise$suffix" "$($meta.session_id)" $true
@@ -729,7 +790,7 @@ function Invoke-TaskSteps($task) {
     if (-not $summary -or $summary.status -eq 'not_reproduced') {
         $result.status = if ($summary) { 'not_reproduced' } else { 'failed' }
         $result.detail = if ($summary) { Limit ([string]$summary.detail) 2000 }
-            elseif ($fixTimedOut) { 'Claude Code ran out of time before the referee''s reserve (-RefereeReserveMinutes) and was stopped.' }
+            elseif ($fixTimedOut) { 'Claude Code ran out of time before the referee''s reserve ($reserveMinutes minutes) and was stopped.' }
             else { 'Claude Code ended without a summary.' }
         return $result
     }
@@ -825,12 +886,28 @@ function Invoke-TaskSteps($task) {
     # A fix the service is sure to hold (its review not clean) does not get the whole suite, about
     # 22 minutes on a large repository (found in review): the result goes back without it.
     $runSuite = -not ($wantsQuality -and $review -and $review.verdict -ne 'ok')
+    # Without the suite the fix still goes back, and the service rates it at best INCONCLUSIVE:
+    # a result sent in time beats one that arrives after VisionIQ stopped waiting.
+    $stopAt = [int64]$task.deadline_epoch - 60 * $UploadMarginMinutes
+    $suiteMissing = ''
     if ($runSuite) {
         Write-Step 'referee: full suite on the original code and with the fix'
         Send-Progress 'suite_started' @{ base_reused = [bool]($script:baseSuite -and $script:baseSuite.reused) }
-        $before = Wait-BaseSuite $task $work $logs
-        if (-not $before) { return & $fail 'The task''s deadline passed before the suite on the original code ended; VisionIQ no longer waits for it.' }
-        $after = Invoke-Tests $fixTree @() 'suite-fix' $logs
+        $before = Wait-BaseSuite $task $work $logs $stopAt
+        $secondsLeft = $stopAt - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $needed = [int]($script:baseSuite.estimate_ms / 1000)
+        if (-not $before) { $suiteMissing = 'The suite on the original code did not end before the task''s deadline, so the suite was not compared.' }
+        elseif ($needed -gt $secondsLeft) { $suiteMissing = "The suite with the fix was not run: it needs about $([Math]::Ceiling($needed / 60)) minutes and $([Math]::Max(0, [Math]::Floor($secondsLeft / 60))) were left before the task's deadline." }
+        else {
+            $after = Wait-TestRun (Start-TestRun $fixTree 'suite-fix' $logs) $stopAt
+            if (-not $after) { $suiteMissing = 'The suite with the fix did not end before the task''s deadline and was stopped.' }
+        }
+    }
+    if ($suiteMissing) {
+        Write-Step "referee: $suiteMissing"
+        Send-Progress 'suite_skipped' @{ reason = 'deadline' }
+        $runSuite = $false
+    } elseif ($runSuite) {
         $suite = Get-SuiteBreaks $before $after $ownKeys
         $broken = @($suite.broken); $already = @($suite.already); $suiteOutcome = $suite.outcome
         Send-Progress 'suite_done' @{ outcome = "$suiteOutcome"; cases = $after.cases.Count; broken = $broken.Count; already_failing = $already.Count }
@@ -846,7 +923,9 @@ function Invoke-TaskSteps($task) {
     $result.changes = $changes
     $result.scenarios = @($summary.scenarios | Where-Object { $_ } | Select-Object -First 6 | ForEach-Object { Limit ([string]$_) 600 })
     # The referee's finding first: the cloud shows these lines on the pull request.
-    $warning = if ($unproved) { @(Limit "Expected to fail on the original code but passed, so this may not be reproduced: $($unproved -join '; ')" 600) } else { @() }
+    $warning = @()
+    if ($unproved) { $warning += Limit "Expected to fail on the original code but passed, so this may not be reproduced: $($unproved -join '; ')" 600 }
+    if ($suiteMissing) { $warning += Limit $suiteMissing 600 }
     $result.uncovered = @(@($warning) + @($summary.uncovered | Where-Object { $_ } | ForEach-Object { Limit ([string]$_) 600 }) | Select-Object -First 6)
     if ($wantsQuality) {
         # The behaviours the fix keeps and the second-pass review; the cloud shows gaps on the PR.

@@ -6,6 +6,12 @@ function Limit([string]$text, [int]$length) {
     if ($text.Length -le $length) { $text } else { $text.Substring(0, $length) }
 }
 
+# A whole number the task sets, within its bounds; the fallback when it names none or another.
+function Get-TaskSetting($value, [int]$min, [int]$max, [int]$fallback) {
+    if ("$value" -match '^[0-9]{1,6}$' -and [int]"$value" -ge $min -and [int]"$value" -le $max) { return [int]"$value" }
+    return $fallback
+}
+
 # A fix task as VisionIQ writes it, or why it is not one. Found in review: base_sha went to
 # `git fetch` unchecked, so a task with '--upload-pack=...' ran a command on the laptop.
 function Test-TaskShape($task) {

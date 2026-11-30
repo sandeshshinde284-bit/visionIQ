@@ -294,8 +294,14 @@ class FixSettings:
     # values come from the configuration (DEFECT_LOCAL_MODEL_*, DEFECT_LOCAL_MAX_TURNS).
     local_models: dict[str, str] = field(default_factory=dict)
     local_max_turns: int = 80
-    # The second-pass review's model (DEFECT_LOCAL_REVIEW_MODEL); None: the fixer's model.
-    local_review_model: str | None = None
+    # The second-pass review's model by tier (DEFECT_LOCAL_REVIEW_MODEL_*); none: the fixer's.
+    local_review_models: dict[str, str] = field(default_factory=dict)
+    # The machine's limits (DEFECT_LOCAL_REFEREE_RESERVE_MINUTES, _MAX_REVISIONS,
+    # _REVIEW_MAX_TURNS, _BASELINE_REUSE_HOURS).
+    local_referee_reserve_minutes: int = 45
+    local_max_revisions: int = 2
+    local_review_max_turns: int = 30
+    local_baseline_reuse_hours: int = 168
 
     @staticmethod
     def local_runner_refused(app: Any) -> bool:
@@ -357,7 +363,15 @@ class FixSettings:
                 "complex": app.defect_local_model_complex,
             },
             local_max_turns=app.defect_local_max_turns,
-            local_review_model=app.defect_local_review_model,
+            local_review_models={
+                "simple": app.defect_local_review_model_simple,
+                "standard": app.defect_local_review_model_standard,
+                "complex": app.defect_local_review_model_complex,
+            },
+            local_referee_reserve_minutes=app.defect_local_referee_reserve_minutes,
+            local_max_revisions=app.defect_local_max_revisions,
+            local_review_max_turns=app.defect_local_review_max_turns,
+            local_baseline_reuse_hours=app.defect_local_baseline_reuse_hours,
         )
 
 
@@ -1788,13 +1802,17 @@ class _FixRun:
         complexity = self.complexity or self._assess()
         agent: dict[str, Any] = {
             "max_turns": self.settings.local_max_turns,
+            "referee_reserve_minutes": self.settings.local_referee_reserve_minutes,
+            "max_revisions": self.settings.local_max_revisions,
+            "review_max_turns": self.settings.local_review_max_turns,
+            "baseline_reuse_hours": self.settings.local_baseline_reuse_hours,
             "tier": complexity.tier,
             "reasons": list(complexity.reasons),
         }
         if model := self.settings.local_models.get(complexity.tier):
             agent["model"] = model
-        if self.settings.local_review_model:
-            agent["review_model"] = self.settings.local_review_model
+        if review := self.settings.local_review_models.get(complexity.tier):
+            agent["review_model"] = review
         return agent
 
     def _tier(self, attempt: int) -> str | None:

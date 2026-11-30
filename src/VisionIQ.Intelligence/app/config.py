@@ -168,8 +168,17 @@ class Settings(BaseSettings):
     defect_local_model_standard: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     defect_local_model_complex: str = Field(default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     defect_local_max_turns: int = Field(default=80, ge=5, le=400)
-    # The model of the second-pass review, which only reads and judges the change.
-    defect_local_review_model: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    # The second-pass review's model, by the same complexity tier.
+    defect_local_review_model_simple: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    defect_local_review_model_standard: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    defect_local_review_model_complex: str = Field(default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    # The developer machine's limits, sent in each task: minutes kept for the referee after
+    # Claude Code (size them to the repository's suite), review rounds, the review's turns, and
+    # how many hours a kept result of the suite on the original code is reused (0: never).
+    defect_local_referee_reserve_minutes: int = Field(default=45, ge=5, le=240)
+    defect_local_max_revisions: int = Field(default=2, ge=1, le=3)
+    defect_local_review_max_turns: int = Field(default=30, ge=5, le=100)
+    defect_local_baseline_reuse_hours: int = Field(default=168, ge=0, le=8760)
     # RPT-02 proof of concept: when set, the report of a ticket is written to this private
     # bucket each time one of its runs is answered (reports/<project>/<ticket>/report.html).
     # Empty (the default) writes nothing. The bucket must exist; it is never created.

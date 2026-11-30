@@ -552,13 +552,19 @@ try {
     Check ((Get-Prompt $olderBase $false) -match 'PR 4242') 'one it has is listed'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $history; $repo = $root }
 
+# The service's settings in the task, within bounds; the parameter otherwise.
+Check ((Get-TaskSetting 30 5 240 45) -eq 30) 'a setting the task names is used'
+Check ((Get-TaskSetting $null 5 240 45) -eq 45 -and (Get-TaskSetting 'x' 5 240 45) -eq 45) 'one it does not name falls back'
+Check ((Get-TaskSetting 999 5 240 45) -eq 45 -and (Get-TaskSetting 1 5 240 45) -eq 45) 'one out of bounds falls back'
+Check ((Get-TaskSetting 0 0 8760 168) -eq 0) 'zero is taken where it is allowed'
+
 # The revision prompt.
 $revise = Get-RevisePrompt @('src/screen.ts:41 always true; check the option instead') 1
 Check ($revise -match 'make that change' -and $revise -match 'always true' -and $revise -match 'cannot fail') 'the revision makes the proposed change and hides nothing'
 Check ((Get-RevisePrompt @('f') 2) -match 'review round 2') 'a second round says the findings remain'
 
 # A red log with a fake token, through the real test-run capture and the masking before upload.
-foreach ($name in 'Invoke-Tests', 'ConvertTo-TestRun', 'Get-SuiteCachePath', 'Start-BaseSuite', 'Wait-BaseSuite', 'Stop-BaseSuite') {
+foreach ($name in 'Invoke-Tests', 'ConvertTo-TestRun', 'Start-TestRun', 'Wait-TestRun', 'Stop-TestRun', 'Get-SuiteCacheKey', 'Get-SuiteCachePath', 'Start-BaseSuite', 'Wait-BaseSuite', 'Save-BaseSuite', 'Stop-BaseSuite') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -584,26 +590,43 @@ exit 1
     Protect-Log $redLog
     Check ([IO.File]::ReadAllText($redLog) -notmatch $env:VIQ_FAKE_TOKEN) 'a token in the red log is masked before upload'
 
-    # The original code's suite runs in the background, is kept per commit and is reused.
+    # The original code's suite runs beside Claude Code, is kept for the same setup and is reused.
     function Write-Step([string]$text) { }
     function New-Worktree([string]$path, [string]$sha) { $null = New-Item -ItemType Directory -Force $path }
     function Remove-Worktree([string]$path) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $path }
-    $savedWorkRoot = $WorkRoot; $WorkRoot = $runDir
-    $suiteTask = [pscustomobject]@{ run_id = 'run-1'; base_sha = 'abc123'; deadline_epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 600; repository = [pscustomobject]@{ id = 'repo/one' } }
-    $work = Join-Path $runDir 'work'; $null = New-Item -ItemType Directory -Force (Join-Path $work 'logs')
+    $savedWorkRoot = $WorkRoot; $WorkRoot = $runDir; $BaselineReuseHours = 168
+    $later = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 600
+    $suiteTask = [pscustomobject]@{ run_id = 'run-1'; base_sha = 'abc123'; deadline_epoch = $later; repository = [pscustomobject]@{ id = 'repo/one' }; agent = [pscustomobject]@{} }
+    $work = Join-Path $runDir 'work'; $suiteLogs = Join-Path $work 'logs'; $null = New-Item -ItemType Directory -Force $suiteLogs
     try {
-        Start-BaseSuite $suiteTask $work (Join-Path $work 'logs')
-        Check ([bool]$script:baseSuite.process -and -not $script:baseSuite.reused) 'with nothing kept, the suite on the original code starts in the background'
-        $first = Wait-BaseSuite $suiteTask $work (Join-Path $work 'logs')
-        Check ($first.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and $first.cases.Count -eq 1) 'the background run is read from its report'
-        Check (Test-Path (Get-SuiteCachePath $suiteTask 'xml')) 'its result is kept for the commit'
-        Start-BaseSuite $suiteTask $work (Join-Path $work 'logs')
-        $again = Wait-BaseSuite $suiteTask $work (Join-Path $work 'logs')
-        Check ($script:baseSuite.reused -and $again.ms -eq 0 -and $again.cases.Count -eq 1 -and $again.outcome -eq $first.outcome) 'a later run on the same commit reuses it'
-        $suiteTask.base_sha = 'def456'
-        Start-BaseSuite $suiteTask $work (Join-Path $work 'logs')
-        Check (-not $script:baseSuite.reused) 'another commit runs it again'
+        Start-BaseSuite $suiteTask $work $suiteLogs
+        Check ([bool]$script:baseSuite.run -and -not $script:baseSuite.reused) 'with nothing kept, the suite on the original code starts beside Claude Code'
+        $first = Wait-BaseSuite $suiteTask $work $suiteLogs $later
+        Check ($first.outcome -eq 'FAIL_DIFFERENT_SIGNATURE' -and $first.cases.Count -eq 1) 'that run is read from its report'
+        $key = Get-SuiteCacheKey $suiteTask
+        Check ((Test-Path (Get-SuiteCachePath $key 'xml')) -and -not (Test-Path "$(Get-SuiteCachePath $key 'xml').tmp")) 'its result is kept for the setup'
+        Start-BaseSuite $suiteTask $work $suiteLogs
+        $again = Wait-BaseSuite $suiteTask $work $suiteLogs $later
+        Check ($script:baseSuite.reused -and $again.ms -eq 0 -and $again.cases.Count -eq 1 -and $again.outcome -eq $first.outcome) 'a later run with the same setup reuses it'
+        Check ($script:baseSuite.estimate_ms -gt 0) 'a reused result still says how long the suite takes'
+        $suiteTask.agent = [pscustomobject]@{ baseline_reuse_hours = 0 }
+        Start-BaseSuite $suiteTask $work $suiteLogs
+        Check (-not $script:baseSuite.reused) 'a task that allows no reuse runs it again'
         Stop-BaseSuite
+        $suiteTask.agent = [pscustomobject]@{}
+        Set-Content -Path (Get-SuiteCachePath $key 'xml') -Value '<testsuites></testsuites>'
+        Start-BaseSuite $suiteTask $work $suiteLogs
+        Check (-not $script:baseSuite.reused) 'a kept report that does not match its record is not used'
+        Stop-BaseSuite
+        $suiteTask.base_sha = 'def456'
+        Check ((Get-SuiteCacheKey $suiteTask) -ne $key) 'another commit has another key'
+        # A run still going at the deadline is stopped and gives no result.
+        $slow = Join-Path $runDir 'slow-run-tests.ps1'
+        Set-Content -Path $slow -Value 'Start-Sleep -Seconds 60'
+        $savedRunner = $runTests; $runTests = $slow
+        try { $stopped = Wait-TestRun (Start-TestRun $work 'slow' $suiteLogs) ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 2) }
+        finally { $runTests = $savedRunner }
+        Check ($null -eq $stopped) 'a suite still running at the deadline is stopped'
     } finally { Stop-BaseSuite; $WorkRoot = $savedWorkRoot }
 } finally {
     $runTests = $savedRunTests

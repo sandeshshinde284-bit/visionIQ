@@ -120,13 +120,32 @@ run's complexity tier, the same rating that picks the cloud fixer's model
 (`DEFECT_LOCAL_MODEL_SIMPLE`, `DEFECT_LOCAL_MODEL_STANDARD`, `DEFECT_LOCAL_MODEL_COMPLEX`, default
 `sonnet`, `sonnet`, `opus`), and the turn budget (`DEFECT_LOCAL_MAX_TURNS`, default 80). The
 agent's `-Model`, `-HighRiskModel` and `-MaxTurns` are used only for a task that names none.
-The second-pass review only reads and judges the change, so it has its own model
-(`DEFECT_LOCAL_REVIEW_MODEL`, default `sonnet`); a task that names none reviews with the fixer's.
+The second-pass review has its own model by the same tier (`DEFECT_LOCAL_REVIEW_MODEL_SIMPLE`,
+`DEFECT_LOCAL_REVIEW_MODEL_STANDARD`, `DEFECT_LOCAL_REVIEW_MODEL_COMPLEX`, default `sonnet`,
+`sonnet`, `opus`); a task that names none reviews with the fixer's.
 
-The suite on the original code starts in the background as soon as the code is fetched, while
-Claude Code works, and its result is kept per repository and commit in `<WorkRoot>\suite-cache`:
-a later run on the same commit reuses it, and only the suite with the fix runs in the referee. A
-result the runner could not produce is not kept. Delete the folder to run it again.
+The machine's limits come with each task, from the service's configuration; the agent's
+parameters are used only for a task that names none:
+
+| Service setting | Agent fallback | Default | What it limits |
+|---|---|---|---|
+| `DEFECT_LOCAL_REFEREE_RESERVE_MINUTES` | `-RefereeReserveMinutes` | 45 | Minutes kept for the referee after Claude Code |
+| `DEFECT_LOCAL_MAX_REVISIONS` | `-MaxRevisions` | 2 | Review rounds that send the fix back |
+| `DEFECT_LOCAL_REVIEW_MAX_TURNS` | `-ReviewMaxTurns` | 30 | Turns of each review |
+| `DEFECT_LOCAL_BASELINE_REUSE_HOURS` | `-BaselineReuseHours` | 168 | Hours a kept suite result is reused (0: never) |
+
+The suite on the original code starts beside Claude Code as soon as the code is fetched, and its
+result is kept in `<WorkRoot>\suite-cache`. It is reused only for the same repository, commit,
+test runner (`run-tests.ps1`) and toolchain (`dotnet`, `node` versions), within the reuse limit,
+and only when the kept report reads back with the number of cases recorded for it. A result the
+runner could not produce is not kept; a kept result is written whole or not at all. Delete the
+folder to run it again. The comparison is the same as before: every case of the suite, with the
+fix against the original code.
+
+The suite stops at the task's deadline minus `-UploadMarginMinutes` (default 2), so the result
+still arrives in time. When the suite with the fix cannot finish by then (it is not started when
+the original code's run shows it would not), the fix is sent without the suite, with the reason
+among its gaps: VisionIQ then rates it at most INCONCLUSIVE, never VERIFIED.
 
 Size the wait to the repository: the referee runs red, green and the suite with the fix after
 Claude Code; on a suite of several thousand tests that is about 15 minutes.
@@ -218,7 +237,7 @@ without a real test, a narrower change. It gets the fix's tests and rules, but n
 explanation, so it judges the code rather than the argument. It may read the code and its history
 (`git show`, `git log`, `git blame`) and run the fix's tests with the project's runner, so a test
 it calls unable to fail is one it ran. Each finding names the change it would make instead. If it
-finds problems, the fix goes back to the same session with them, at most `-MaxRevisions` times
+finds problems, the fix goes back to the same session with them, at most `DEFECT_LOCAL_MAX_REVISIONS` times
 (default 2), and is reviewed again each time; the revision is told to make the proposed change, and
 never to answer a finding with an always-true condition, a deleted check or a test that cannot
 fail. When it still has concerns the whole suite is not run: the fix is held anyway, and the
@@ -262,10 +281,10 @@ the reviewer checks it.
 
 The referee's time is protected with a hard limit: every Claude Code call runs in its own process
 (`invoke-claude.ps1`) and is stopped, with everything it started, when it reaches the task's
-deadline minus `-RefereeReserveMinutes` (default 45). A fix stopped that way is not taken; a review
+deadline minus the referee's reserve (`DEFECT_LOCAL_REFEREE_RESERVE_MINUTES`, default 45). A fix stopped that way is not taken; a review
 stopped that way counts as not made, and the fix is held. A review or revision is not started at
 all when less than the reserve is left. The review adds one or two shorter Claude Code calls (up to
-30 turns each) to a task. A task given with `-TaskFile` (a dry run, or a quality benchmark) needs a
+`DEFECT_LOCAL_REVIEW_MAX_TURNS` turns each, default 30) to a task. A task given with `-TaskFile` (a dry run, or a quality benchmark) needs a
 `deadline_epoch` far enough ahead, or no Claude Code call starts.
 
 ## What the referee checks (no AI)
