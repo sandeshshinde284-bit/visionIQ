@@ -164,6 +164,7 @@ def service_configuration(**overrides) -> SimpleNamespace:
         "defect_local_review_model_complex": "review-opus",
         "defect_local_referee_reserve_minutes": 33,
         "defect_local_max_revisions": 3,
+        "defect_local_max_corrections": 2,
         "defect_local_review_max_turns": 21,
         "defect_local_baseline_reuse_hours": 12,
         "defect_local_checks": "stop",

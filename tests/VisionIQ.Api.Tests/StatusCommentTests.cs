@@ -78,7 +78,9 @@ public sealed class StatusCommentTests
         var html = StatusCommentRenderer.Render(snapshot, stage, null);
 
         // A new count is a new stage, so the comment is written again.
-        Assert.Equal("pull_request:38805:check2", stage.Key);
+        Assert.Equal("pull_request:38805.check2", stage.Key);
+        // The stored stage's rule (status_comments.published_stage) allows one colon.
+        Assert.Matches("^[a-z_]{1,32}(:[0-9A-Za-z_.-]{1,100})?$", stage.Key);
         Assert.StartsWith("<p><strong>VisionIQ &middot; Draft pull request ready for review (⚠️ 2 to check)</strong></p>", html, StringComparison.Ordinal);
         Assert.Contains("<p><strong>⚠️ 2 items need your attention before merging.</strong>", html, StringComparison.Ordinal);
         Assert.Equal("pull_request:38805", StatusStage.From(snapshot with { ToCheck = 0 }).Key);

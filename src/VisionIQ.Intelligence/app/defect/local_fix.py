@@ -48,6 +48,8 @@ MACHINE_STEPS: dict[str, Literal["started", "done", "failed"]] = {
     "suite_started": "started",
     "suite_done": "done",
     "suite_skipped": "done",
+    "correct_started": "started",
+    "correct_done": "done",
     "ended": "failed",
     "result_sent": "done",
 }
@@ -225,6 +227,17 @@ def closed(finding: LocalFinding) -> bool:
     )
 
 
+class LocalCorrection(_Model):
+    """The fix went back to Claude Code with what the automatic test check found, then everything
+    was checked again. ``review``: whether the second-pass review saw the code that is sent.
+    ``before_revision``: the revised fix failed, and the fix before the revision is sent."""
+
+    rounds: int = Field(ge=0, le=3)
+    found: list[_Line] = Field(default_factory=list, max_length=6)
+    review: Literal["after", "before", "none"] = "none"
+    before_revision: bool = False
+
+
 class LocalReview(_Model):
     """A second Claude Code call that reviewed the diff as a strict reviewer before the result was
     written, and again after each revision with the earlier findings and the fix's answers.
@@ -283,11 +296,27 @@ class LocalFixResult(_Model):
     # Absent from the results of older agents, so all are optional.
     rules: list[LocalRule] = Field(default_factory=list, max_length=12)
     review: LocalReview | None = None
+    correction: LocalCorrection | None = None
+    # Nothing passed: the last version is kept next to the logs as candidate.diff.
+    candidate_diff: bool = False
     impact: LocalImpact | None = None
     context: LocalContext | None = None
     suite: LocalSuite | None = None
     machine: LocalMachine
     agent: LocalAgent
+
+
+def broken_rules(result: LocalFixResult, clean: Callable[..., str]) -> list[str]:
+    """Rules the fix breaks: a test the fix named passed on the original code and fails with it."""
+    named = {test_id for test in result.tests for test_id in test.test_ids}
+    return [
+        clean(rule.rule) or "a rule (its text was withheld)"
+        for rule in result.rules
+        if rule.holds == "confirmed"
+        and rule.test_id in named
+        and rule.before == "PASS"
+        and rule.after in ("FAIL", "ERROR")
+    ]
 
 
 def review_clean(review: LocalReview | None) -> bool:

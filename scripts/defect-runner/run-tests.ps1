@@ -38,6 +38,9 @@
                                                        Never the whole suite: a changed file in no project
                                                        is named on a "no test chosen for" line; with none
                                                        affected, nothing runs (an empty report)
+    -Only <a;b>                                        with affected: only these of the affected targets (a test
+                                                       project's path, or npm:<package folder>), as the report
+                                                       marks them on each <testsuite target="...">
     -Plan                                              with any mode: print what would run, run nothing
   The exit code is the test runner's (non-zero when a test failed); 2 = the script could not run tests.
 #>
@@ -46,6 +49,7 @@ param(
     [string]$TestPath = '',
     [string]$TestPaths = '',
     [string]$ChangedPaths = '',
+    [string]$Only = '',
     [string]$Report = '',
     [switch]$Plan
 )
@@ -195,10 +199,12 @@ function Test-XunitV3([string]$target) {
 }
 
 # Every TRX report a dotnet run left in $runs, added to the merged JUnit report.
-function Add-DotnetReports([xml]$merged, [string]$runs) {
+function Add-DotnetReports([xml]$merged, [string]$runs, [string]$target = '') {
     if (-not (Test-Path $runs)) { return }
     foreach ($trx in Get-ChildItem -LiteralPath $runs -Recurse -File -Filter '*.trx') {
-        [void]$merged.DocumentElement.AppendChild((ConvertFrom-Trx $trx.FullName $merged))
+        $suite = ConvertFrom-Trx $trx.FullName $merged
+        if ($target) { $suite.SetAttribute('target', $target) }
+        [void]$merged.DocumentElement.AppendChild($suite)
     }
 }
 
@@ -445,7 +451,7 @@ function Get-AffectedTargets([string[]]$paths) {
         }
     }
     $nodeTested = @(Get-NodeSuiteDirs)
-    $start = @(); $node = [ordered]@{}
+    $start = @(); $node = [ordered]@{}; $mapped = @()
     foreach ($path in $paths) {
         $relative = $path -replace '\\', '/'
         $extension = [IO.Path]::GetExtension($relative).ToLowerInvariant()
@@ -462,7 +468,7 @@ function Get-AffectedTargets([string[]]$paths) {
         }
         $full = [IO.Path]::GetFullPath((Join-Path $root $relative)).ToLowerInvariant()
         $owners = @(Find-OwnerProjects $relative) + @($linked | Where-Object { $full.StartsWith($_.prefix) } | ForEach-Object { $_.project })
-        if ($owners) { $start += $owners } else { $unmapped += $relative }
+        if ($owners) { $start += $owners; $mapped += $relative } else { $unmapped += $relative }
     }
     $seen = @{}
     $queue = New-Object System.Collections.Generic.Queue[string]
@@ -478,8 +484,14 @@ function Get-AffectedTargets([string[]]$paths) {
             if (-not $seen.ContainsKey($userKey)) { $seen[$userKey] = $user; $queue.Enqueue($userKey) }
         }
     }
-    $tests = @($seen.Values | Where-Object { Select-String -LiteralPath $_ -Pattern 'Microsoft\.NET\.Test\.Sdk' -Quiet } |
+    # A test project: the test SDK, <IsTestProject>, or a test project's usual name (the SDK may come
+    # from shared build files).
+    $tests = @($seen.Values | Where-Object {
+            ([IO.Path]::GetFileNameWithoutExtension($_) -match '\.(Tests?|UnitTests|IntegrationTests)$') -or
+            (Select-String -LiteralPath $_ -Pattern 'Microsoft\.NET\.Test\.Sdk|<IsTestProject>\s*true' -Quiet) } |
         ForEach-Object { Get-Relative $_ } | Sort-Object)
+    # Code in projects no test project covers: named for the engineer, not "nothing to test".
+    if (-not $tests -and -not $node.Count) { $unmapped += $mapped }
     return @{ dotnet = $tests; node = @($node.Keys); unmapped = $unmapped }
 }
 
@@ -490,6 +502,11 @@ if ($Mode -eq 'affected') {
     $affected = Get-AffectedTargets $paths
     # The local agent reads these lines.
     if ($affected.unmapped) { "run-tests: no test chosen for: $($affected.unmapped -join '; ')" }
+    if ($Only) {
+        $keep = @($Only -split ';' | Where-Object { $_ })
+        $affected.dotnet = @($affected.dotnet | Where-Object { $keep -contains $_ })
+        $affected.node = @($affected.node | Where-Object { $keep -contains "npm:$_" })
+    }
     if (-not $affected.dotnet -and -not $affected.node) {
         'run-tests: no test project depends on the changed files.'
         if (-not $Plan) { ([xml]'<testsuites/>').Save($out) }
@@ -522,7 +539,7 @@ try {
         $index++
         $runs = Join-Path $scratch "dotnet-$index"
         $codes += Invoke-Dotnet $target @() $runs
-        Add-DotnetReports $merged $runs
+        Add-DotnetReports $merged $runs $target
     }
     foreach ($nodeDir in $nodeDirs) {
         $index++
@@ -531,7 +548,11 @@ try {
         if (Test-Path $junit) {
             $nodeReport = Read-Xml $junit
             $suites = if ($nodeReport.DocumentElement.LocalName -eq 'testsuite') { @($nodeReport.DocumentElement) } else { @($nodeReport.DocumentElement.SelectNodes('testsuite')) }
-            foreach ($s in $suites) { [void]$merged.DocumentElement.AppendChild($merged.ImportNode($s, $true)) }
+            foreach ($s in $suites) {
+                $imported = $merged.ImportNode($s, $true)
+                $imported.SetAttribute('target', "npm:$nodeDir")
+                [void]$merged.DocumentElement.AppendChild($imported)
+            }
         }
     }
     $merged.Save($out)

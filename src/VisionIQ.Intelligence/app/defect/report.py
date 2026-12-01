@@ -149,8 +149,14 @@ _MUST_SEE = (UNCOVERED, INDIRECT, TEST_UPDATED, TEST_CONTRADICTS, FALLBACK)
 ATTENTION = "Check before merging:"
 # The second-pass review found nothing blocking.
 REVIEW_CLEAN = "Second-pass review: no blocking findings."
+# The second-pass review could not be made.
+REVIEW_NOT_MADE = "Second-pass review: not made."
 # Only the tests near the change ran on the developer's machine.
 AFFECTED = "Tests near the change:"
+# No test could depend on the change (documentation only, for example).
+NOT_APPLICABLE = "no test project depends on the changed code"
+# Changed files no nearby test could be chosen for: left to the pipeline's full suite.
+NOT_CHECKED = "no nearby test could be chosen for the changed files"
 # Items to check listed at the top of the pull request at most.
 _MAX_ATTENTION = 8
 # Other lines the reviewer is asked to check, after every must-see line.
@@ -275,7 +281,13 @@ def _glance(result: FixResult) -> list[tuple[str, str]]:
     if near is not None:
         said = near[len(AFFECTED) :].split(";", 1)[0].strip()
         status = suite.status if suite is not None else "PASS"
-        rows.append(("Tests near the change", f"{_icon(status)} {_cell(said)}"))
+        if said == NOT_APPLICABLE:
+            shown = f"\u2796 Not applicable: {said}"
+        elif said == NOT_CHECKED:
+            shown = f"\u26a0\ufe0f Not checked here: {said}; the pipeline's full suite covers them"
+        else:
+            shown = f"{_icon(status)} {said}"
+        rows.append(("Tests near the change", _cell(shown)))
         rows.append(("Full suite", "Runs in this repository's pipeline"))
     elif suite is not None and suite.status not in _SKIPPED:
         said = f"{_icon(suite.status)} {_MARK[suite.status]}"
@@ -317,6 +329,8 @@ def description(result: FixResult) -> str:
     rows = _glance(result)
     if REVIEW_CLEAN in result.limitations:
         rows.append(("Second-pass review", "\u2705 No blocking findings"))
+    elif REVIEW_NOT_MADE in result.limitations:
+        rows.append(("Second-pass review", "\u26a0\ufe0f Not reviewed"))
     if attention:
         rows.append(("Items to check", f"\u26a0\ufe0f {len(attention)}, listed below"))
     head += [
@@ -369,7 +383,7 @@ def description(result: FixResult) -> str:
     lines = [
         _sentences(line)
         for line in result.limitations
-        if not line.startswith((*_ENVIRONMENT, ATTENTION, REVIEW_CLEAN, AFFECTED))
+        if not line.startswith((*_ENVIRONMENT, ATTENTION, REVIEW_CLEAN, REVIEW_NOT_MADE, AFFECTED))
     ]
     # Seen live (PR 38851): the one scenario the test did not cover was cut by the limit, while
     # less important lines stayed. Must-see lines are all shown, first, and only repeated word for

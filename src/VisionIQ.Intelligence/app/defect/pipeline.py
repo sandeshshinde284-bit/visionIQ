@@ -73,6 +73,7 @@ from app.defect.local_fix import (
     LocalFixResult,
     LocalRun,
     brief_knowledge,
+    broken_rules,
     build_task,
     machine_steps,
     parse_result,
@@ -300,8 +301,11 @@ class FixSettings:
     local_review_models: dict[str, str] = field(default_factory=dict)
     # The machine's limits (DEFECT_LOCAL_REFEREE_RESERVE_MINUTES, _MAX_REVISIONS,
     # _REVIEW_MAX_TURNS, _BASELINE_REUSE_HOURS).
-    local_referee_reserve_minutes: int = 45
+    # None: 25 minutes for the tests near the change, 45 for the full suite.
+    local_referee_reserve_minutes: int | None = None
     local_max_revisions: int = 1
+    # DEFECT_LOCAL_MAX_CORRECTIONS.
+    local_max_corrections: int = 1
     local_review_max_turns: int | None = None
     local_baseline_reuse_hours: int = 168
     # DEFECT_LOCAL_CHECKS: "label" or "stop" (see app/config.py).
@@ -376,6 +380,7 @@ class FixSettings:
             },
             local_referee_reserve_minutes=app.defect_local_referee_reserve_minutes,
             local_max_revisions=app.defect_local_max_revisions,
+            local_max_corrections=app.defect_local_max_corrections,
             local_review_max_turns=app.defect_local_review_max_turns,
             local_baseline_reuse_hours=app.defect_local_baseline_reuse_hours,
             local_checks=app.defect_local_checks,
@@ -908,7 +913,13 @@ class _FixRun:
             context_files=[file.path for file in code],
             truncated_files=sum(1 for file in code if file.truncated),
         )
-        if not code:
+        if not code and self.settings.fix_mode == "local":
+            # Claude Code on the machine searches the repository itself.
+            self.limitations.append(
+                "VisionIQ predicted no source file for this ticket: Claude Code searched the "
+                "repository for the code it describes."
+            )
+        elif not code:
             self.limitations.append(
                 "No source file named by the ticket or its brief was found at the baseline, "
                 "so there was nothing to base a test or a fix on."
@@ -971,7 +982,13 @@ class _FixRun:
         recent = [beat for minutes, beat in beats if minutes <= MACHINE_SILENT_MINUTES]
         if not recent:
             return "silent", min(minutes for minutes, _ in beats)
-        return ("idle" if any(beat.get("state") != "busy" for beat in recent) else "busy"), None
+        # An unreadable heartbeat, or one with another state, says nothing.
+        states = {beat.get("state") for beat in recent}
+        if "idle" in states:
+            return "idle", None
+        if "busy" in states:
+            return "busy", None
+        return "unknown", None
 
     def _stop_waiting(self, channel: Any, since: float) -> Callable[[], bool]:
         """Ends the wait early once the agents' heartbeat has gone stale for MACHINE_SILENT_MINUTES
@@ -1408,7 +1425,40 @@ class _FixRun:
         self.rule_notes = tuple(notes)
         if holds and (not label or result.agent.quality_policy != QUALITY_POLICY):
             return self._local_hold(holds)
+        # A rule's test that passed before and fails with the fix is a test fact: it always stops.
+        broken = broken_rules(result, clean)
+        if broken:
+            return refuse(
+                f"The fix breaks a behaviour it had to keep: {broken[0]} (its test passed on the "
+                "original code and fails with the fix)."
+            )
         attention = list(holds)
+        correction = result.correction
+        # A review made before the correction: only the tests checked the corrected code.
+        stale = (
+            correction is not None and correction.review != "after" and result.review is not None
+        )
+        if correction is not None and correction.rounds:
+            found = clean("; ".join(correction.found[:3])) or "problems"
+            self.limitations.append(
+                f"The automatic test check found problems and the fix was sent back to correct "
+                f"them ({correction.rounds} time(s)): {found}."
+            )
+        if correction is not None and correction.before_revision:
+            attention.append(
+                "The fix as revised after the review failed the automatic test check, so the fix "
+                "before that revision is proposed: the review's findings on it are still open."
+            )
+        if result.candidate_diff:
+            self.limitations.append(
+                "The last version of the fix is kept for a developer in the task bucket: "
+                f"fix-results/{self.request.run_id}/logs/candidate.diff."
+            )
+        if stale:
+            attention.append(
+                "The second-pass review was made before the fix was corrected: the corrected "
+                "code was checked by the automatic tests only."
+            )
         added = [test for test in result.tests if test.change == "added"]
         modified = [test for test in result.tests if test.change == "modified"]
         lowered = {path.lower() for path in baseline}
@@ -1728,8 +1778,10 @@ class _FixRun:
         )
         # Items to check go first, marked by their prefix.
         self.limitations[0:0] = [f"{report.ATTENTION} {clean(line)}" for line in attention]
-        if label and review_clean(result.review):
+        if label and review_clean(result.review) and not stale:
             self.limitations.append(report.REVIEW_CLEAN)
+        elif label and (result.review is None or result.review.verdict == "not_reviewed"):
+            self.limitations.append(report.REVIEW_NOT_MADE)
         if attention:
             progress.record("fix_flagged", "intelligence", "done", problems=len(attention))
         if failed:
@@ -1760,9 +1812,18 @@ class _FixRun:
             )
         if suite.flaky:
             flaky = clean("; ".join(suite.flaky[:5]))
-            self.limitations.append(
-                f"{len(suite.flaky)} test(s) failed once with the fix and passed when run again, "
-                f"so they are not counted against it (likely flaky): {flaky}."
+            self.limitations.insert(
+                0,
+                f"{report.ATTENTION} {len(suite.flaky)} test(s) failed once with the fix and "
+                f"passed once (likely flaky), so they are not counted against it: {flaky}. One "
+                "passing run does not prove the fix is safe for them.",
+            )
+        if suite.scope == "affected" and suite.cases > 0 and suite.outcome == "INCONCLUSIVE":
+            self.limitations.insert(
+                0,
+                f"{report.ATTENTION} The tests near the change could not be compared with the same "
+                "tests on the original code, so tests the fix newly skips or removes were not "
+                "checked.",
             )
         if suite.unmapped:
             files = clean("; ".join(suite.unmapped[:5]))
@@ -1772,11 +1833,12 @@ class _FixRun:
                 f"{files}. Only the pipeline's full suite covers them.",
             )
         if suite.scope == "affected":
-            ran = (
-                "no test project depends on the changed code"
-                if suite.cases == 0
-                else f"{suite.cases} test(s) of the projects that depend on the changed code ran"
-            )
+            if suite.cases > 0:
+                ran = f"{suite.cases} test(s) of the projects that depend on the changed code ran"
+            elif suite.unmapped:
+                ran = report.NOT_CHECKED
+            else:
+                ran = report.NOT_APPLICABLE
             self.limitations.append(
                 f"{report.AFFECTED} {ran}; this repository's pipeline runs the full suite."
             )
@@ -1875,8 +1937,10 @@ class _FixRun:
         complexity = self.complexity or self._assess()
         agent: dict[str, Any] = {
             "max_turns": self.settings.local_max_turns,
-            "referee_reserve_minutes": self.settings.local_referee_reserve_minutes,
+            "referee_reserve_minutes": self.settings.local_referee_reserve_minutes
+            or (25 if self.settings.local_test_scope == "affected" else 45),
             "max_revisions": self.settings.local_max_revisions,
+            "max_corrections": self.settings.local_max_corrections,
             "review_max_turns": self.settings.local_review_max_turns
             or self.settings.local_max_turns,
             "baseline_reuse_hours": self.settings.local_baseline_reuse_hours,

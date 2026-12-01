@@ -181,9 +181,12 @@ class Settings(BaseSettings):
     # The developer machine's limits, sent in each task: minutes kept for the referee after
     # Claude Code (size them to the repository's suite), review rounds, the review's turns, and
     # how many hours a kept result of the suite on the original code is reused (0: never).
-    defect_local_referee_reserve_minutes: int = Field(default=45, ge=5, le=240)
+    # Empty: 25 minutes for the tests near the change, 45 for the full suite.
+    defect_local_referee_reserve_minutes: int | None = Field(default=None, ge=5, le=240)
     # Revision rounds when the review finds a blocking problem; 0: one review only.
     defect_local_max_revisions: int = Field(default=1, ge=0, le=3)
+    # Times a fix goes back to Claude Code with what the automatic test check found; 0: never.
+    defect_local_max_corrections: int = Field(default=1, ge=0, le=3)
     defect_local_review_max_turns: int | None = Field(default=None, ge=5, le=400)
     defect_local_baseline_reuse_hours: int = Field(default=168, ge=0, le=8760)
     # label: failed tests stop the fix, findings and rules mark the draft PR; stop: all stop.

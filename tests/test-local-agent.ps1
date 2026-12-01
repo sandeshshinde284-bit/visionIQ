@@ -607,7 +607,7 @@ Check (-not (Get-TaskSource (& $at 'https://evil.example/x/_git/demo-repo')) -an
 
 # The prompts as Claude Code gets them, from the agent script's own functions.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'scripts/visioniq-local-agent/visioniq-local-agent.ps1'), [ref]$null, [ref]$null)
-foreach ($name in 'Get-TicketAccess', 'Format-Findings', 'Get-ReviewPrompt', 'Get-RevisePrompt', 'Get-Prompt') {
+foreach ($name in 'Get-TicketAccess', 'Format-Findings', 'Get-ReviewPrompt', 'Get-RevisePrompt', 'Get-CorrectionEvidence', 'Get-CorrectionPrompt', 'Save-Checkpoint', 'Restore-Checkpoint', 'Get-Prompt') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -677,6 +677,11 @@ try {
         'Directory.Build.props' = '<Project></Project>'
         'admin/package.json' = '{}'
         'admin/src/Form.vue' = '<template/>'
+        'Lonely/Lonely.csproj' = '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+        'Lonely/X.cs' = 'class X {}'
+        'Solo/Solo.csproj' = '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+        'Solo/Y.cs' = 'class Y {}'
+        'Solo.Tests/Solo.Tests.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="..\Solo\Solo.csproj" /></ItemGroup></Project>'
     }
     foreach ($entry in $layout.GetEnumerator()) {
         $target = Join-Path $fake $entry.Key
@@ -692,6 +697,8 @@ try {
     $loose = & $plan 'tools.cs;Lib/Code.cs'
     Check (($loose -match 'no test chosen for: tools\.cs') -and ($loose -match 'Lib\.Tests') -and -not ($loose -match 'Other\.Tests|\.sln')) 'a file in no project is named, and the whole suite never runs'
     Check ((& $plan 'Pay/Card.cs') -match 'Pay\.Legacy\.Tests') 'every project in the owning folder counts'
+    Check ([bool]((& $plan 'Lonely/X.cs') -match 'no test chosen for: Lonely/X\.cs')) 'code no test project covers is named for the engineer'
+    Check ([bool]((& $plan 'Solo/Y.cs') -match 'Solo\.Tests\.csproj')) 'a test project found by its name, when the test SDK comes from shared build files'
     Check ((& $plan 'Common/Util.cs') -match 'Linker\.Tests') 'a project that links a file from another folder counts'
     $build = & $plan 'Directory.Build.props;admin/src/Form.vue'
     Check (($build -match 'no test chosen for: Directory\.Build\.props; admin/src/Form\.vue') -and -not ($build -match 'dotnet test|npm')) 'build files and untested frontend files are named for the engineer'
@@ -715,8 +722,40 @@ Check ($revise -match 'a suggestion, not an instruction' -and $revise -match 'Di
 Check ($revise -match '"responses"' -and $revise -match '"accepted" or "disputed"') 'the revision answers every finding'
 Check ((Get-RevisePrompt @($openFinding) 2) -match 'review round 2') 'a second round says the findings remain'
 
+# A correction after the automatic test check: the test results, and no weakening of tests.
+$redGreen = @([ordered]@{ path = 'a.test.ts'; red = @{ outcome = 'PASS' }; green = @{ outcome = 'PASS' } })
+$evidence = @(Get-CorrectionEvidence $redGreen 'the new test did not fail on the original code' @() $null @())
+Check ($evidence.Count -eq 2 -and $evidence[1] -match 'a\.test\.ts: on the original code PASS; with the fix PASS') 'red not proven is sent back with each test''s outcome'
+$cases = @{ 'Screen > keeps blocked' = 'expected false' }
+$evidence = @(Get-CorrectionEvidence @() '' @('Screen > keeps blocked') $cases @('src/a.cs(4,1): error CS1002: ; expected'))
+Check (($evidence -join "`n") -match 'not with the fix: Screen > keeps blocked \(expected false\)' -and ($evidence -join "`n") -match 'Build error with the fix: .*CS1002') 'a broken test and a build error are sent back with their messages'
+Check (@(Get-CorrectionEvidence @() '' @() $null @()).Count -eq 0) 'nothing failed: nothing to correct'
+$correct = Get-CorrectionPrompt @('Passed on the original code, not with the fix: Screen > keeps blocked') 1
+Check ($correct -match 'test results,\s+not opinions' -and $correct -match 'Never skip, delete or weaken a test' -and $correct -match 'visioniq-fix\.json again' -and $correct -match 'keeps blocked') 'the correction gets the evidence and may not weaken a test'
+# A save point of the worktree, and going back to it: files as saved, later ones gone.
+$saveRepo = Join-Path ([IO.Path]::GetTempPath()) ("viq-save-" + [guid]::NewGuid().ToString('N'))
+try {
+    $null = New-Item -ItemType Directory -Force $saveRepo
+    & git -C $saveRepo init --quiet 2>$null
+    Set-Content -Path (Join-Path $saveRepo 'a.cs') -Value 'base'
+    & git -C $saveRepo add -A; & git -C $saveRepo -c user.email=t@t -c user.name=t commit --quiet -m base 2>$null
+    Set-Content -Path (Join-Path $saveRepo 'a.cs') -Value 'first fix'
+    Set-Content -Path (Join-Path $saveRepo 'b.test.cs') -Value 'first test'
+    $point = Save-Checkpoint $saveRepo
+    Set-Content -Path (Join-Path $saveRepo 'a.cs') -Value 'revised'
+    Set-Content -Path (Join-Path $saveRepo 'c.cs') -Value 'added by the revision'
+    Remove-Item (Join-Path $saveRepo 'b.test.cs')
+    $back = Restore-Checkpoint $saveRepo $point
+    $state = @(& git -C $saveRepo status --porcelain --untracked-files=all)
+    Check ($point -and $back -and (Get-Content (Join-Path $saveRepo 'a.cs')) -eq 'first fix' -and (Test-Path (Join-Path $saveRepo 'b.test.cs')) -and -not (Test-Path (Join-Path $saveRepo 'c.cs'))) 'a save point brings back the fix as it was'
+    Check ((($state | Sort-Object) -join ',') -eq ' M a.cs,?? b.test.cs') 'after going back, the changes read as before'
+    Check (-not (Restore-Checkpoint $saveRepo '')) 'no save point: nothing is changed'
+} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $saveRepo }
+Check ($agentScript -match 'Restore-Checkpoint \$fixTree \$saved' -and $agentScript -match 'Restore-Checkpoint \$fixTree \$beforeRevision\.tree' -and $agentScript -match 'candidate\.diff') 'a revision or correction that ends without a result is undone, and nothing lost'
+Check ($agentScript -match 'max_corrections 0 3 \$MaxCorrections' -and $agentScript -match '\$corrections -lt \$maxCorrections -and \$sessionId -and .*-ge \$MinCorrectionMinutes') 'a correction is bounded by the task''s setting and the time left'
+
 # A red log with a fake token, through the real test-run capture and the masking before upload.
-foreach ($name in 'Invoke-Tests', 'ConvertTo-TestRun', 'Start-TestRun', 'Wait-TestRun', 'Stop-TestRun', 'Get-SuiteCacheKey', 'Get-SuiteCachePath', 'Start-BaseSuite', 'Wait-BaseSuite', 'Save-BaseSuite', 'Stop-BaseSuite', 'Invoke-AffectedTests') {
+foreach ($name in 'Invoke-Tests', 'ConvertTo-TestRun', 'Start-TestRun', 'Wait-TestRun', 'Stop-TestRun', 'Get-SuiteCacheKey', 'Get-SuiteCachePath', 'Start-BaseSuite', 'Wait-BaseSuite', 'Save-BaseSuite', 'Stop-BaseSuite', 'Get-KeptBase', 'Get-AffectedPlan', 'Invoke-AffectedTests') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -802,36 +841,69 @@ exit 1
         Check ($null -eq $stopped) 'tests still running at the deadline are stopped'
         $childId = if (Test-Path $childFile) { [int](Get-Content $childFile) } else { 0 }
         Check ($childId -gt 0 -and -not (Get-Process -Id $childId -ErrorAction SilentlyContinue)) 'the processes those tests started are stopped too'
-        # Only the tests near the change; when one fails, the original code and a second run with
-        # the fix tell a test the fix breaks from one that fails by chance.
+        # The tests near the change, with the fix and on the original code (kept, or run beside
+        # them), compared test by test; a failure is run again on its own project.
         $calls = Join-Path $runDir 'calls.txt'
         $affectedRunner = Join-Path $runDir 'affected-run-tests.ps1'
         Set-Content -Path $affectedRunner -Encoding UTF8 -Value @'
-param($Mode, $TestPaths, $ChangedPaths, $Report)
-$file = $env:VIQ_CALLS; $n = 1 + @(Get-Content $file -ErrorAction SilentlyContinue).Count
-Add-Content $file "$Mode $ChangedPaths"
-if ($n -eq 1) { 'run-tests: no test chosen for: tools/a.cs; b.cs' }
-$fails = @($env:VIQ_FAILS -split ',')
-$case = if ($fails -contains "$n") { '<failure message="boom"/>' } else { '' }
-Set-Content -Path $Report -Value "<testsuites><testsuite><testcase classname='Other' name='breaks'>$case</testcase><testcase classname='Own' name='fix'/></testsuite></testsuites>"
+param($Mode, $TestPaths, $ChangedPaths, $Only, $Report, [switch]$Plan)
+if ($Plan) { 'dotnet test Other.Tests/Other.Tests.csproj'; exit 0 }
+$tree = Split-Path (Get-Location) -Leaf
+$name = if ($Report -match 'again') { 'VIQ_AGAIN' } elseif ($tree -eq 'base') { 'VIQ_BASE' } else { 'VIQ_FIX' }
+# One file per call: the two runs can write at the same time.
+Set-Content "$env:VIQ_CALLS.$([DateTime]::UtcNow.Ticks).$PID" "$tree $Mode $ChangedPaths $Only"
+if ($name -eq 'VIQ_FIX') { 'run-tests: no test chosen for: tools/a.cs; b.cs' }
+$xml = ''
+foreach ($pair in @((Get-Item "Env:$name").Value -split ';' | Where-Object { $_ })) {
+    $test, $state = $pair -split '='
+    $inner = switch ($state) { 'fail' { '<failure message="boom"/>' } 'skip' { '<skipped/>' } default { '' } }
+    if ($state -ne 'absent') { $xml += "<testcase classname='Other' name='$test'>$inner</testcase>" }
+}
+$xml += "<testcase classname='Own' name='fix'/>"
+Set-Content -Path $Report -Value "<testsuites><testsuite target='Other.Tests/Other.Tests.csproj'>$xml</testsuite></testsuites>"
 '@
         # The fix's tree sits next to the logs folder, as on the machine.
         $fixFolder = Join-Path $work 'fix'; $null = New-Item -ItemType Directory -Force $fixFolder
         $savedRunner = $runTests; $runTests = $affectedRunner; $env:VIQ_CALLS = $calls
+        $nearTask = [pscustomobject]@{ run_id = 'run-2'; base_sha = 'abc999'; deadline_epoch = $later; repository = [pscustomobject]@{ id = 'repo/near' }
+            agent = [pscustomobject]@{ baseline_reuse_hours = 0 } }
+        $near = { param($base, $fix, $again = '')
+            Remove-Item -Force -ErrorAction SilentlyContinue "$calls.*"
+            $env:VIQ_BASE = $base; $env:VIQ_FIX = $fix; $env:VIQ_AGAIN = $again
+            $result = Invoke-AffectedTests $nearTask $work $suiteLogs $fixFolder @('src/a.cs', 'tests/a_test.cs') @('Own > fix') $later
+            $made = @(Get-ChildItem -Path "$calls.*" -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { Get-Content $_.FullName })
+            return @{ run = $result; calls = $made } }
         try {
-            foreach ($case in @(@('1', 'flaky'), @('1,3', 'broken'), @('', 'clean'))) {
-                Remove-Item -Force -ErrorAction SilentlyContinue $calls
-                $env:VIQ_FAILS = $case[0]
-                $near = Invoke-AffectedTests $suiteTask $work $suiteLogs $fixFolder @('src/a.cs', 'tests/a_test.cs') @('Own > fix') $later
-                $made = @(Get-Content $calls -ErrorAction SilentlyContinue)
-                switch ($case[1]) {
-                    'flaky' { Check ($made.Count -eq 3 -and @($near.flaky) -contains 'Other > breaks' -and -not $near.broken -and $near.outcome -eq 'PASS') 'a test that fails once with the fix and then passes is flaky, not broken' }
-                    'broken' { Check ($made.Count -eq 3 -and @($near.broken) -contains 'Other > breaks' -and $near.outcome -ne 'PASS') 'a test that fails again with the fix is broken' }
-                    'clean' { Check ($made.Count -eq 1 -and $near.outcome -eq 'PASS' -and $made[0] -match '^affected src/a\.cs;tests/a_test\.cs') 'with nothing failing, the original code is not run'
-                        Check ((@($near.unmapped) -join ',') -eq 'tools/a.cs,b.cs') 'the files no test was chosen for are read from the runner' }
-                }
+            $clean = & $near 'a=pass;b=pass' 'a=pass;b=pass'
+            Check ($clean.run.outcome -eq 'PASS' -and $clean.calls.Count -eq 2 -and @($clean.calls | Where-Object { $_ -match '^base affected' }).Count -eq 1) 'the original code''s tests always run beside those with the fix'
+            Check ((@($clean.run.unmapped) -join ',') -eq 'tools/a.cs,b.cs') 'the files no test was chosen for are read from the runner'
+            $skipped = & $near 'a=pass;b=pass' 'a=pass;b=skip'
+            Check ($skipped.run.outcome -ne 'PASS' -and (@($skipped.run.broken) -join ',') -match 'b \(skipped with the fix\)' -and $skipped.calls.Count -eq 2) 'a test that passed before and is skipped with the fix is broken, not run again'
+            $missing = & $near 'a=pass;b=pass' 'a=pass;b=absent'
+            Check ($missing.run.outcome -ne 'PASS' -and (@($missing.run.broken) -join ',') -match 'no longer runs') 'a test that passed before and is gone with the fix is broken'
+            $flaky = & $near 'a=pass;b=pass' 'a=pass;b=fail' 'a=pass;b=pass'
+            Check ($flaky.run.outcome -eq 'PASS' -and @($flaky.run.flaky) -contains 'Other > b' -and -not $flaky.run.broken) 'a failed test that passes when run again is flaky'
+            Check (@($flaky.calls | Where-Object { $_ -match 'Other\.Tests/Other\.Tests\.csproj$' }).Count -eq 1) 'the run again is only the failed test''s project'
+            $broken = & $near 'a=pass;b=pass' 'a=pass;b=fail' 'a=pass;b=fail'
+            Check ($broken.run.outcome -ne 'PASS' -and @($broken.run.broken) -contains 'Other > b') 'a test that fails again is broken'
+            foreach ($rerun in @('a=pass;b=skip', 'a=pass;b=absent', '')) {
+                $unproven = & $near 'a=pass;b=pass' 'a=pass;b=fail' $rerun
+                Check ($unproven.run.outcome -ne 'PASS' -and @($unproven.run.broken) -contains 'Other > b' -and -not $unproven.run.flaky) "a run again that skips, misses or does not run the test proves nothing ($rerun)"
             }
-        } finally { $runTests = $savedRunner; Remove-Item Env:VIQ_CALLS, Env:VIQ_FAILS -ErrorAction SilentlyContinue }
+            $other = & $near 'a=pass;b=pass' 'a=pass;b=fail' 'a=fail;b=pass'
+            Check ((((@($other.run.flaky) | Sort-Object) -join ',') -eq 'Other > a,Other > b') -and -not $other.run.broken) 'a test that passed once with the fix and failed once is flaky too, and shown'
+            $already = & $near 'a=pass;b=fail' 'a=pass;b=fail'
+            Check ($already.run.outcome -eq 'PASS' -and @($already.run.already) -contains 'Other > b' -and $already.calls.Count -eq 2) 'a test already failing on the original code is not counted, nor run again'
+            $nearTask.agent = [pscustomobject]@{}
+            $null = & $near 'a=pass;b=pass' 'a=pass;b=pass'
+            $reused = & $near 'a=pass;b=skip' 'a=pass;b=pass'
+            Check ($reused.run.base_reused -and $reused.calls.Count -eq 1 -and $reused.run.outcome -eq 'PASS') 'a kept result of the same tests on the same commit is reused'
+            $SequentialTests = $true
+            $nearTask.agent = [pscustomobject]@{ baseline_reuse_hours = 0 }
+            $one = & $near 'a=pass;b=pass' 'a=pass;b=pass'
+            Check ($one.calls.Count -eq 2 -and $one.calls[0] -match '^fix' -and $one.calls[1] -match '^base') 'with -SequentialTests the original code runs after the fix'
+            $SequentialTests = $false
+        } finally { $runTests = $savedRunner; Remove-Item Env:VIQ_CALLS, Env:VIQ_BASE, Env:VIQ_FIX, Env:VIQ_AGAIN -ErrorAction SilentlyContinue }
     } finally { Stop-BaseSuite; $WorkRoot = $savedWorkRoot }
 } finally {
     $runTests = $savedRunTests

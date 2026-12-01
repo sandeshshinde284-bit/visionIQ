@@ -84,8 +84,10 @@ Windows user. No administrator rights are needed.
   15 minutes, the run page says so at once and the ticket comment says why. When the heartbeat has
   gone stale, the cloud also stops waiting 15 minutes after the task instead of the full wait; with
   no heartbeat at all (an older agent writes none) it keeps the full wait. A busy agent is shown as busy. The
-  cloud reads this one file by name, so it needs no permission beyond what it already has. Agents
-  on several machines share the file: the newest heartbeat wins.
+  cloud lists `fix-agents/` to read every agent's heartbeat, so its service account needs
+  `storage.objects.list` on the bucket; without it the run page shows the agents as "unknown".
+  Roll out the cloud first, then the agents: an older cloud reads only `fix-agents/heartbeat.json`,
+  which a newer agent no longer writes.
 - To see why Windows stopped the task, turn on Task Scheduler's history once (administrator):
   `wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true`.
 - A laptop that sleeps pauses the agent. Keep it awake while tickets may come in, or move the agent
@@ -130,7 +132,8 @@ parameters are used only for a task that names none:
 
 | Service setting | Agent fallback | Default | What it limits |
 |---|---|---|---|
-| `DEFECT_LOCAL_REFEREE_RESERVE_MINUTES` | `-RefereeReserveMinutes` | 45 | Minutes kept for the referee after Claude Code |
+| `DEFECT_LOCAL_REFEREE_RESERVE_MINUTES` | `-RefereeReserveMinutes` | 25 (affected), 45 (full) | Minutes kept for the test check after Claude Code |
+| `DEFECT_LOCAL_MAX_CORRECTIONS` | `-MaxCorrections` (1) | 1 | Times the fix goes back to Claude Code with what the automatic test check found, then is checked again; 0: never |
 | `DEFECT_LOCAL_MAX_REVISIONS` | `-MaxRevisions` (2) | 1 | Rounds that send the fix back when the review finds a blocking problem; 0: one review only |
 | `DEFECT_LOCAL_TEST_SCOPE` | full | affected | `affected`: only the test projects that depend on the changed code (and a frontend's tests only when its files changed); `full`: the whole suite |
 | `DEFECT_LOCAL_REVIEW_MAX_TURNS` | the fix's turn budget | the fix's turn budget | A cap on each review's turns; time is its real limit |
@@ -145,9 +148,17 @@ one of its files changed. It never runs the whole suite, and ignores `VISIONIQ_D
 project, a build file (`.props`, `.targets`, `.sln`) or a frontend file whose package has no tests
 gets no nearby test, and the pull request lists it under "Please check before merging" (only the
 pipeline's full suite covers it); documentation runs none.
-Only when one of those tests fails do they run on the original code too (already failing, or
-broken by the fix) and once more with the fix (failing by chance: listed as flaky, not counted).
-If no test ran although some were chosen (they do not build with the fix), the fix stops.
+They run whatever the review says, and always on the original code too: a kept result for the
+same commit and the same tests (`-BaselineReuseHours`), or a run beside the one with the fix
+(`-SequentialTests` runs it after, for a machine short of CPU). Compared test by test, a test that
+passed before and fails, is skipped or is gone with the fix is broken; one that already failed is
+not counted. A failed test runs once more, on its own project only: it is flaky only when that
+exact test ran again and passed; a rerun that skips it, misses it or does not end well leaves it
+broken. Flaky tests are listed under "Please check before merging". When only documentation
+changed, the pull request shows the tests near the change as "Not applicable"; when changed files
+could not be mapped to a test project, "Not checked here", with the files listed. If no test ran
+although some were chosen (they do not build with the fix), the fix stops; if the original code's results are
+missing, the comparison is listed for the engineer to check.
 The repository's pipeline runs the whole suite on the pull request.
 
 With `full`, the suite on the original code starts beside Claude Code as soon as the code is fetched, and its
@@ -282,6 +293,14 @@ blocks, and so does advice of a blocking kind. Found on a real ticket: three rev
 found "3 problems", a later one asking to undo what an earlier one asked for, and a fix the
 reviewers called correct was held.
 
+After the automatic test check, a failure Claude Code can correct (red or green not proven, a test
+that passed before and fails with the fix, a build error with the fix) goes back to the fix's own
+session with the test results, at most `DEFECT_LOCAL_MAX_CORRECTIONS` times, when at least 8
+minutes are left beyond the test check's reserve. It must never skip, delete or weaken a test; red,
+green and the tests near the change then run again from the start. When time allows, the review
+looks at the corrected code; otherwise the pull request says the review saw the code before the
+correction. An environment problem, or a flaky test, is never sent back.
+
 While a blocking finding is open, the fix goes back to the same session with the open findings, at
 most `DEFECT_LOCAL_MAX_REVISIONS` times (default 2). The revision checks each against the ticket and
 the code and answers it in `responses`: `accepted` (what it changed) or `disputed` (the evidence,
@@ -353,7 +372,7 @@ the reviewer checks it.
 
 The referee's time is protected with a hard limit: every Claude Code call runs in its own process
 (`invoke-claude.ps1`) and is stopped, with everything it started, when it reaches the task's
-deadline minus the referee's reserve (`DEFECT_LOCAL_REFEREE_RESERVE_MINUTES`, default 45). A fix stopped that way is not taken; a review
+deadline minus the referee's reserve (`DEFECT_LOCAL_REFEREE_RESERVE_MINUTES`, default 25 for the tests near the change, 45 for the full suite). A fix stopped that way is not taken; a review
 stopped that way counts as not made, and the fix is held. A review or revision is not started at
 all when less than the reserve is left. The review adds one or two shorter Claude Code calls (up to
 `DEFECT_LOCAL_REVIEW_MAX_TURNS` turns each, by default the fix's own budget) to a task. The review

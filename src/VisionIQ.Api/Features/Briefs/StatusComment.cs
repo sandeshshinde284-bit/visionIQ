@@ -45,7 +45,17 @@ public sealed partial record StatusStage(string Kind, string? Detail = null, int
     private static partial Regex SafeDetail();
 
     /// <summary>The value stored as <c>published_stage</c>; a change in it is what triggers an update.</summary>
-    public string Key => (Detail is null ? Kind : Kind + ":" + Detail) + (ToCheck > 0 ? ":check" + ToCheck.ToString(CultureInfo.InvariantCulture) : "");
+    // One colon at most (the published_stage rule): the count follows the detail after a dot.
+    public string Key
+    {
+        get
+        {
+            var check = ToCheck > 0 ? "check" + ToCheck.ToString(CultureInfo.InvariantCulture) : null;
+            return Detail is null
+                ? (check is null ? Kind : Kind + ":" + check)
+                : Kind + ":" + Detail + (check is null ? "" : "." + check);
+        }
+    }
 
     /// <summary>The stage the workflow tables show. The furthest step reached wins.</summary>
     public static StatusStage From(StatusSnapshot snapshot)

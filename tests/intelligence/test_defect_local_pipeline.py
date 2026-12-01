@@ -25,6 +25,7 @@ from defect_support import (
 )
 
 from app import progress
+from app.brief.history import TicketText
 from app.config import Settings
 from app.defect import report
 from app.defect.pipeline import FixSettings, run_fix
@@ -293,7 +294,9 @@ def test_the_configured_model_of_the_runs_tier_goes_into_the_task(tmp_path: Path
         "baseline_reuse_hours",
     )
     # With no review turn cap set, the review gets the fix's own budget.
-    assert [task["agent"][name] for name in limits] == [45, 1, 55, 168]
+    assert [task["agent"][name] for name in limits] == [25, 1, 55, 168]
+    # One correction after the automatic test check by default.
+    assert task["agent"]["max_corrections"] == 1
     # One revision when the review finds a blocker, and only the tests near the change.
     assert task["agent"]["test_scope"] == "affected"
     (task,) = complex_.tasks.values()
@@ -1492,6 +1495,51 @@ def test_no_test_depending_on_the_change_is_not_an_empty_suite(tmp_path: Path) -
     assert result.pull_request is None
 
 
+def test_with_labels_a_rule_the_fix_breaks_still_stops_it(tmp_path: Path) -> None:
+    broken = {**PROVEN, "after": "FAIL"}
+    result, _ = labelled(tmp_path, rules=[broken], review=REVIEWED)
+
+    assert result.pull_request is None
+    assert any("breaks a behaviour it had to keep" in line for line in result.limitations)
+
+
+def test_with_labels_a_review_not_made_is_shown_as_not_reviewed(tmp_path: Path) -> None:
+    not_made = {"verdict": "not_reviewed", "reason": "no time left before the test check"}
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=not_made)
+
+    pr = result.pull_request
+    assert pr is not None
+    assert "| Second-pass review | \u26a0\ufe0f Not reviewed |" in pr.description
+    assert any("was not reviewed" in line for line in attention(result))
+
+
+def test_a_corrected_fix_says_so_and_flags_a_review_made_before(tmp_path: Path) -> None:
+    found = ["Passed on the original code, not with the fix: A > b"]
+    before = {"rounds": 1, "found": found, "review": "before"}
+    result, _ = labelled(tmp_path / "before", rules=[PROVEN], review=REVIEWED, correction=before)
+
+    pr = result.pull_request
+    assert pr is not None
+    assert any("sent back to correct them (1 time(s))" in line for line in result.limitations)
+    assert any("made before the fix was corrected" in line for line in attention(result))
+    assert "No blocking findings" not in pr.description
+    after = {**before, "review": "after"}
+    result, _ = labelled(tmp_path / "after", rules=[PROVEN], review=REVIEWED, correction=after)
+
+    assert result.pull_request is not None and not attention(result)
+    assert "No blocking findings" in result.pull_request.description
+
+
+def test_flaky_and_uncompared_nearby_tests_are_items_to_check(tmp_path: Path) -> None:
+    near = {"outcome": "INCONCLUSIVE", "cases": 40, "scope": "affected", "flaky": ["Usb > timing"]}
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED, suite=near)
+
+    assert result.pull_request is not None
+    checks = attention(result)
+    assert any("likely flaky" in line and "Usb > timing" in line for line in checks)
+    assert any("could not be compared" in line for line in checks)
+
+
 def test_nearby_tests_that_did_not_run_with_the_fix_stop_it(tmp_path: Path) -> None:
     # Tests were chosen but none ran: they may not build with the fix.
     stuck = {"outcome": "INCONCLUSIVE", "cases": 0, "scope": "affected"}
@@ -1499,6 +1547,67 @@ def test_nearby_tests_that_did_not_run_with_the_fix_stop_it(tmp_path: Path) -> N
 
     assert result.pull_request is None
     assert any("did not run with the fix" in line for line in result.limitations)
+
+
+def test_no_nearby_test_is_not_applicable_or_not_checked(tmp_path: Path) -> None:
+    docs = {"outcome": "PASS", "cases": 0, "scope": "affected"}
+    result, _ = labelled(tmp_path / "docs", rules=[PROVEN], review=REVIEWED, suite=docs)
+
+    assert result.pull_request is not None
+    assert "| Tests near the change | \u2796 Not applicable:" in result.pull_request.description
+    config = {"outcome": "PASS", "cases": 0, "scope": "affected", "unmapped": ["app.config"]}
+    result, _ = labelled(tmp_path / "config", rules=[PROVEN], review=REVIEWED, suite=config)
+
+    pr = result.pull_request
+    assert pr is not None
+    assert "| Tests near the change | \u26a0\ufe0f Not checked here:" in pr.description
+    assert any("app.config" in line for line in attention(result))
+
+
+def test_only_a_readable_heartbeat_says_idle_or_busy() -> None:
+    from datetime import UTC, datetime
+
+    from app.defect.pipeline import _FixRun
+
+    class Unreadable(Silent):
+        def get(self, name: str) -> bytes | None:
+            return b"not json" if name in self.beats else super().get(name)
+
+    run = object.__new__(_FixRun)
+    now = datetime.now(UTC)
+    assert run._machine_state(Unreadable(now)) == ("unknown", None)
+    assert run._machine_state(Silent(now)) == ("idle", None)
+    assert run._machine_state(Silent(now, "busy")) == ("busy", None)
+
+
+def test_a_local_fix_starts_without_predicted_files(tmp_path: Path) -> None:
+    ticket = TicketText("0" * 64, "file", "Bug 4711", "Payment gets retried after capture.")
+    sources = FakeFixSources(ticket=ticket, scope=(), candidates=(), brief=RISKY_BRIEF)
+    machine = Machine(lambda task: fixed(task, rules=[PROVEN], review=REVIEWED))
+    result, _ = local(tmp_path, machine, sources=sources, local_backup=False, incomplete_draft=True)
+
+    assert "scope_not_resolved" not in result.reason_codes
+    assert machine.tasks
+    assert any("predicted no source file" in line for line in result.limitations)
+
+
+def test_a_fix_kept_from_before_the_revision_and_a_kept_diff_are_said(tmp_path: Path) -> None:
+    kept = {"rounds": 1, "found": ["Build error with the fix: CS1002"], "before_revision": True}
+    result, _ = labelled(
+        tmp_path, rules=[PROVEN], review=REVIEWED, correction={**kept, "review": "after"}
+    )
+
+    assert any("the fix before that revision is proposed" in line for line in attention(result))
+    result, _ = labelled(tmp_path / "diff", rules=[PROVEN], review=REVIEWED, candidate_diff=True)
+
+    assert any("logs/candidate.diff" in line for line in result.limitations)
+
+
+def test_the_status_comment_counts_the_same_marker_as_the_report() -> None:
+    store = (
+        Path(__file__).parents[2] / "src/VisionIQ.Api/Features/Briefs/StatusCommentStore.cs"
+    ).read_text(encoding="utf-8")
+    assert f"LIKE '{report.ATTENTION}%'" in store
 
 
 def test_changed_files_in_no_project_are_flagged_for_the_engineer(tmp_path: Path) -> None:

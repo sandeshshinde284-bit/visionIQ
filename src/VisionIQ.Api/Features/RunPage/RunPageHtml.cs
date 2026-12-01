@@ -271,6 +271,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "machine_review_done": return "Second-pass review: " + (REVIEW[f.verdict] || words(f.verdict)) + (Number(f.findings) ? " (" + count(f.findings, "problem") + ")" : "")
         + (f.reason ? " — " + (NOREVIEW[f.reason] || words(f.reason)) : "");
       case "machine_revise_started": return "Back to the fix: " + count(f.findings, "problem") + " to address (round " + (f.round || 1) + ")";
+      case "machine_correct_started": return "Back to the fix: the automatic test check found " + count(f.problems, "problem") + " (correction " + (f.round || 1) + ")";
+      case "machine_correct_done": return f.summary ? "Fix corrected: checking it again" : "The correction ended without a new result";
       case "machine_referee_started": return "Automatic test check (no AI): the new tests on the original code, then with the fix";
       case "machine_red_green_done": return "Automatic test check: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
       case "machine_suite_started": return "Full test suite on the original and the fixed code (it takes a while)";

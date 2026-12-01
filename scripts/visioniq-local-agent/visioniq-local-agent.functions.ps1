@@ -9,6 +9,8 @@ function Limit([string]$text, [int]$length) {
 # What a kept result of the suite on the original code holds; raised when that changes, so older
 # kept results are never reused (format 1 recorded wrong durations).
 $SuiteCacheFormat = 2
+# Minutes a correction after the test check needs at least, beyond the test check's reserve.
+$MinCorrectionMinutes = 8
 
 # Why the service is sure to refuse the fix from red and green alone, or '' when it may take it.
 # The same rules as the service's check of the machine's claims (app/defect/pipeline.py): the main
@@ -174,6 +176,17 @@ function Read-Cases([string]$report) {
             elseif ($case.SelectSingleNode('skipped')) { $SkippedCase } else { $null }
     }
     return $cases
+}
+
+# Each case's target (test project, or npm:<folder>), as run-tests.ps1 marks its <testsuite>.
+function Read-CaseTargets([string]$report) {
+    $targets = @{}
+    if (-not (Test-Path $report)) { return $targets }
+    [xml]$xml = Get-Content -Raw -Encoding UTF8 $report
+    foreach ($suite in $xml.SelectNodes('//testsuite[@target]')) {
+        foreach ($case in $suite.SelectNodes('.//testcase')) { $targets["$($case.classname) > $($case.name)"] = $suite.GetAttribute('target') }
+    }
+    return $targets
 }
 
 # What one referee run proved for a set of test ids, and the exact cases that are those ids (only
