@@ -258,9 +258,32 @@ def test_every_agents_heartbeat_is_listed_with_its_time() -> None:
     beats = BucketChannel("bucket", session).list(HEARTBEAT_PREFIX)
 
     assert session.url.endswith("/b/bucket/o")
-    assert session.params["prefix"] == "fix-agents/" and session.params["maxResults"] == 50
-    assert [name for name, _ in beats] == ["fix-agents/a1.json", "fix-agents/b2.json"]
-    assert beats[0][1].isoformat().startswith("2026-11-28T15:05:16")
+    assert session.params["prefix"] == "fix-agents/"
+    # The most recent first.
+    assert [name for name, _ in beats] == ["fix-agents/b2.json", "fix-agents/a1.json"]
+    assert beats[1][1].isoformat().startswith("2026-11-28T15:05:16")
+
+
+def test_every_page_of_heartbeats_is_read_and_the_newest_kept() -> None:
+    pages = [
+        {
+            "items": [{"name": "fix-agents/old.json", "updated": "2026-01-01T00:00:00Z"}],
+            "nextPageToken": "p2",
+        },
+        {"items": [{"name": "fix-agents/zz-new.json", "updated": "2026-11-28T15:00:00Z"}]},
+    ]
+    tokens: list[Any] = []
+
+    class Paged:
+        def get(self, url: str, **kwargs: Any) -> Any:
+            tokens.append(kwargs["params"].get("pageToken"))
+            body = pages[len(tokens) - 1]
+            return type("R", (), {"status_code": 200, "json": lambda self: body})()
+
+    beats = BucketChannel("bucket", Paged()).list(HEARTBEAT_PREFIX, limit=1)
+
+    assert tokens == [None, "p2"]
+    assert [name for name, _ in beats] == ["fix-agents/zz-new.json"]
 
 
 def test_only_known_machine_steps_with_plain_facts_are_shown() -> None:

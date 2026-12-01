@@ -78,6 +78,7 @@ from app.defect.local_fix import (
     parse_result,
     pull_request_url,
     quality_check,
+    review_clean,
     wait_for_result,
     work_item_url,
 )
@@ -1476,6 +1477,16 @@ class _FixRun:
                 "The project's suite was reported as passing with broken tests or with no tests, "
                 "which cannot both be true."
             )
+        if (
+            suite is not None
+            and suite.scope == "affected"
+            and suite.cases == 0
+            and suite.outcome != "PASS"
+        ):
+            return refuse(
+                "The tests near the change did not run with the fix (the automatic test check "
+                f"reported {suite.outcome}): they may not build with it."
+            )
         # Found in review: a fix whose own tests or suite failed ended the run as FAIL with no
         # backup. Every claim is known now, so such a fix hands over to the cloud fixer instead.
         unproved: list[str] = []
@@ -1619,10 +1630,10 @@ class _FixRun:
             green_ids[test.path] = self._record(
                 "candidate", "candidate", sha, green_manifest, test.green, test.test_ids[0]
             )
-        red = primary.red  # FAIL_TARGET_SIGNATURE unless marked for the engineer above
+        red = primary.red  # FAIL_TARGET_SIGNATURE, checked before anything was written
         signature = redact(red.signature).text if red.signature else None
         self.reproduction = Reproduction(
-            reproducibility=_REPRODUCIBILITY.get(red.outcome, "INCONCLUSIVE"),
+            reproducibility="REPRODUCED",
             test=GeneratedTest(
                 path=primary.path,
                 test_id=primary.test_ids[0],
@@ -1650,7 +1661,7 @@ class _FixRun:
             execution_ids=[green_ids[primary.path]],
             failure_signature=redact(green.signature).text if green.signature else None,
         )
-        # Every test was checked red and green, or the gap is marked for the engineer.
+        # Every test was checked red before and green with the fix before anything was written.
         for test in modified:
             if test.path in changed_lines:
                 # Not "proven red then green": the referee ran the test ids the machine named,
@@ -1717,7 +1728,7 @@ class _FixRun:
         )
         # Items to check go first, marked by their prefix.
         self.limitations[0:0] = [f"{report.ATTENTION} {clean(line)}" for line in attention]
-        if label and result.review is not None and not holds:
+        if label and review_clean(result.review):
             self.limitations.append(report.REVIEW_CLEAN)
         if attention:
             progress.record("fix_flagged", "intelligence", "done", problems=len(attention))
@@ -1757,8 +1768,8 @@ class _FixRun:
             files = clean("; ".join(suite.unmapped[:5]))
             self.limitations.insert(
                 0,
-                f"{report.ATTENTION} No nearby test could be chosen for these changed files, which "
-                f"are in no project: {files}. Only the pipeline's full suite covers them.",
+                f"{report.ATTENTION} No nearby test could be chosen for these changed files: "
+                f"{files}. Only the pipeline's full suite covers them.",
             )
         if suite.scope == "affected":
             ran = (

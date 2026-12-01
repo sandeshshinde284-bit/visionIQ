@@ -1336,7 +1336,7 @@ def test_the_wait_ends_early_when_no_agent_checks_in(tmp_path: Path) -> None:
 
 
 def test_with_several_agents_one_free_agent_means_listening(tmp_path: Path, monkeypatch) -> None:
-    # Seen live with two laptops: they shared one heartbeat file and the newest hid the other.
+    # Each agent has its own heartbeat, so one agent cannot hide another.
     from datetime import UTC, datetime, timedelta
 
     stages: list[str] = []
@@ -1391,7 +1391,7 @@ def attention(result: FixResult) -> list[str]:
 def test_with_labels_open_review_findings_mark_the_draft_pr_instead_of_holding_it(
     tmp_path: Path,
 ) -> None:
-    # Found live: three runs of one ticket, a correct fix each time, and no engineer saw any.
+    # A blocking review finding labels the draft instead of holding it.
     review = reviewed(
         finding("F1", "blocking", "behaviour_change", "return fares change"), verdict="concerns"
     )
@@ -1490,6 +1490,15 @@ def test_no_test_depending_on_the_change_is_not_an_empty_suite(tmp_path: Path) -
     result, _ = labelled(tmp_path / "full", rules=[PROVEN], review=REVIEWED, suite=full)
 
     assert result.pull_request is None
+
+
+def test_nearby_tests_that_did_not_run_with_the_fix_stop_it(tmp_path: Path) -> None:
+    # Tests were chosen but none ran: they may not build with the fix.
+    stuck = {"outcome": "INCONCLUSIVE", "cases": 0, "scope": "affected"}
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED, suite=stuck)
+
+    assert result.pull_request is None
+    assert any("did not run with the fix" in line for line in result.limitations)
 
 
 def test_changed_files_in_no_project_are_flagged_for_the_engineer(tmp_path: Path) -> None:

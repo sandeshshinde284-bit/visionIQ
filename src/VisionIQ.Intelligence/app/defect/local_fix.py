@@ -57,8 +57,9 @@ _RESERVED_FACTS = {"stage", "component", "status"}
 MAX_PROGRESS_BYTES = 64 * 1024
 # Each agent's heartbeat: <prefix><agent id>.json (the agent's $HeartbeatPrefix).
 HEARTBEAT_PREFIX = "fix-agents/"
-# Heartbeats read at most.
+# Heartbeats read at most (the most recent), and listing pages read at most.
 MAX_HEARTBEATS = 50
+MAX_LIST_PAGES = 10
 # An agent beats every 5 minutes; silent for longer than this, it is not listening.
 MACHINE_SILENT_MINUTES = 15
 TASK_VERSION = 1
@@ -287,6 +288,15 @@ class LocalFixResult(_Model):
     suite: LocalSuite | None = None
     machine: LocalMachine
     agent: LocalAgent
+
+
+def review_clean(review: LocalReview | None) -> bool:
+    """Whether the second-pass review ran, checked the impact and left no blocking finding open."""
+    if review is None or review.verdict in ("not_reviewed", "concerns"):
+        return False
+    if len(review.impact_check.strip()) < MIN_IMPACT_CHECK_CHARS:
+        return False
+    return not any(blocks(finding) for finding in review.findings if not closed(finding))
 
 
 def quality_check(
@@ -614,22 +624,36 @@ class BucketChannel:
         )
 
     def list(self, prefix: str, limit: int = MAX_HEARTBEATS) -> list[tuple[str, datetime]]:
-        """The objects under ``prefix``, at most ``limit``: name and when last written (storage's
-        clock)."""
-        response = self._session.get(
-            f"{STORAGE_API}/storage/v1/b/{self._bucket}/o",
-            params={"prefix": prefix, "fields": "items(name,updated)", "maxResults": limit},
-            timeout=30,
-        )
-        if response.status_code != 200:
-            raise RuntimeError(f"list_http_{response.status_code}")
-        return [
-            (
-                str(item["name"]),
-                datetime.fromisoformat(str(item["updated"]).replace("Z", "+00:00")),
+        """The ``limit`` most recently written objects under ``prefix``: name and when last
+        written (storage's clock). Every page is read, so an old object cannot hide a new one."""
+        found: list[tuple[str, datetime]] = []
+        token: str | None = None
+        for _ in range(MAX_LIST_PAGES):
+            params: dict[str, Any] = {
+                "prefix": prefix,
+                "fields": "items(name,updated),nextPageToken",
+                "maxResults": 1000,
+            }
+            if token:
+                params["pageToken"] = token
+            response = self._session.get(
+                f"{STORAGE_API}/storage/v1/b/{self._bucket}/o", params=params, timeout=30
             )
-            for item in response.json().get("items", [])
-        ][:limit]
+            if response.status_code != 200:
+                raise RuntimeError(f"list_http_{response.status_code}")
+            body = response.json()
+            found.extend(
+                (
+                    str(item["name"]),
+                    datetime.fromisoformat(str(item["updated"]).replace("Z", "+00:00")),
+                )
+                for item in body.get("items", [])
+            )
+            token = body.get("nextPageToken")
+            if not token:
+                break
+        found.sort(key=lambda item: item[1], reverse=True)
+        return found[:limit]
 
 
 def machine_steps(raw: bytes | None, run_id: str) -> list[dict[str, Any]]:

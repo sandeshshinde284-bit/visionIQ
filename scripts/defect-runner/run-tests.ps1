@@ -408,9 +408,22 @@ if ($Mode -eq 'test-files') {
     }
 }
 
+# Every project in the nearest folder at or above a file that holds one.
+function Find-OwnerProjects([string]$relativeFile) {
+    $folder = Split-Path ([IO.Path]::GetFullPath((Join-Path $root $relativeFile))) -Parent
+    while ($folder -and $folder.Length -ge $root.Length -and $folder.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        $hits = @(Get-ChildItem -LiteralPath $folder -Filter '*.csproj' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        if ($hits) { return $hits }
+        if ($folder.Length -eq $root.Length) { break }
+        $folder = Split-Path $folder -Parent
+    }
+    return @()
+}
+
 # affected: the test projects that reference a changed file's project, and a changed Node package's tests.
 function Get-AffectedTargets([string[]]$paths) {
     $users = @{}  # project (lower-case full path) -> the projects that reference it
+    $linked = @()  # files a project includes from outside its folder: lower-case path or folder prefix
     $unmapped = @()  # what no test could be chosen for
     foreach ($project in @(Find-All '*.csproj')) {
         $folder = Split-Path $project -Parent
@@ -422,6 +435,14 @@ function Get-AffectedTargets([string[]]$paths) {
             if (-not $users.ContainsKey($referenced)) { $users[$referenced] = New-Object System.Collections.Generic.List[string] }
             $users[$referenced].Add($project)
         }
+        foreach ($match in [regex]::Matches($text, '<(?:Compile|Content|None|EmbeddedResource)\s+Include="([^"]+)"')) {
+            foreach ($item in ($match.Groups[1].Value -split ';')) {
+                if ($item -notmatch '\.\.' -or $item -match '\$\(') { continue }
+                # A wildcard include links the folder before its first wildcard.
+                $part = (($item -split '\*', 2)[0]) -replace '[\\/]', [IO.Path]::DirectorySeparatorChar
+                $linked += @{ prefix = [IO.Path]::GetFullPath((Join-Path $folder $part)).ToLowerInvariant(); project = $project }
+            }
+        }
     }
     $nodeTested = @(Get-NodeSuiteDirs)
     $start = @(); $node = [ordered]@{}
@@ -431,15 +452,17 @@ function Get-AffectedTargets([string[]]$paths) {
         if ($extension -eq '.csproj') { $start += [IO.Path]::GetFullPath((Join-Path $root $relative)); continue }
         # Documentation cannot fail a test.
         if ($extension -in '.md', '.txt') { continue }
+        # Build files can change every project below them: left to the pipeline's full suite.
+        if ($extension -in '.props', '.targets', '.sln', '.slnx') { $unmapped += $relative; continue }
         if ($nodeExtensions -contains $extension) {
             $found = Find-Above $relative 'package.json'
-            if (-not $found) { $unmapped += $relative; continue }
-            $dir = Get-Relative (Split-Path $found -Parent)
-            if ($nodeTested -contains $dir) { $node[$dir] = $true }
+            $dir = if ($found) { Get-Relative (Split-Path $found -Parent) } else { $null }
+            if ($null -ne $dir -and $nodeTested -contains $dir) { $node[$dir] = $true } else { $unmapped += $relative }
             continue
         }
-        $owner = Find-Above $relative '*.csproj'
-        if ($owner) { $start += $owner } else { $unmapped += $relative }
+        $full = [IO.Path]::GetFullPath((Join-Path $root $relative)).ToLowerInvariant()
+        $owners = @(Find-OwnerProjects $relative) + @($linked | Where-Object { $full.StartsWith($_.prefix) } | ForEach-Object { $_.project })
+        if ($owners) { $start += $owners } else { $unmapped += $relative }
     }
     $seen = @{}
     $queue = New-Object System.Collections.Generic.Queue[string]
@@ -476,8 +499,8 @@ if ($Mode -eq 'affected') {
 
 # suite: everything found (or configured), one JUnit report (the reader takes every <testcase> in the file).
 if ($affected) {
-    # A configured .NET target replaces the affected projects.
-    $dotnetTargets = if ($affected.dotnet -and $env:VISIONIQ_DOTNET_TARGET) { @($env:VISIONIQ_DOTNET_TARGET) } else { @($affected.dotnet) }
+    # Only the affected projects: a configured .NET target could be the whole solution.
+    $dotnetTargets = @($affected.dotnet)
     $nodeDirs = @($affected.node)
 } else {
     $dotnetTargets = @(Get-DotnetSuiteTargets)

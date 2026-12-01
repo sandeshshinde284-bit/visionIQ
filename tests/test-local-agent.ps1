@@ -667,6 +667,16 @@ try {
         'ui/src/App.vue' = '<template/>'
         'README.md' = 'docs'
         'tools.cs' = 'class Tool {}'
+        'Pay/Pay.csproj' = '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+        'Pay/Pay.Legacy.csproj' = '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+        'Pay/Card.cs' = 'class Card {}'
+        'Pay.Legacy.Tests/Pay.Legacy.Tests.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="1" /><ProjectReference Include="..\Pay\Pay.Legacy.csproj" /></ItemGroup></Project>'
+        'Common/Util.cs' = 'class Util {}'
+        'Linker/Linker.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="..\Common\*.cs" /></ItemGroup></Project>'
+        'Linker.Tests/Linker.Tests.csproj' = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="1" /><ProjectReference Include="..\Linker\Linker.csproj" /></ItemGroup></Project>'
+        'Directory.Build.props' = '<Project></Project>'
+        'admin/package.json' = '{}'
+        'admin/src/Form.vue' = '<template/>'
     }
     foreach ($entry in $layout.GetEnumerator()) {
         $target = Join-Path $fake $entry.Key
@@ -681,6 +691,13 @@ try {
     Check ((& $plan 'README.md') -match 'no test project depends on the changed files') 'documentation runs no test'
     $loose = & $plan 'tools.cs;Lib/Code.cs'
     Check (($loose -match 'no test chosen for: tools\.cs') -and ($loose -match 'Lib\.Tests') -and -not ($loose -match 'Other\.Tests|\.sln')) 'a file in no project is named, and the whole suite never runs'
+    Check ((& $plan 'Pay/Card.cs') -match 'Pay\.Legacy\.Tests') 'every project in the owning folder counts'
+    Check ((& $plan 'Common/Util.cs') -match 'Linker\.Tests') 'a project that links a file from another folder counts'
+    $build = & $plan 'Directory.Build.props;admin/src/Form.vue'
+    Check (($build -match 'no test chosen for: Directory\.Build\.props; admin/src/Form\.vue') -and -not ($build -match 'dotnet test|npm')) 'build files and untested frontend files are named for the engineer'
+    $env:VISIONIQ_DOTNET_TARGET = 'All.sln'
+    try { $target = & $plan 'Lib/Code.cs' } finally { Remove-Item Env:VISIONIQ_DOTNET_TARGET }
+    Check (($target -match 'Lib\.Tests') -and -not ($target -match 'All\.sln')) 'a configured .NET target never widens the nearby tests'
 } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $fake }
 Check ($agentScript -match 'if \(\$testScope -eq ''full''\) \{ Start-BaseSuite' -and $agentScript -match 'test_scope\)" -eq ''affected''') 'the whole suite runs beside Claude Code only for a task that asks for it'
 

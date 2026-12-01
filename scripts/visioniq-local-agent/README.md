@@ -137,16 +137,18 @@ parameters are used only for a task that names none:
 | `DEFECT_LOCAL_BASELINE_REUSE_HOURS` | `-BaselineReuseHours` | 168 | Hours a kept suite result is reused (0: never) |
 
 With `DEFECT_LOCAL_TEST_SCOPE=affected` (the default) the referee runs only the tests that can
-see the change, with the fix: `run-tests.ps1 -Mode affected` finds each changed file's project
-(the nearest `.csproj`) and every test project that references it, directly or through other
+see the change, with the fix: `run-tests.ps1 -Mode affected` finds each changed file's projects
+(every `.csproj` in the nearest folder that has one, and any project that links the file from
+outside its folder) and every test project that references it, directly or through other
 projects, from the repository's own `<ProjectReference>` lines, and a frontend's tests only when
-one of its files changed. It never runs the whole suite: a changed file in no project gets no
-nearby test, and the pull request lists it under "Please check before merging" (only the
+one of its files changed. It never runs the whole suite, and ignores `VISIONIQ_DOTNET_TARGET`: a changed file in no
+project, a build file (`.props`, `.targets`, `.sln`) or a frontend file whose package has no tests
+gets no nearby test, and the pull request lists it under "Please check before merging" (only the
 pipeline's full suite covers it); documentation runs none.
 Only when one of those tests fails do they run on the original code too (already failing, or
 broken by the fix) and once more with the fix (failing by chance: listed as flaky, not counted).
-Found live: the whole suite took 30 minutes of a run, and a timing test of an unrelated hardware
-project stopped a correct fix. The repository's pipeline runs the whole suite on the pull request.
+If no test ran although some were chosen (they do not build with the fix), the fix stops.
+The repository's pipeline runs the whole suite on the pull request.
 
 With `full`, the suite on the original code starts beside Claude Code as soon as the code is fetched, and its
 result is kept in `<WorkRoot>\suite-cache`. It is reused only for the same repository, commit,

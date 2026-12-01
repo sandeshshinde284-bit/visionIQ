@@ -386,7 +386,9 @@ function Invoke-AffectedTests($task, [string]$work, [string]$logs, [string]$fixT
     $run = @{ after = $after; before = $null; broken = @(); already = @(); flaky = @(); none = $none; ms = $after.ms; unmapped = $unmapped
         outcome = $(if ($none) { 'PASS' } else { $after.outcome }) }
     $failing = @($after.cases.GetEnumerator() | Where-Object { $null -ne $_.Value -and $_.Value -ne $SkippedCase -and $own -notcontains $_.Key })
-    if ($none -or $after.cases.Count -eq 0) { return $run }
+    if ($none) { return $run }
+    # No case ran although tests were chosen: a build or start failure, never a pass.
+    if ($after.cases.Count -eq 0) { if ($run.outcome -eq 'PASS') { $run.outcome = 'INCONCLUSIVE' }; return $run }
     if (-not $failing) {
         # The fix's own tests are judged by red and green, not here.
         if ($run.outcome -ne 'ENVIRONMENT_ERROR') { $run.outcome = 'PASS' }
