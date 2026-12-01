@@ -20,7 +20,7 @@ from test_config import settings as app_settings
 from test_defect_pipeline import outcome
 from test_llm_gateway import CONTEXT, ledger
 
-from app.defect.complexity import assess, tier_for_attempt
+from app.defect.complexity import assess, review_tier, tier_for_attempt
 from app.llm import factory
 from app.llm.gateway import ModelGateway
 from app.llm.routing import RoutingPolicy
@@ -132,6 +132,26 @@ def test_the_rating_says_why_and_its_thresholds_are_configurable() -> None:
     )
     assert assess(4, "LOW", [], simple_max_files=4).tier == "simple"
     assert assess(4, "LOW", [], complex_min_files=4).tier == "complex"
+
+
+@pytest.mark.parametrize(
+    ("files", "band", "areas", "tier"),
+    [
+        (1, "LOW", [], "simple"),
+        (1, "HIGH", [], "standard"),  # a risky area, a small change: the review is complex
+        (0, "HIGH", [], "standard"),
+        (6, "LOW", [], "complex"),
+        (1, "LOW", ["payment"], "complex"),
+    ],
+)
+def test_for_the_local_agent_high_risk_does_not_raise_the_fix(files, band, areas, tier) -> None:
+    assert assess(files, band, areas, risk_raises_tier=False).tier == tier
+
+
+def test_a_high_risk_area_gets_the_complex_review_not_a_complex_fix() -> None:
+    assert review_tier("standard", "HIGH") == "complex"
+    assert review_tier("simple", "LOW") == "simple"
+    assert review_tier("standard", None) == "standard"
 
 
 def test_each_failed_attempt_moves_one_tier_up() -> None:

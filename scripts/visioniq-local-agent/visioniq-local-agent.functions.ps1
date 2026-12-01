@@ -178,6 +178,14 @@ function Read-Cases([string]$report) {
     return $cases
 }
 
+# Build errors with the fix that the original code's test log does not have.
+function Get-NewBuildErrors([string]$fixLog, [string]$baseLog, [string]$work) {
+    $read = { param($path) if (Test-Path $path) { @(Select-String -LiteralPath $path -Pattern 'error (CS|TS|MSB)\d+' | ForEach-Object {
+                ($_.Line.Trim() -replace [regex]::Escape((Join-Path $work 'fix')), '' -replace [regex]::Escape((Join-Path $work 'base')), '' -replace '\s*\[[^\]]*\]\s*$', '') }) } else { @() } }
+    $base = @(& $read $baseLog)
+    return @(& $read $fixLog | Where-Object { $base -notcontains $_ } | Select-Object -Unique -First 15)
+}
+
 # Each case's target (test project, or npm:<folder>), as run-tests.ps1 marks its <testsuite>.
 function Read-CaseTargets([string]$report) {
     $targets = @{}
@@ -271,8 +279,8 @@ function Group-CasesByMethod($cases) {
 # are gone with the fix (found in review: a fix that stopped a test project from building dropped
 # its cases and the suite said PASS), and cases that passed before and are skipped with the fix.
 # A case skipped in both runs changes nothing. The fix's own cases ($own, exact keys from red
-# and green) are judged there; a test that disappeared from one of the fix's own test classes is an
-# updated existing test, which the cloud lists for an engineer. A run that exited with an error
+# and green) are judged there; a test that disappeared from one of the fix's own test classes may
+# be an updated existing test, so it is listed apart ("removed") for an engineer. A run that exited with an error
 # though no case failed proves nothing: the outcome is then at best INCONCLUSIVE.
 # Compared case by case; only a case whose exact name is missing from the other run is matched by
 # its test method: a parameterized test's name carries its arguments, and generated ones
@@ -312,10 +320,11 @@ function Get-SuiteBreaks($before, $after, [string[]]$own) {
     }
     # Cases that passed before and whose exact name is gone: renamed when the method has as many new
     # names in the fix's run, dropped otherwise.
-    $gone = @{}
+    $gone = @{}; $removed = New-Object System.Collections.Generic.List[string]
     foreach ($case in $before.cases.GetEnumerator()) {
         if ($null -ne $case.Value -or $after.cases.ContainsKey($case.Key)) { continue }
-        if ($ownClasses -contains ($case.Key -split ' > ', 2)[0]) { continue }
+        if ($own -contains $case.Key) { continue }
+        if ($ownClasses -contains ($case.Key -split ' > ', 2)[0]) { $removed.Add($case.Key); continue }
         $method = Get-CaseMethod $case.Key
         $gone[$method] = 1 + [int]$gone[$method]
     }
@@ -333,7 +342,7 @@ function Get-SuiteBreaks($before, $after, [string[]]$own) {
         elseif ($before.outcome -eq 'ENVIRONMENT_ERROR' -or $after.outcome -eq 'ENVIRONMENT_ERROR') { 'INCONCLUSIVE' }
         else { 'PASS' }
     if ($after.cases.Count -eq 0 -and $before.cases.Count -gt 0) { $broken = @('no test of the suite ran with the fix') }
-    return @{ outcome = $outcome; broken = $broken; already = $already }
+    return @{ outcome = $outcome; broken = $broken; already = $already; removed = @($removed | Select-Object -Unique) }
 }
 
 # A log as it may leave the machine: credentials in URLs, tokens and passwords masked, and cut

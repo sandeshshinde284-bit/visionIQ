@@ -254,7 +254,7 @@ def test_the_task_carries_the_brief_the_links_and_the_rules(tmp_path: Path) -> N
     # The run is rated even without a model configured; the task then names none and the
     # machine uses its own default.
     assert task["agent"]["tier"] == "standard" and "model" not in task["agent"]
-    assert task["agent"]["max_turns"] == 80
+    assert task["agent"]["max_turns"] == 120
 
 
 class HighRisk(FakeFixSources):
@@ -299,10 +299,24 @@ def test_the_configured_model_of_the_runs_tier_goes_into_the_task(tmp_path: Path
     assert task["agent"]["max_corrections"] == 1
     # One revision when the review finds a blocker, and only the tests near the change.
     assert task["agent"]["test_scope"] == "affected"
+    assert task["agent"]["test_reach"] == "direct"
+    assert task["agent"]["correction_model"] == "model-for-complex"
     (task,) = complex_.tasks.values()
-    assert (task["agent"]["tier"], task["agent"]["model"]) == ("complex", "model-for-complex")
-    assert task["agent"]["review_model"] == "review-for-complex"
+    assert (task["agent"]["tier"], task["agent"]["model"]) == ("standard", "model-for-standard")
+    assert (task["agent"]["review_tier"], task["agent"]["review_model"]) == (
+        "complex",
+        "review-for-complex",
+    )
     assert "risk_band_high" in task["agent"]["reasons"]
+
+
+def test_the_local_fix_is_sized_by_the_source_files_it_will_change(tmp_path: Path) -> None:
+    machine = Machine(fixed)
+    sources = FakeFixSources(scope=(SOURCE, SOURCE, OLD_TEST))
+    local(tmp_path, machine, sources=sources, local_models=CONFIGURED)
+
+    (task,) = machine.tasks.values()
+    assert "scope_files_1" in task["agent"]["reasons"]
 
 
 def test_with_no_machine_answering_the_cloud_fixer_runs_as_the_backup(tmp_path: Path) -> None:
@@ -1528,6 +1542,22 @@ def test_a_corrected_fix_says_so_and_flags_a_review_made_before(tmp_path: Path) 
 
     assert result.pull_request is not None and not attention(result)
     assert "No blocking findings" in result.pull_request.description
+
+
+def test_strict_mode_holds_a_corrected_fix_its_review_did_not_see(tmp_path: Path) -> None:
+    stale = {"rounds": 1, "found": ["Build error with the fix: CS1002"], "review": "before"}
+    machine = Machine(lambda task: fixed(task, rules=[PROVEN], review=REVIEWED, correction=stale))
+    result, _ = local(tmp_path, machine, sources=FakeFixSources(brief=RISKY_BRIEF))
+
+    assert result.pull_request is None
+    assert any("corrected code was not reviewed" in line for line in result.limitations)
+
+
+def test_tests_gone_from_a_changed_test_class_are_items_to_check(tmp_path: Path) -> None:
+    near = {"outcome": "PASS", "cases": 30, "scope": "affected", "removed": ["Railcard > invalid"]}
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED, suite=near)
+
+    assert any("Railcard > invalid" in line for line in attention(result))
 
 
 def test_flaky_and_uncompared_nearby_tests_are_items_to_check(tmp_path: Path) -> None:

@@ -151,6 +151,8 @@ class LocalSuite(_Model):
     flaky: list[_Name] = Field(default_factory=list, max_length=50)
     # Changed files in no project: no nearby test could be chosen for them.
     unmapped: list[_Name] = Field(default_factory=list, max_length=50)
+    # Passed on the original code, gone with the fix, in a test class the fix changed.
+    removed: list[_Name] = Field(default_factory=list, max_length=50)
 
 
 class LocalChange(_Model):

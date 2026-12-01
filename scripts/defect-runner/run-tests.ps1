@@ -38,6 +38,8 @@
                                                        Never the whole suite: a changed file in no project
                                                        is named on a "no test chosen for" line; with none
                                                        affected, nothing runs (an empty report)
+    -Reach direct                                      with affected: only the test projects that reference a
+                                                       changed file's project directly (or are that project)
     -Only <a;b>                                        with affected: only these of the affected targets (a test
                                                        project's path, or npm:<package folder>), as the report
                                                        marks them on each <testsuite target="...">
@@ -50,6 +52,7 @@ param(
     [string]$TestPaths = '',
     [string]$ChangedPaths = '',
     [string]$Only = '',
+    [ValidateSet('all', 'direct')][string]$Reach = 'all',
     [string]$Report = '',
     [switch]$Plan
 )
@@ -475,6 +478,14 @@ function Get-AffectedTargets([string[]]$paths) {
     foreach ($project in $start) {
         $key = $project.ToLowerInvariant()
         if (-not $seen.ContainsKey($key)) { $seen[$key] = $project; $queue.Enqueue($key) }
+    }
+    # direct: the changed projects and the projects that reference one of them, one step only.
+    if ($Reach -eq 'direct') {
+        foreach ($key in @($queue.ToArray())) {
+            if (-not $users.ContainsKey($key)) { continue }
+            foreach ($user in $users[$key]) { $seen[$user.ToLowerInvariant()] = $user }
+        }
+        $queue.Clear()
     }
     while ($queue.Count -gt 0) {
         $key = $queue.Dequeue()

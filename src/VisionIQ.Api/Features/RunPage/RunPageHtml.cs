@@ -275,10 +275,10 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "machine_correct_done": return f.summary ? "Fix corrected: checking it again" : "The correction ended without a new result";
       case "machine_referee_started": return "Automatic test check (no AI): the new tests on the original code, then with the fix";
       case "machine_red_green_done": return "Automatic test check: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
-      case "machine_suite_started": return "Full test suite on the original and the fixed code (it takes a while)";
-      case "machine_suite_done": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + (Number(f.already_failing) ? ", " + f.already_failing + " already failing before" : "") + ")";
-      case "machine_suite_skipped": return f.reason === "deadline" ? "Full test suite not completed before the deadline: the fix is not verified"
-        : f.reason === "red_green" ? "Full test suite skipped: the new tests did not prove the fix" : "Full test suite skipped: the review held the fix";
+      case "machine_suite_started": return f.scope === "affected" ? "Tests near the change, on the original and the fixed code" : "Full test suite on the original and the fixed code (it takes a while)";
+      case "machine_suite_done": return (f.scope === "affected" ? "Tests near the change: " : "Full test suite: ") + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + (Number(f.already_failing) ? ", " + f.already_failing + " already failing before" : "") + ")";
+      case "machine_suite_skipped": return f.reason === "deadline" ? "Other tests not completed before the deadline: the fix is not verified"
+        : f.reason === "red_green" ? "Other tests skipped: the new tests did not prove the fix" : "Other tests skipped: the review held the fix";
       case "machine_ended": return "The developer machine ended without a fix (" + words(f.result) + ")";
       case "machine_result_sent": return "Result sent to VisionIQ";
       default: return null;
@@ -334,7 +334,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "no_machine_listening": return (((r.facts || {}).silent_minutes == null) ? "Developer machine: " : "No developer machine is listening: ") + silence(r);
       case "fix_held": return "Fix held for an engineer: the second-pass review found " + count(f.problems, "problem") + "; no pull request";
       case "regression_checked": return "Related tests: " + words(f.outcome);
-      case "suite_checked": return "Full test suite: " + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + ")";
+      case "suite_checked": return (f.scope === "affected" ? "Tests near the change: " : "Full test suite: ") + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + ")";
       case "fix_finished": return "Fix run finished: " + words(f.verdict);
       case "fix_stored": return "Fix result stored";
       case "attempt_failed": return "Attempt stopped (" + (f.error_type || "error") + "); trying again in " + (f.retry_in_seconds || "?") + " s";
@@ -650,9 +650,9 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       suite ? "Other tests" : "Other tests still pass",
       suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")
         + (Number((suite.facts || {}).already_failing) ? "; " + (suite.facts || {}).already_failing + " already failing before" : "")
-        : cut ? "The suite did not finish before the deadline, so nothing shows the rest of the project still works. The fix is not verified."
+        : cut ? "The other tests did not finish before the deadline, so nothing shows the rest of the project still works. The fix is not verified."
         : unproven ? "Not run: the new tests did not prove the fix, so it cannot be taken."
-        : held ? "Not run: the fix was held, so the full suite was skipped." : null);
+        : held ? "Not run: the fix was held, so the other tests were skipped." : null);
     tile(3, pull ? "green" : held ? "red" : "", pull ? "PR " + pull : held ? "Held" : end ? words((end.facts || {}).verdict) : null,
       pull ? "Draft pull request for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
       held ? count((held.facts || {}).problems, "problem") + " from the second-pass review, listed in the comment on the ticket."

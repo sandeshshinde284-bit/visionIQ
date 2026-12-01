@@ -167,7 +167,7 @@ class Settings(BaseSettings):
     defect_local_model_simple: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     defect_local_model_standard: str = Field(default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     defect_local_model_complex: str = Field(default="opus", pattern=r"^[A-Za-z0-9._-]{1,80}$")
-    defect_local_max_turns: int = Field(default=80, ge=5, le=400)
+    defect_local_max_turns: int = Field(default=120, ge=5, le=400)
     # The second-pass review's model, by the same complexity tier.
     defect_local_review_model_simple: str = Field(
         default="sonnet", pattern=r"^[A-Za-z0-9._-]{1,80}$"
@@ -191,8 +191,8 @@ class Settings(BaseSettings):
     defect_local_baseline_reuse_hours: int = Field(default=168, ge=0, le=8760)
     # label: failed tests stop the fix, findings and rules mark the draft PR; stop: all stop.
     defect_local_checks: Literal["label", "stop"] = "label"
-    # affected: only the test projects that depend on the change; full: the whole suite.
-    defect_local_test_scope: Literal["affected", "full"] = "affected"
+    # direct: test projects referencing the change; affected: all that depend on it; full: all.
+    defect_local_test_scope: Literal["direct", "affected", "full"] = "direct"
     # RPT-02 proof of concept: when set, the report of a ticket is written to this private
     # bucket each time one of its runs is answered (reports/<project>/<ticket>/report.html).
     # Empty (the default) writes nothing. The bucket must exist; it is never created.

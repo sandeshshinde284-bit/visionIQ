@@ -249,6 +249,18 @@ public sealed class PostgresRunPageReader(
         "The tests and the fix were written by",
     ];
 
+    // What a reviewer must act on first: items to check, risks, the review's advice, gaps in the test.
+    private static readonly string[] CheckOrder =
+    [
+        "Check before merging:", "Warning:", "Review advice (", "Not covered by the new test",
+    ];
+
+    private static int CheckRank(string line)
+    {
+        var rank = Array.FindIndex(CheckOrder, prefix => line.StartsWith(prefix, StringComparison.Ordinal));
+        return rank < 0 ? CheckOrder.Length : rank;
+    }
+
     /// <summary>
     /// What the fix run concluded, as the page shows it: the verdict and its reasons, the cause and the change in
     /// words, the reproduction test, the files changed, what a reviewer must check, and where the change is. The
@@ -272,8 +284,9 @@ public sealed class PostgresRunPageReader(
         }
 
         var checks = new JsonArray();
-        foreach (var line in (fix["limitations"] as JsonArray ?? []).Select(item => Short(item, 400)).OfType<string>()
-                     .Where(line => !NotChecks.Any(prefix => line.StartsWith(prefix, StringComparison.Ordinal))).Distinct().Take(6))
+        foreach (var line in (fix["limitations"] as JsonArray ?? []).Select(item => Short(item, 700)).OfType<string>()
+                     .Where(line => !NotChecks.Any(prefix => line.StartsWith(prefix, StringComparison.Ordinal))).Distinct()
+                     .OrderBy(CheckRank).Take(10))
         {
             checks.Add(line);
         }

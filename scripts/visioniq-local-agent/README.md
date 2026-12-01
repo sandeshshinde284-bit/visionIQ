@@ -121,8 +121,12 @@ request, and the comment on the ticket says why.
 VisionIQ also decides how Claude Code works on each task, and the agent follows it: the model by the
 run's complexity tier, the same rating that picks the cloud fixer's model
 (`DEFECT_LOCAL_MODEL_SIMPLE`, `DEFECT_LOCAL_MODEL_STANDARD`, `DEFECT_LOCAL_MODEL_COMPLEX`, default
-`sonnet`, `sonnet`, `opus`), and the turn budget (`DEFECT_LOCAL_MAX_TURNS`, default 80). The
+`sonnet`, `sonnet`, `opus`), and the turn budget (`DEFECT_LOCAL_MAX_TURNS`, default 120). The
 agent's `-Model`, `-HighRiskModel` and `-MaxTurns` are used only for a task that names none.
+The tier follows the files the fix is expected to change (named by the brief or the ticket), not
+the files read for context: complex from 6 such files, or a restricted area. A brief that rates
+the area's risk HIGH makes the review complex, not the fix. A correction after the test check
+uses the complex tier's model.
 The second-pass review has its own model by the same tier (`DEFECT_LOCAL_REVIEW_MODEL_SIMPLE`,
 `DEFECT_LOCAL_REVIEW_MODEL_STANDARD`, `DEFECT_LOCAL_REVIEW_MODEL_COMPLEX`, default `sonnet`,
 `sonnet`, `opus`); a task that names none reviews with the fixer's.
@@ -135,7 +139,7 @@ parameters are used only for a task that names none:
 | `DEFECT_LOCAL_REFEREE_RESERVE_MINUTES` | `-RefereeReserveMinutes` | 25 (affected), 45 (full) | Minutes kept for the test check after Claude Code |
 | `DEFECT_LOCAL_MAX_CORRECTIONS` | `-MaxCorrections` (1) | 1 | Times the fix goes back to Claude Code with what the automatic test check found, then is checked again; 0: never |
 | `DEFECT_LOCAL_MAX_REVISIONS` | `-MaxRevisions` (2) | 1 | Rounds that send the fix back when the review finds a blocking problem; 0: one review only |
-| `DEFECT_LOCAL_TEST_SCOPE` | full | affected | `affected`: only the test projects that depend on the changed code (and a frontend's tests only when its files changed); `full`: the whole suite |
+| `DEFECT_LOCAL_TEST_SCOPE` | full | direct | `direct`: the test projects that reference the changed projects; `affected`: every test project that depends on them, directly or not; `full`: the whole suite. A frontend's tests run only when its files changed |
 | `DEFECT_LOCAL_REVIEW_MAX_TURNS` | the fix's turn budget | the fix's turn budget | A cap on each review's turns; time is its real limit |
 | `DEFECT_LOCAL_BASELINE_REUSE_HOURS` | `-BaselineReuseHours` | 168 | Hours a kept suite result is reused (0: never) |
 

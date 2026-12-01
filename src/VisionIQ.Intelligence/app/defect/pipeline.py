@@ -43,7 +43,7 @@ from app.defect import gates as gate_rules
 from app.defect import guardrails, report
 from app.defect import regression as regression_rules
 from app.defect.cloud_runner import SANDBOX_FAILED, SANDBOX_UNAVAILABLE
-from app.defect.complexity import Complexity, assess, tier_for_attempt
+from app.defect.complexity import Complexity, assess, review_tier, tier_for_attempt
 from app.defect.generate import (
     PATCH_EDIT_INVALID,
     REPRODUCTION_UNAVAILABLE,
@@ -181,6 +181,7 @@ REPOSITORY_NOT_CONFIGURED = "repository_not_configured"
 RUNNER_NOT_ALLOWED = "runner_not_allowed"
 TICKET_NOT_READABLE = "ticket_not_readable"
 SCOPE_NOT_RESOLVED = "scope_not_resolved"
+_DOCUMENT_SUFFIXES = frozenset({".md", ".txt", ".rst", ".adoc"})
 NEEDS_ENGINEER_REVIEW = "fix_needs_engineer_review"
 BUDGET_EXHAUSTED = "fix_budget_exhausted"
 CANDIDATE_TEST_FAILED = "candidate_test_failed"
@@ -296,7 +297,7 @@ class FixSettings:
     # The Claude Code model a fix task asks for, by complexity tier, and its turn budget; the
     # values come from the configuration (DEFECT_LOCAL_MODEL_*, DEFECT_LOCAL_MAX_TURNS).
     local_models: dict[str, str] = field(default_factory=dict)
-    local_max_turns: int = 80
+    local_max_turns: int = 120
     # The second-pass review's model by tier (DEFECT_LOCAL_REVIEW_MODEL_*); none: the fixer's.
     local_review_models: dict[str, str] = field(default_factory=dict)
     # The machine's limits (DEFECT_LOCAL_REFEREE_RESERVE_MINUTES, _MAX_REVISIONS,
@@ -311,7 +312,7 @@ class FixSettings:
     # DEFECT_LOCAL_CHECKS: "label" or "stop" (see app/config.py).
     local_checks: str = "label"
     # DEFECT_LOCAL_TEST_SCOPE: "affected" or "full" (see app/config.py).
-    local_test_scope: str = "affected"
+    local_test_scope: str = "direct"
 
     @staticmethod
     def local_runner_refused(app: Any) -> bool:
@@ -759,6 +760,8 @@ class _FixRun:
         # The files expected to change (ticket, brief, history), without the related files shown
         # beside them: complexity and restricted areas are judged on these.
         self.scope_files: list[str] = []
+        self.change_files: list[str] = []
+        self.risk_band: str | None = None
         # Source files added because a model asked for them (see _add_requested).
         self.requested_files: set[str] = set()
         # The accepted reproduction test asserts an internal step, not the reported result.
@@ -1438,6 +1441,13 @@ class _FixRun:
         stale = (
             correction is not None and correction.review != "after" and result.review is not None
         )
+        if stale and not label:
+            return self._local_hold(
+                [
+                    "The fix was corrected after its second-pass review, and the corrected code "
+                    "was not reviewed."
+                ]
+            )
         if correction is not None and correction.rounds:
             found = clean("; ".join(correction.found[:3])) or "problems"
             self.limitations.append(
@@ -1825,6 +1835,14 @@ class _FixRun:
                 "tests on the original code, so tests the fix newly skips or removes were not "
                 "checked.",
             )
+        if suite.removed:
+            gone = clean("; ".join(suite.removed[:5]))
+            self.limitations.insert(
+                0,
+                f"{report.ATTENTION} Tests that passed on the original code no longer run in a "
+                f"test class the fix changed: {gone}. Check they were changed or removed on "
+                "purpose.",
+            )
         if suite.unmapped:
             files = clean("; ".join(suite.unmapped[:5]))
             self.limitations.insert(
@@ -1834,7 +1852,12 @@ class _FixRun:
             )
         if suite.scope == "affected":
             if suite.cases > 0:
-                ran = f"{suite.cases} test(s) of the projects that depend on the changed code ran"
+                which = (
+                    "that reference the changed code directly"
+                    if self.settings.local_test_scope == "direct"
+                    else "that depend on the changed code"
+                )
+                ran = f"{suite.cases} test(s) of the projects {which} ran"
             elif suite.unmapped:
                 ran = report.NOT_CHECKED
             else:
@@ -1856,6 +1879,7 @@ class _FixRun:
             "developer_machine",
             "done" if suite.outcome == "PASS" else "failed",
             outcome=suite.outcome,
+            scope=suite.scope,
             cases=suite.cases,
             broken=len(suite.broken),
             already_failing=len(suite.already_failing),
@@ -1924,34 +1948,64 @@ class _FixRun:
             for area in repo.restricted_areas
             if any(matches(path, area.patterns) for path in self.scope_files)
         ]
-        return assess(
-            len(self.scope_files),
-            self.sources.brief_risk_band(ticket.project, ticket.id),
-            areas,
+        self.risk_band = self.sources.brief_risk_band(ticket.project, ticket.id)
+        return assess(len(self.scope_files), self.risk_band, areas)
+
+    def _assess_local(self) -> Complexity:
+        """The local agent's fix tier: from the unique source files the fix is expected to change
+        (not tests, documentation or files read for context); a high risk band raises the review."""
+        repo, _ = self._ready()
+        ticket = self.request.ticket
+        changed = [
+            path
+            for path in dict.fromkeys(self.change_files)
+            if not matches(path, repo.test_file_patterns)
+            and Path(path).suffix.lower() not in _DOCUMENT_SUFFIXES
+        ]
+        areas = [
+            str(area.area)
+            for area in repo.restricted_areas
+            if any(matches(path, area.patterns) for path in changed)
+        ]
+        self.risk_band = self.sources.brief_risk_band(ticket.project, ticket.id)
+        rated = assess(len(changed), self.risk_band, areas, risk_raises_tier=False)
+        _log().info(
+            "fix_local_tier",
+            tier=rated.tier,
+            reasons=list(rated.reasons),
+            review_tier=review_tier(rated.tier, self.risk_band),
+            change_files=len(changed),
         )
+        return rated
 
     def _agent(self) -> dict[str, Any]:
         """What a fix task asks of Claude Code: the configured model of the run's complexity tier
         (rated here even when the cloud fixer follows the routing table) and the turn budget.
         A tier with no model configured names none, and the machine uses its own default."""
-        complexity = self.complexity or self._assess()
+        complexity = self._assess_local()
         agent: dict[str, Any] = {
             "max_turns": self.settings.local_max_turns,
             "referee_reserve_minutes": self.settings.local_referee_reserve_minutes
-            or (25 if self.settings.local_test_scope == "affected" else 45),
+            or (45 if self.settings.local_test_scope == "full" else 25),
             "max_revisions": self.settings.local_max_revisions,
             "max_corrections": self.settings.local_max_corrections,
             "review_max_turns": self.settings.local_review_max_turns
             or self.settings.local_max_turns,
             "baseline_reuse_hours": self.settings.local_baseline_reuse_hours,
-            "test_scope": self.settings.local_test_scope,
+            # An older agent reads only test_scope: direct reaches it as affected, never full.
+            "test_scope": "full" if self.settings.local_test_scope == "full" else "affected",
+            "test_reach": "direct" if self.settings.local_test_scope == "direct" else "all",
             "tier": complexity.tier,
             "reasons": list(complexity.reasons),
         }
         if model := self.settings.local_models.get(complexity.tier):
             agent["model"] = model
-        if review := self.settings.local_review_models.get(complexity.tier):
+        reviewer = review_tier(complexity.tier, self.risk_band)
+        agent["review_tier"] = reviewer
+        if review := self.settings.local_review_models.get(reviewer):
             agent["review_model"] = review
+        if strong := self.settings.local_models.get("complex"):
+            agent["correction_model"] = strong
         return agent
 
     def _tier(self, attempt: int) -> str | None:
@@ -1980,10 +2034,12 @@ class _FixRun:
             *extract_signals(f"{ticket.title}\n{ticket.text}").files,
         ]
         self._scope_ms = int((self.clock() - scoping) * 1000)
-        chosen = self._with_searched(resolved(wanted), self._searched_files(ticket, eligible))
+        self.change_files = resolved(wanted)
+        chosen = self._with_searched(self.change_files, self._searched_files(ticket, eligible))
         if not chosen:
             candidates = self.sources.historical_scope(ticket)
             chosen = resolved(candidates)
+            self.change_files = list(chosen)
             if chosen:
                 _log().info(
                     "fix_historical_scope_resolved",
