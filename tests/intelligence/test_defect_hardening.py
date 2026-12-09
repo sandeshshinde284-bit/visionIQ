@@ -827,8 +827,10 @@ def test_a_not_verified_pull_request_says_so_first_and_why_in_plain_words(tmp_pa
     result = run(tmp_path, [indirect, SAFE_FIX], demo=demo)
 
     text = result.pull_request.description
-    status = text.split("\n\n")[1]
-    assert status.startswith("**Not verified.**")
+    parts = text.split("\n\n")
+    draft = next(i for i, part in enumerate(parts) if part.startswith("**VisionIQ draft"))
+    status = parts[draft + 1]
+    assert status.startswith("**Draft for review.**")
     assert "the new test checks an internal step" in status
     assert (
         "### Please check" in text and "NOT\\_GREEN" not in text and "sandbox verdict" not in text

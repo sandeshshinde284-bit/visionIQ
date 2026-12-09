@@ -948,6 +948,7 @@ function Invoke-TaskSteps($task) {
     # streamed, so the tools Claude Code really called are counted; the review is not.
     $adoRead = @{ ok = @{}; failed = @{}; items = @() }  # the fix and revision calls, merged
     $callState = @{ timedOut = $false }  # whether the last call ran out of time
+    $spent = @{}; $sentUsage = @{}  # Claude Code's tokens and cost by kind of call, and what the steps reported
     # Actual durations of the run's parts, sent with the step that ends each part.
     $timing = @{ fix_ms = 0; investigate_ms = -1; review_ms = 0; revise_ms = 0; correct_ms = 0 }
     $callClaude = {
@@ -988,8 +989,13 @@ function Invoke-TaskSteps($task) {
         }
         Remove-Item -Force -ErrorAction SilentlyContinue $promptFile, $argsFile
         $answer = if (Test-Path $out) { @(Get-Content -Encoding UTF8 $out) } else { @() }
-        if (-not $stream) { return $(try { ($answer -join "`n") | ConvertFrom-Json } catch { $null }) }
+        if (-not $stream) {
+            $parsed = try { ($answer -join "`n") | ConvertFrom-Json } catch { $null }
+            Add-ClaudeUsage $spent $kind $parsed
+            return $parsed
+        }
         $read = Read-ClaudeStream $answer
+        Add-ClaudeUsage $spent $kind $read.meta
         foreach ($kind in 'ok', 'failed') { foreach ($tool in $read[$kind].Keys) { $adoRead[$kind][$tool] = [int]$adoRead[$kind][$tool] + $read[$kind][$tool] } }
         $adoRead.items = @(@($adoRead.items) + @($read.items) | Select-Object -Unique)
         return $read.meta
@@ -1008,7 +1014,8 @@ function Invoke-TaskSteps($task) {
         $fixTimedOut = $callState.timedOut
         # A fix stopped half-way is not taken, even if it left a summary behind.
         $summary = if ($fixTimedOut) { $null } else { & $readSummary }
-        $facts = @{ turns = [int]$meta.num_turns; timed_out = [bool]$fixTimedOut; summary = [bool]$summary; fix_ms = $timing.fix_ms }
+        $facts = @{ turns = [int]$meta.num_turns; timed_out = [bool]$fixTimedOut; summary = [bool]$summary; fix_ms = $timing.fix_ms } +
+            (Get-UsageSince $spent $sentUsage 'fix' @('fix_ms'))
         if ($timing.investigate_ms -ge 0) { $facts.investigate_ms = $timing.investigate_ms }
         Send-Progress 'fix_done' $facts
         # The second-pass review, as a scriptblock: the fixer's own summary file is moved out of
@@ -1093,6 +1100,7 @@ function Invoke-TaskSteps($task) {
         $open = @($ledger | Where-Object { $_.status -eq 'open' })
         $facts = @{}
         if ($review.cause) { $facts.reason = $review.cause; $review.Remove('cause') }
+        $facts += Get-UsageSince $spent $sentUsage 'review' @('review_ms', 'revise_ms')
         Send-Progress 'review_done' ($facts + @{ verdict = "$($review.verdict)"; findings = @($open | Where-Object { Test-FindingBlocks $_ }).Count
             advisory = @($open | Where-Object { -not (Test-FindingBlocks $_) }).Count; revised = [bool]$review.revised; review_ms = $timing.review_ms; revise_ms = $timing.revise_ms })
     }
@@ -1304,7 +1312,8 @@ function Invoke-TaskSteps($task) {
             Remove-Item -Force -ErrorAction SilentlyContinue $tokenFile
             if ($correctMeta.session_id) { $sessionId = "$($correctMeta.session_id)" }
             $again = if ($callState.timedOut) { $null } else { & $readSummary }
-            Send-Progress 'correct_done' @{ round = $corrections; summary = [bool]$again; correct_ms = $timing.correct_ms }
+            Send-Progress 'correct_done' (@{ round = $corrections; summary = [bool]$again; correct_ms = $timing.correct_ms } +
+                (Get-UsageSince $spent $sentUsage 'correct' @('correct_ms')))
             if ($again) {
                 $summary = $again
                 Remove-Item -Force -ErrorAction SilentlyContinue $summaryPath
@@ -1359,7 +1368,8 @@ function Invoke-TaskSteps($task) {
                 revised = [bool]$review.revised; impact_check = $read.impact_check }
             $reviewedAfter = $true
         }
-        Send-Progress 'review_done' @{ verdict = "$($review.verdict)"; corrected = $true; review_ms = $timing.review_ms }
+        Send-Progress 'review_done' (@{ verdict = "$($review.verdict)"; corrected = $true; review_ms = $timing.review_ms } +
+            (Get-UsageSince $spent $sentUsage 'review' @('review_ms', 'revise_ms')))
     }
 
     $result.status = 'fixed'

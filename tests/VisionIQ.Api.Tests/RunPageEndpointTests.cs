@@ -52,9 +52,9 @@ public sealed class RunPageEndpointTests(WebApplicationFactory<Program> factory)
         Assert.Contains("\"The fix was held for an engineer\"", html, StringComparison.Ordinal);
         Assert.Contains("case \"machine_fix_started\"", html, StringComparison.Ordinal);
         Assert.Contains("min so far", html, StringComparison.Ordinal);
-        Assert.Contains("Start the VisionIQ agent on a developer machine", html, StringComparison.Ordinal);
+        Assert.Contains("Start the VisionIQ agent on the VisionIQ fix machine", html, StringComparison.Ordinal);
         Assert.Contains("local_fix_held:", html, StringComparison.Ordinal);
-        Assert.Contains("Reported by the automatic test check on the developer machine (no AI); VisionIQ did not run it again.", html, StringComparison.Ordinal);
+        Assert.Contains("Tested by the automatic test check on the VisionIQ fix machine (no AI).", html, StringComparison.Ordinal);
         Assert.Contains("case \"no_machine_listening\"", html, StringComparison.Ordinal);
         Assert.Contains("is the agent running and signed in to gcloud?", html, StringComparison.Ordinal);
         Assert.Contains("case \"machine_busy\"", html, StringComparison.Ordinal);

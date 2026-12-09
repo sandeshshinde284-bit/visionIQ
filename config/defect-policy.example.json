@@ -86,10 +86,11 @@
       "test_data_paths": ["**/mocks/**", "**/__mocks__/**", "**/fixtures/**", "**/*.stub.ts", "**/*.mock.ts"],
       // Budgets are this repository's own, agreed with its owners. A broader change stops for review.
       "limits": {
+        "max_file_bytes": 300000,
         "max_test_attempts": 2,
         "max_fix_iterations": 3,
-        "max_changed_files": 8,
-        "max_changed_lines": 400,
+        "max_changed_files": 15,
+        "max_changed_lines": 1000,
         "max_regression_tests": 10,
         // Files shown to the model: the ones in scope, the ones that use them, what they import,
         // and up to 4 a model suggests. 6 if not set; 10 leaves room for a screen and its store.

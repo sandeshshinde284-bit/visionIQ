@@ -192,7 +192,7 @@ def test_a_fix_from_the_developers_machine_is_not_verified_but_gets_its_draft_pr
     assert result.suite is not None and result.suite.outcome == "PASS"
     # The proof came from the machine: nothing ran in the cloud's test room.
     assert runner.calls == []
-    assert any("on a developer's machine" in line for line in result.limitations)
+    assert any("on the VisionIQ fix machine" in line for line in result.limitations)
     assert result.generation.fix_provider == "claude-code"
 
 
@@ -304,10 +304,17 @@ def test_the_configured_model_of_the_runs_tier_goes_into_the_task(tmp_path: Path
     (task,) = complex_.tasks.values()
     assert (task["agent"]["tier"], task["agent"]["model"]) == ("standard", "model-for-standard")
     assert (task["agent"]["review_tier"], task["agent"]["review_model"]) == (
-        "complex",
-        "review-for-complex",
+        "standard",
+        "review-for-standard",
     )
-    assert "risk_band_high" in task["agent"]["reasons"]
+
+
+def test_a_local_fix_asks_no_model_to_choose_files(tmp_path: Path) -> None:
+    # Claude Code on the fix machine searches the repository itself.
+    result, _ = labelled(tmp_path, rules=[PROVEN], review=REVIEWED)
+
+    assert result.pull_request is not None
+    assert result.generation.calls == 0
 
 
 def test_the_local_fix_is_sized_by_the_source_files_it_will_change(tmp_path: Path) -> None:
@@ -319,6 +326,15 @@ def test_the_local_fix_is_sized_by_the_source_files_it_will_change(tmp_path: Pat
     assert "scope_files_1" in task["agent"]["reasons"]
 
 
+def test_files_the_brief_only_guessed_do_not_size_the_local_fix(tmp_path: Path) -> None:
+    machine = Machine(fixed)
+    guessed = {"predicted_scope": [{"path": "/" + SOURCE, "confidence": "inferred"}]}
+    local(tmp_path, machine, sources=FakeFixSources(brief=guessed), local_models=CONFIGURED)
+
+    (task,) = machine.tasks.values()
+    assert task["agent"]["reasons"] == ["risk_band_unknown", "scope_unknown"]
+
+
 def test_with_no_machine_answering_the_cloud_fixer_runs_as_the_backup(tmp_path: Path) -> None:
     machine = Machine(None, delay=99)
 
@@ -326,7 +342,7 @@ def test_with_no_machine_answering_the_cloud_fixer_runs_as_the_backup(tmp_path: 
 
     assert result.verdict == "VERIFIED" and runner.calls  # the cloud fixer ran
     assert machine.deleted  # a late machine finds no task to start
-    assert any("No developer machine took the fix" in line for line in result.limitations)
+    assert any("No VisionIQ fix machine took the fix" in line for line in result.limitations)
 
 
 def test_the_wait_for_a_machine_leaves_the_backup_half_an_hour(tmp_path: Path) -> None:
@@ -540,6 +556,21 @@ def test_a_second_test_file_that_loses_a_test_is_refused(tmp_path: Path) -> None
     result, runner = local(tmp_path, gutted, [TEST_ANSWER, SAFE_FIX])
 
     assert backup_ran(result, runner, "an existing test was removed")
+
+
+def test_every_test_file_of_the_fix_is_in_the_patch(tmp_path: Path) -> None:
+    # The pull request is rebuilt from the reproduction test and the patch files.
+    second = TEST_PATH.replace(".py", "_more.py")
+
+    def two_files(task: dict[str, Any]) -> dict[str, Any]:
+        first = fixed(task)["tests"][0]
+        return fixed(task, tests=[first, {**first, "path": second}])
+
+    result, _ = local(tmp_path, Machine(two_files), incomplete_draft=True)
+
+    assert result.reproduction.test is not None and result.reproduction.test.path == TEST_PATH
+    assert [file.path for file in result.patch.files] == [SOURCE, second]
+    assert result.patch.files[1].change == "added" and result.pull_request is not None
 
 
 def test_a_new_test_whose_name_differs_only_in_case_is_refused(tmp_path: Path) -> None:
@@ -811,7 +842,7 @@ def laptop_only_ended(result: FixResult, runner: FakeRunner, why: str) -> bool:
     return (
         not runner.calls
         and (result.state, result.verdict) == ("BLOCKED", "BLOCKED")
-        and result.reason_codes == ["local_fix_unavailable"]
+        and result.reason_codes in (["local_fix_unavailable"], ["local_fix_refused"])
         and result.pull_request is None
         and any(why in line and "no fix was made" in line.lower() for line in result.limitations)
         and not any("cloud fixer ran" in line for line in result.limitations)
@@ -823,7 +854,7 @@ def test_laptop_only_with_no_machine_answering_ends_without_a_cloud_fix(tmp_path
 
     result, runner = local(tmp_path, machine, [TEST_ANSWER, SAFE_FIX], local_backup=False)
 
-    assert laptop_only_ended(result, runner, "No developer machine took the fix")
+    assert laptop_only_ended(result, runner, "No VisionIQ fix machine took the fix")
     assert machine.deleted  # a late machine finds no task to start
 
 
@@ -845,7 +876,7 @@ def test_laptop_only_with_a_bucket_that_cannot_be_reached_ends(tmp_path: Path) -
         tmp_path, Unreachable("put"), [TEST_ANSWER, SAFE_FIX], local_backup=False
     )
 
-    assert laptop_only_ended(result, runner, "could not be handed to a developer's machine")
+    assert laptop_only_ended(result, runner, "could not be handed to the VisionIQ fix machine")
 
 
 def test_laptop_only_keeps_no_half_hour_for_a_backup(tmp_path: Path) -> None:
@@ -1631,6 +1662,28 @@ def test_a_fix_kept_from_before_the_revision_and_a_kept_diff_are_said(tmp_path: 
     result, _ = labelled(tmp_path / "diff", rules=[PROVEN], review=REVIEWED, candidate_diff=True)
 
     assert any("logs/candidate.diff" in line for line in result.limitations)
+
+
+def test_a_refused_fix_says_exactly_why_first(tmp_path: Path) -> None:
+    def huge(task: dict[str, Any]) -> dict[str, Any]:
+        value = fixed(task, rules=[PROVEN], review=REVIEWED)
+        value["tests"][0]["content"] = value["tests"][0]["content"] + "#" * 70_000 + "\n"
+        return value
+
+    result, _ = local(tmp_path, Machine(huge), local_backup=False)
+
+    assert result.reason_codes == ["local_fix_refused"] and result.pull_request is None
+    assert "bytes" in result.limitations[0] and "max_file_bytes 60,000" in result.limitations[0]
+
+
+def test_an_existing_test_file_is_judged_by_what_the_fix_adds() -> None:
+    from app.defect.pipeline import test_file_too_large
+
+    large = "x" * 70_000
+    assert not test_file_too_large(large, large + "y" * 20_000, 60_000)
+    assert test_file_too_large(large, large + "y" * 61_000, 60_000)
+    assert test_file_too_large(None, "y" * 61_000, 60_000)
+    assert test_file_too_large("x" * 200_000, "x" * 250_000, 60_000)
 
 
 def test_the_status_comment_counts_the_same_marker_as_the_report() -> None:

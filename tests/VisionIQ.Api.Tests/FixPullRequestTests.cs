@@ -128,9 +128,23 @@ public sealed class FixPullRequestTests
         node["reason_codes"] = new JsonArray("local_fix_unavailable");
         var html = FixNoPullRequestComment.Render(FixDocument.Parse(node.ToJsonString())!, RunId);
 
-        Assert.Contains("No developer&#39;s machine produced a fix VisionIQ could use", html, StringComparison.Ordinal);
+        Assert.Contains("No VisionIQ fix machine produced a fix VisionIQ could use", html, StringComparison.Ordinal);
         Assert.Contains("the cloud fixer is off", html, StringComparison.Ordinal);
         Assert.DoesNotContain("could not prove the defect", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_refused_fix_says_a_machine_made_it_and_gives_the_exact_reason()
+    {
+        var node = JsonNode.Parse(BlockedJson)!;
+        node["reason_codes"] = new JsonArray("local_fix_refused");
+        node["limitations"] = new JsonArray("The test file a/Tests.cs is 78,412 bytes: over this repository's limit.");
+        var html = FixNoPullRequestComment.Render(FixDocument.Parse(node.ToJsonString())!, RunId);
+
+        Assert.Contains("Fix refused by a rule", html, StringComparison.Ordinal);
+        Assert.Contains("produced a fix, but VisionIQ could not use it", html, StringComparison.Ordinal);
+        Assert.Contains("Reason: The test file a/Tests.cs is 78,412 bytes", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("No VisionIQ fix machine produced", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -142,7 +156,7 @@ public sealed class FixPullRequestTests
 
         Assert.Contains("Held for an engineer", html, StringComparison.Ordinal);
         Assert.Contains("second-pass review found problems", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("No developer&#39;s machine produced", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("No VisionIQ fix machine produced", html, StringComparison.Ordinal);
         Assert.DoesNotContain("could not prove the defect", html, StringComparison.Ordinal);
     }
 

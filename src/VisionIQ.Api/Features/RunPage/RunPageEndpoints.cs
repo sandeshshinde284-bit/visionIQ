@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 
 namespace VisionIQ.Api.Features.RunPage;
 
@@ -34,7 +35,7 @@ public static class RunPageEndpoints
 
     private static async Task<IResult> ProgressAsync(
         Guid runId, string token, HttpContext context, IRunPageReader reader, RunPageOptions options, TimeProvider clock,
-        CancellationToken cancellationToken)
+        IManualFixBaseline baseline, CancellationToken cancellationToken)
     {
         if (!await IsAllowedAsync(runId, token, reader, options, clock, cancellationToken))
         {
@@ -42,7 +43,31 @@ public static class RunPageEndpoints
         }
 
         Protect(context.Response, null);
-        return Results.Content(await reader.ReadAsync(runId, cancellationToken), "application/json; charset=utf-8");
+        var json = await reader.ReadAsync(runId, cancellationToken);
+        return Results.Content(await WithBaselineAsync(json, baseline, cancellationToken), "application/json; charset=utf-8");
+    }
+
+    // The manual fix-time baseline of the ticket's project; the page shows without it when it is slow or unknown.
+    private static async Task<string> WithBaselineAsync(string json, IManualFixBaseline baseline, CancellationToken cancellationToken)
+    {
+        if (JsonNode.Parse(json) is not JsonObject data || data["run"] is not JsonObject run ||
+            run["project"]?.GetValue<string>() is not { } project || run["ticket"]?.GetValue<string>() is not { } ticket)
+        {
+            return json;
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            data["manual"] = await baseline.ReadAsync(project, ticket, timeout.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return json;
+        }
+
+        return data.ToJsonString();
     }
 
     private static async Task<bool> IsAllowedAsync(

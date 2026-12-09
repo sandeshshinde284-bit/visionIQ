@@ -186,6 +186,27 @@ function Get-NewBuildErrors([string]$fixLog, [string]$baseLog, [string]$work) {
     return @(& $read $fixLog | Where-Object { $base -notcontains $_ } | Select-Object -Unique -First 15)
 }
 
+# Adds one Claude Code call's tokens (input, output and cached) and cost to $spent[$kind].
+function Add-ClaudeUsage($spent, [string]$kind, $meta) {
+    if (-not $spent.ContainsKey($kind)) { $spent[$kind] = @{ tokens = [int64]0; cached = [int64]0; cents = [int64]0 } }
+    if (-not $meta -or -not $meta.usage) { return }
+    $u = $meta.usage
+    $spent[$kind].tokens += [int64]$u.input_tokens + [int64]$u.output_tokens + [int64]$u.cache_creation_input_tokens + [int64]$u.cache_read_input_tokens
+    $spent[$kind].cached += [int64]$u.cache_read_input_tokens
+    $spent[$kind].cents += [int64][Math]::Round([double]$meta.total_cost_usd * 100)
+}
+
+# The tokens (all and read from cache) and cost of the given kinds of call since $sent[$group] was last taken.
+function Get-UsageSince($spent, $sent, [string]$group, [string[]]$kinds) {
+    $tokens = [int64]0; $cached = [int64]0; $cents = [int64]0
+    foreach ($kind in $kinds) {
+        if ($spent.ContainsKey($kind)) { $tokens += $spent[$kind].tokens; $cached += [int64]$spent[$kind].cached; $cents += $spent[$kind].cents }
+    }
+    $before = if ($sent.ContainsKey($group)) { $sent[$group] } else { @{ tokens = [int64]0; cached = [int64]0; cents = [int64]0 } }
+    $sent[$group] = @{ tokens = $tokens; cached = $cached; cents = $cents }
+    return @{ tokens = $tokens - $before.tokens; cached_tokens = $cached - [int64]$before.cached; cost_cents = $cents - $before.cents }
+}
+
 # Each case's target (test project, or npm:<folder>), as run-tests.ps1 marks its <testsuite>.
 function Read-CaseTargets([string]$report) {
     $targets = @{}
@@ -204,8 +225,7 @@ function Read-CaseTargets([string]$report) {
 #   FAIL_DIFFERENT_SIGNATURE a failure that is not a failed check
 #   INCONCLUSIVE            an id ran no case or was skipped; or every id passed but the test run
 #                           exited with an error; the run's own outcome when nothing ran
-# Ids that pass on the original code are guards of behaviour that already works (seen with a real
-# result, 117024: 5 of 8 named tests failed a check, 3 guards passed, and the fix was refused).
+# Ids that pass on the original code are guards of behaviour that already works.
 # Green still needs every id to pass.
 function Get-IdsOutcome($run, [string[]]$ids) {
     if ($run.cases.Count -eq 0) { return @{ outcome = $run.outcome; signature = $null; keys = @() } }
@@ -230,7 +250,7 @@ function Get-IdsOutcome($run, [string[]]$ids) {
     if ($other) {
         return @{ outcome = 'FAIL_DIFFERENT_SIGNATURE'; signature = (Limit "$($other[0].Key): $($other[0].Value)" 2000); keys = $keys }
     }
-    $count = if ($passing) { "$($failing.Count) of $($ids.Count) named tests failed a check; $passing passed as guards. " } else { '' }
+    $count = if ($passing) { "$($failing.Count) of $($ids.Count) new tests fail on the original code, showing the defect; the other $passing pass and guard behaviour that must not change. " } else { '' }
     return @{ outcome = 'FAIL_TARGET_SIGNATURE'; signature = (Limit "$count$($failing[0].Key): $($failing[0].Value)" 2000); keys = $keys }
 }
 

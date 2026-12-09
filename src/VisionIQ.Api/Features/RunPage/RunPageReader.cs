@@ -246,7 +246,8 @@ public sealed class PostgresRunPageReader(
     private static readonly string[] NotChecks =
     [
         "Commands ran on the local runner", "No candidate reached this step", "Claude Code read from Azure DevOps",
-        "The tests and the fix were written by",
+        "The tests and the fix were written by", "Tests near the change:", "Second-pass review: no blocking findings.",
+        "Second-pass review: not made.",
     ];
 
     // What a reviewer must act on first: items to check, risks, the review's advice, gaps in the test.

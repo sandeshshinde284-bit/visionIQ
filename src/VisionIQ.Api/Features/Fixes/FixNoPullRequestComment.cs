@@ -30,12 +30,22 @@ public static class FixNoPullRequestComment
         ["llm_unavailable"] = "no model answer was available",
         ["request_timeout"] = "the model did not answer in time",
         ["scope_not_resolved"] = "no source file could be tied to the ticket",
-        ["local_fix_unavailable"] = "no developer's machine produced a usable fix, and the cloud fixer is off",
-        ["local_fix_held"] = "a developer's machine produced a fix, and VisionIQ's second-pass review held it for an engineer",
+        ["local_fix_unavailable"] = "no VisionIQ fix machine produced a usable fix, and the cloud fixer is off",
+        ["local_fix_held"] = "the VisionIQ fix machine produced a fix, and VisionIQ's second-pass review held it for an engineer",
+        ["local_fix_refused"] = "the VisionIQ fix machine produced a fix, but VisionIQ could not use it",
     };
 
     private const string LocalFixUnavailable = "local_fix_unavailable";
     private const string LocalFixHeld = "local_fix_held";
+    private const string LocalFixRefused = "local_fix_refused";
+    private const string ReasonPrefix = " Reason: ";
+
+    private static readonly (string Code, string Headline)[] LocalHeadlines =
+    [
+        (LocalFixHeld, "The VisionIQ fix machine proposed a fix, but VisionIQ's second-pass review found problems with it, so it was held for an engineer and no pull request was opened."),
+        (LocalFixRefused, "The VisionIQ fix machine produced a fix, but VisionIQ could not use it, so no pull request was opened."),
+        (LocalFixUnavailable, "No VisionIQ fix machine produced a fix VisionIQ could use, so no pull request was opened. An engineer needs to look at it."),
+    ];
 
     /// <summary>The comment's HTML for a stored fix result that has no pull-request draft.</summary>
     public static string Render(FixDocument fix, Guid runId)
@@ -66,8 +76,7 @@ public static class FixNoPullRequestComment
             html.Append("<p><b>For the engineer</b></p><ul>");
             foreach (var limit in limits)
             {
-                var text = limit.Length > MaxLimitationChars ? limit[..MaxLimitationChars] + "…" : limit;
-                html.Append("<li>").Append(Encode(text)).Append("</li>");
+                html.Append("<li>").Append(Encode(Shorten(limit))).Append("</li>");
             }
 
             if (all.Count > limits.Count)
@@ -84,19 +93,24 @@ public static class FixNoPullRequestComment
         return html.ToString();
     }
 
+    private static string Shorten(string text) => text.Length > MaxLimitationChars ? text[..MaxLimitationChars] + "…" : text;
+
     /// <summary>The marker a retry uses to find a comment it already posted.</summary>
     public static string Marker(Guid runId) => $"{BriefCommentRenderer.MarkerPrefix} fix-run={runId:D}";
 
     private static string Headline(FixDocument fix)
     {
-        if ((fix.ReasonCodes ?? []).Contains(LocalFixHeld, StringComparer.Ordinal))
+        var codes = fix.ReasonCodes ?? [];
+        foreach (var (code, headline) in LocalHeadlines)
         {
-            return "A developer's machine proposed a fix, but VisionIQ's second-pass review found problems with it, so it was held for an engineer and no pull request was opened.";
-        }
+            if (!codes.Contains(code, StringComparer.Ordinal))
+            {
+                continue;
+            }
 
-        if ((fix.ReasonCodes ?? []).Contains(LocalFixUnavailable, StringComparer.Ordinal))
-        {
-            return "No developer's machine produced a fix VisionIQ could use, so no pull request was opened. An engineer needs to look at it.";
+            // A refused fix says why at once: its reason is the first limitation.
+            var reason = code == LocalFixRefused ? (fix.Limitations ?? []).FirstOrDefault(text => !string.IsNullOrWhiteSpace(text)) : null;
+            return reason is null ? headline : headline + ReasonPrefix + Shorten(reason);
         }
 
         return fix.Verdict switch
@@ -109,7 +123,8 @@ public static class FixNoPullRequestComment
     }
 
     private static string Label(FixDocument fix) =>
-        (fix.ReasonCodes ?? []).Contains(LocalFixHeld, StringComparer.Ordinal) ? "Held for an engineer" : fix.Verdict switch
+        (fix.ReasonCodes ?? []).Contains(LocalFixHeld, StringComparer.Ordinal) ? "Held for an engineer"
+        : (fix.ReasonCodes ?? []).Contains(LocalFixRefused, StringComparer.Ordinal) ? "Fix refused by a rule" : fix.Verdict switch
         {
             "NEEDS_REVIEW" => "Needs an engineer's review",
             "BLOCKED" => "Blocked",

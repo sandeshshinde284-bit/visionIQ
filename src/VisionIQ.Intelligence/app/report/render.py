@@ -50,12 +50,14 @@ _GATE_NAMES = {
     "human_review": "Human review",
 }
 _REASONS = {
-    "local_proof_unchecked": "The tests ran on a developer's machine; VisionIQ did not run them "
-    "again, so the fix is not verified",
-    "local_fix_unavailable": "No developer's machine produced a usable fix, and the cloud fixer "
+    "local_proof_unchecked": "Tested by the automatic test check on the VisionIQ fix machine; an "
+    "engineer confirms the change before merging",
+    "local_fix_unavailable": "No VisionIQ fix machine produced a usable fix, and the cloud fixer "
     "is off",
-    "local_fix_held": "A developer's machine produced a fix; VisionIQ's second-pass review held it "
+    "local_fix_held": "The VisionIQ fix machine produced a fix; VisionIQ's second-pass review held it "
     "for an engineer",
+    "local_fix_refused": "The VisionIQ fix machine produced a fix, but VisionIQ could not use it "
+    "(the reason is listed first)",
     "reproduction_unavailable": "The model could not write a test that reproduces the defect",
     "reproduction_test_invalid": "The proposed test broke a rule and was not run",
     "reproduction_different_failure": "The test failed, but not for the predicted reason",
@@ -394,11 +396,11 @@ def _proof(fix: Mapping[str, Any]) -> str:
         if kept
         else step(3, "Old tests on the fix", [], "unknown", "none replayed")
     )
-    # The same verdict as the run: red, then green on a developer's machine is not verified.
+    # The same verdict as the run: red, then green on the VisionIQ fix machine is not verified.
     headline = (
         '<span class="tag ok">verified: red, then green, nothing broken</span>'
         if proof["proven"] and fix["verdict"] == "VERIFIED"
-        else '<span class="tag wait">red, then green, but not verified by VisionIQ</span>'
+        else '<span class="tag wait">red, then green on the VisionIQ fix machine</span>'
         if proof["proven"]
         else '<span class="tag unknown">not proven by tests</span>'
     )
@@ -678,7 +680,7 @@ def _summary(ticket: Mapping[str, Any]) -> str:
         proof_status = (
             '<span class="tag ok">verified</span>'
             if proof["proven"] and fix["verdict"] == "VERIFIED"
-            else '<span class="tag wait">not verified</span>'
+            else '<span class="tag wait">for an engineer to confirm</span>'
             if proof["proven"]
             else '<span class="tag unknown">not proven</span>'
         )

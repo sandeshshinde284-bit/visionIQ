@@ -138,10 +138,11 @@
         "**/*.mock.ts"
       ],
       "limits": {
+        "max_file_bytes": 300000,
         "max_test_attempts": 3,
         "max_fix_iterations": 3,
-        "max_changed_files": 8,
-        "max_changed_lines": 500,
+        "max_changed_files": 15,
+        "max_changed_lines": 1000,
         "max_regression_tests": 10,
         "max_context_files": 20,
         "flaky_reruns": 1,

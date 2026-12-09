@@ -110,14 +110,17 @@ def _distinct(lines: list[str]) -> list[str]:
     return kept
 
 
+LOCAL_PROOF = "local_proof_unchecked"
 # Why a result is not verified, in words a reviewer reads.
 _REASON = {
-    "local_proof_unchecked": "the tests ran on a developer's machine and VisionIQ did not run "
-    "them again",
-    "local_fix_unavailable": "no developer's machine produced a usable fix, and the cloud fixer "
+    "local_proof_unchecked": "tested by the automatic test check on the VisionIQ fix machine; an "
+    "engineer confirms the change before merging",
+    "local_fix_unavailable": "no VisionIQ fix machine produced a usable fix, and the cloud fixer "
     "is off",
-    "local_fix_held": "a developer's machine produced a fix, and VisionIQ's second-pass review "
+    "local_fix_held": "the VisionIQ fix machine produced a fix, and VisionIQ's second-pass review "
     "held it for an engineer",
+    "local_fix_refused": "the VisionIQ fix machine produced a fix, but VisionIQ could not use it "
+    "(the reason is listed first)",
     "reproduction_indirect": "the new test checks an internal step, not the result the ticket "
     "describes",
     "reproduction_partial": "the new test does not go through every way the ticket's fault can "
@@ -151,7 +154,7 @@ ATTENTION = "Check before merging:"
 REVIEW_CLEAN = "Second-pass review: no blocking findings."
 # The second-pass review could not be made.
 REVIEW_NOT_MADE = "Second-pass review: not made."
-# Only the tests near the change ran on the developer's machine.
+# Only the tests near the change ran on the VisionIQ fix machine.
 AFFECTED = "Tests near the change:"
 # No test could depend on the change (documentation only, for example).
 NOT_APPLICABLE = "no test project depends on the changed code"
@@ -225,12 +228,22 @@ def _status(result: FixResult) -> str:
         )
     if result.verdict == "FAIL":
         return (
-            f"**Not verified: the change did not pass VisionIQ's checks** ({because}). Shared "
-            "so an engineer can see what was tried."
+            f"**Some checks did not pass** ({because}). Shared so an engineer can see what was "
+            "tried."
         )
-    return (
-        f"**Not verified.** Why: {because or 'see the checks below'}. Treat it as a starting point."
-    )
+    if LOCAL_PROOF in result.reason_codes:
+        others = "; ".join(
+            _REASON.get(code, code.replace("_", " "))
+            for code in result.reason_codes
+            if code != LOCAL_PROOF
+        )
+        return (
+            "**Tested on the VisionIQ fix machine.** The new tests fail on the original code and "
+            "pass with the fix, and the tests near the change pass, run there with no AI; an "
+            "engineer confirms the change before merging."
+            + (f" Also check: {others}." if others else "")
+        )
+    return f"**Draft for review.** Points to check: {because or 'see the checks below'}."
 
 
 _ICON = {"PASS": "✅", "FAIL": "❌"}

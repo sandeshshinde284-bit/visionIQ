@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from urllib.parse import quote
@@ -162,7 +163,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         return exit_code
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _remove(work)
+
+
+def _remove(path: Path) -> None:
+    """Removes a folder, including files git leaves read-only on Windows."""
+
+    def writable(function, target, _error) -> None:
+        os.chmod(target, stat.S_IWRITE)
+        function(target)
+
+    try:
+        shutil.rmtree(path, onexc=writable)
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 if __name__ == "__main__":

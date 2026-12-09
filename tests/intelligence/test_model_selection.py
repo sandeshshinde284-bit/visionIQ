@@ -148,8 +148,10 @@ def test_for_the_local_agent_high_risk_does_not_raise_the_fix(files, band, areas
     assert assess(files, band, areas, risk_raises_tier=False).tier == tier
 
 
-def test_a_high_risk_area_gets_the_complex_review_not_a_complex_fix() -> None:
-    assert review_tier("standard", "HIGH") == "complex"
+def test_the_review_follows_the_fix_and_high_risk_lifts_only_a_simple_one() -> None:
+    assert review_tier("standard", "HIGH") == "standard"
+    assert review_tier("simple", "HIGH") == "standard"
+    assert review_tier("complex", "LOW") == "complex"
     assert review_tier("simple", "LOW") == "simple"
     assert review_tier("standard", None) == "standard"
 

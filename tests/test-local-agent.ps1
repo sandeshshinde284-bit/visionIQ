@@ -58,7 +58,7 @@ Check ((Get-IdsOutcome $run $ids).outcome -eq 'FAIL_TARGET_SIGNATURE') 'every na
 Check ((Get-IdsOutcome $run @('SelectRailcard > shows the list')).outcome -eq 'PASS') 'a named test that passed is not red'
 $guarded = Get-IdsOutcome $run @('SelectRailcard > enables Continue for None', 'SelectRailcard > shows the list')
 Check ($guarded.outcome -eq 'FAIL_TARGET_SIGNATURE') 'a named test that passes on the original code is a guard, not a refusal'
-Check ($guarded.signature -like '1 of 2 named tests failed a check; 1 passed as guards. SelectRailcard > enables Continue for None:*') 'the guards are counted in the signature'
+Check ($guarded.signature -like '1 of 2 new tests fail on the original code, showing the defect; the other 1 pass and guard behaviour that must not change. SelectRailcard > enables Continue for None:*') 'the guards are counted in the signature'
 Check ((Get-IdsOutcome $run $ids).signature -notlike '*guards*') 'no guard count when every named test failed'
 $crashAndCheck = @{ outcome = 'FAIL_DIFFERENT_SIGNATURE'; cases = @{ 'A > check' = 'expected 1 to be 2'; 'A > crash' = 'TypeError: x.go is not a function'; 'A > guard' = $null } }
 $mixed = Get-IdsOutcome $crashAndCheck @('A > check', 'A > crash', 'A > guard')
@@ -735,6 +735,16 @@ Check (($evidence -join "`n") -match 'not with the fix: Screen > keeps blocked \
 Check (@(Get-CorrectionEvidence @() '' @() $null @()).Count -eq 0) 'nothing failed: nothing to correct'
 $correct = Get-CorrectionPrompt @('Passed on the original code, not with the fix: Screen > keeps blocked') 1
 Check ($correct -match 'test results,\s+not opinions' -and $correct -match 'Never skip, delete or weaken a test' -and $correct -match 'visioniq-fix\.json again' -and $correct -match 'keeps blocked') 'the correction gets the evidence and may not weaken a test'
+# Claude Code's tokens and cost per kind of call, reported once per step.
+$spent = @{}; $sent = @{}
+Add-ClaudeUsage $spent 'fix_ms' ([pscustomobject]@{ usage = [pscustomobject]@{ input_tokens = 10; output_tokens = 20; cache_creation_input_tokens = 30; cache_read_input_tokens = 1000 }; total_cost_usd = 1.234 })
+Add-ClaudeUsage $spent 'fix_ms' $null
+$first = Get-UsageSince $spent $sent 'fix' @('fix_ms')
+Add-ClaudeUsage $spent 'fix_ms' ([pscustomobject]@{ usage = [pscustomobject]@{ input_tokens = 5; output_tokens = 5 }; total_cost_usd = 0.1 })
+$second = Get-UsageSince $spent $sent 'fix' @('fix_ms')
+Check ($first.tokens -eq 1060 -and $first.cost_cents -eq 123 -and $second.tokens -eq 10 -and $second.cost_cents -eq 10) 'each step reports the tokens and cost of its own calls only'
+Check ($first.cached_tokens -eq 1000 -and $second.cached_tokens -eq 0) 'each step reports the tokens it read from the cache'
+
 # A save point of the worktree, and going back to it: files as saved, later ones gone.
 $saveRepo = Join-Path ([IO.Path]::GetTempPath()) ("viq-save-" + [guid]::NewGuid().ToString('N'))
 try {

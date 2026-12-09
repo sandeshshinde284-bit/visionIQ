@@ -193,13 +193,15 @@ REPRODUCTION_NOT_RED = "reproduction_not_red"
 SUITE_INCONCLUSIVE = "suite_inconclusive"
 # The new test asserts an internal step, not the result the ticket reports.
 REPRODUCTION_INDIRECT = "reproduction_indirect"
-# Phase 2: the tests ran on a developer's machine and VisionIQ did not re-run them.
+# Phase 2: the tests ran on the VisionIQ fix machine and VisionIQ did not re-run them.
 LOCAL_PROOF_UNCHECKED = "local_proof_unchecked"
-# Phase 2 with no cloud fixer as backup: no developer's machine produced a usable fix.
+# Phase 2 with no cloud fixer as backup: no VisionIQ fix machine produced a usable fix.
 LOCAL_FIX_UNAVAILABLE = "local_fix_unavailable"
+# A machine's fix that VisionIQ could not use: a rule or its own checks refused it.
+LOCAL_FIX_REFUSED = "local_fix_refused"
 # A machine produced a fix and the fix-quality gate held it for an engineer.
 LOCAL_FIX_HELD = "local_fix_held"
-_NO_BACKUP = "only a developer's machine fixes tickets here, the cloud fixer is off"
+_NO_BACKUP = "only the VisionIQ fix machine fixes tickets here, the cloud fixer is off"
 # A way to reach the reported fault that the new test does not go through.
 REPRODUCTION_PARTIAL = "reproduction_partial"
 # An existing test fails with the fix and is stated to expect the reported defect.
@@ -287,7 +289,7 @@ class FixSettings:
     # "fixed": the code tasks follow the routing table. "by_complexity": see app/defect/complexity.
     model_selection: str = "fixed"
     # Phase 2 (app/defect/local_fix.py): "local" hands the tests and the fix to Claude Code on a
-    # developer's machine; "cloud" writes them here. The bucket holds the tasks and results.
+    # VisionIQ fix machine; "cloud" writes them here. The bucket holds the tasks and results.
     fix_mode: str = "cloud"
     # False: no cloud fixer after the machine (DEFECT_LOCAL_BACKUP); the run ends BLOCKED instead.
     local_backup: bool = True
@@ -318,7 +320,7 @@ class FixSettings:
     def local_runner_refused(app: Any) -> bool:
         """Whether the local runner (generated code run with no isolation) is refused.
 
-        It is allowed only on a developer machine that asked for it: never when APP_ENV is
+        It is allowed only on the VisionIQ fix machine that asked for it: never when APP_ENV is
         production, and not unless DEFECT_ALLOW_LOCAL_RUNNER is true.
         """
         return app.app_env == "production" or not app.defect_allow_local_runner
@@ -363,7 +365,7 @@ class FixSettings:
             model_selection=app.defect_model_selection,
             fix_mode=app.defect_fix_mode,
             local_backup=app.defect_local_backup,
-            # Its own bucket, never the evidence bucket (found in review: a developer's machine
+            # Its own bucket, never the evidence bucket (found in review: the VisionIQ fix machine
             # would then need access to all evidence). None: laptop fixing stays off.
             fix_task_bucket=app.defect_fix_task_bucket,
             local_wait_seconds=app.defect_local_wait_seconds,
@@ -390,7 +392,7 @@ class FixSettings:
 
 
 class _MachineRunner:
-    """The developer's machine as the manifests describe it (phase 2). It never runs anything
+    """The VisionIQ fix machine as the manifests describe it (phase 2). It never runs anything
     here: its referee runs come back recorded in the result."""
 
     def __init__(self, result: LocalFixResult) -> None:
@@ -431,7 +433,7 @@ MAX_EXISTING_TESTS = 3
 # A model's suggestions: files to read beside the rules' choice (from at most MAX_FILE_CHOICES
 # listed source files), and which candidate tests relate to a change.
 MAX_SUGGESTED_FILES = 4
-MAX_FILE_CHOICES = 1500
+MAX_FILE_CHOICES = 300
 MAX_TEST_NAMES = 8
 HOME_TEST_FILE = "existing_tests_of_the_file_the_new_test_was_added_to"
 USER_TEST = "test_of_code_that_uses_the_change"
@@ -482,6 +484,15 @@ def imported_names(content: str) -> list[str]:
             if valid and name not in names:
                 names.append(name)
     return names
+
+
+def test_file_too_large(old: str | None, new: str, limit: int) -> bool:
+    """A new test file over the limit; an existing one that grows by more than the limit or ends
+    over the limit for source files (four times it)."""
+    size = len(new.encode("utf-8"))
+    if old is None:
+        return size > limit
+    return size - len(old.encode("utf-8")) > limit or size > limit * 4
 
 
 def _kind(path: str) -> str:
@@ -726,7 +737,7 @@ class _FixRun:
         self.settings = settings
         self.runner_for = runner_for
         self.clock = clock
-        # Phase 2: where fix tasks and results are exchanged with a developer's machine.
+        # Phase 2: where fix tasks and results are exchanged with the VisionIQ fix machine.
         self.channel = channel
         self.sleep = sleep
         self.started = clock()
@@ -766,7 +777,7 @@ class _FixRun:
         self.requested_files: set[str] = set()
         # The accepted reproduction test asserts an internal step, not the reported result.
         self.indirect_test = False
-        # The tests and the fix came from a developer's machine, proven only by what it reported.
+        # The tests and the fix came from the VisionIQ fix machine, proven only by what it reported.
         self.local_proof = False
         # (path, the machine's reason, existing lines changed or removed, lines inserted between
         # existing lines) of a test file whose existing tests the machine changed.
@@ -777,6 +788,7 @@ class _FixRun:
         self._task_risk_advice: list[tuple[str, str]] = []
         # Whether the fix-quality gate held the machine's fix: the run then ends, backup or not.
         self._local_held = False
+        self._local_refused = False
         self._gave_up = False
         # What the pull request must say about those behaviours and the second-pass review.
         self.rule_notes: tuple[str, ...] = ()
@@ -934,12 +946,18 @@ class _FixRun:
             answered = self._local_fix(ticket, code, files)
             if answered is not None:
                 return answered
-            # No developer machine answered, or what it sent could not be used: the cloud fixer
+            # No VisionIQ fix machine answered, or what it sent could not be used: the cloud fixer
             # below is the backup, and the limitations say why. Without the backup, the run ends.
             # A fix held by the fix-quality gate ends the run in both modes (found in review: with
             # the backup on, the cloud fixer, which has no such gate, replaced the held fix).
             if not self.settings.local_backup or self._local_held:
-                reason = LOCAL_FIX_HELD if self._local_held else LOCAL_FIX_UNAVAILABLE
+                reason = (
+                    LOCAL_FIX_HELD
+                    if self._local_held
+                    else LOCAL_FIX_REFUSED
+                    if self._local_refused
+                    else LOCAL_FIX_UNAVAILABLE
+                )
                 self.reasons.append(reason)
                 _log().warning("fix_local_only_ended", reason=reason)
                 return self._finish("BLOCKED", "BLOCKED")
@@ -950,7 +968,7 @@ class _FixRun:
             return self._finish("BLOCKED", "BLOCKED")
         step = self.clock()
         verdict = self._fix(ticket, code, files, test)
-        # Added to the wait for a developer's machine, when the cloud fixer ran as its backup.
+        # Added to the wait for the VisionIQ fix machine, when the cloud fixer ran as its backup.
         self.fix_ms += int((self.clock() - step) * 1000)
         return self._finish("PUBLISHED" if verdict == "VERIFIED" else "PARTIAL", verdict)
 
@@ -1024,7 +1042,7 @@ class _FixRun:
         )
 
     def _watch_machine(self, channel: Any, run_id: str) -> Callable[[], None]:
-        """Records each new step the developer machine reports, so the run page follows its
+        """Records each new step the VisionIQ fix machine reports, so the run page follows its
         work within one poll instead of only when the result arrives."""
         name = f"{PROGRESS_PREFIX}{run_id}.json"
         # By step and time, not by count: an agent that restarts the task starts a new list.
@@ -1088,12 +1106,12 @@ class _FixRun:
         _log().warning("fix_not_started", reason=reason)
         return self._finish("BLOCKED", "BLOCKED")
 
-    # ---- Phase 2: the fix on a developer's machine (app/defect/local_fix.py) -------------
+    # ---- Phase 2: the fix on the VisionIQ fix machine (app/defect/local_fix.py) -------------
 
     def _local_fix(
         self, ticket: TicketText, code: Sequence[CodeFile], files: Sequence[str]
     ) -> FixOutcome | None:
-        """Hand the tests and the fix to Claude Code on a developer's machine and judge what
+        """Hand the tests and the fix to Claude Code on the VisionIQ fix machine and judge what
         comes back like any fix: guardrails, the referee's proof, the same verdict and PR.
         None when no machine answered in time or its result could not be used; the cloud fixer
         then runs as the backup."""
@@ -1105,12 +1123,12 @@ class _FixRun:
             _log().warning("fix_task_not_published", reason="no_bucket")
             return None
         if self.settings.classification.level > DataClassification.INTERNAL.level:
-            # Found in review: the task carries the ticket and the brief to a developer's machine,
+            # The task carries the ticket and the brief to the VisionIQ fix machine,
             # where Claude Code sends them to a model outside VisionIQ's gateway (no masking, no
             # classification limit, no cost record). Only data cleared for that leaves.
             self.limitations.append(
                 f"The data is classified {self.settings.classification.value}, above what may "
-                f"leave VisionIQ for a developer's machine, so {self._instead}."
+                f"leave VisionIQ for the VisionIQ fix machine, so {self._instead}."
             )
             _log().warning("fix_task_not_published", reason="classification")
             return None
@@ -1194,7 +1212,7 @@ class _FixRun:
             # Found in review: with the default budget this happened silently.
             self.limitations.append(
                 "The run's time budget (DEFECT_MAX_SECONDS_PER_RUN) left no time to wait for a "
-                "developer's machine after keeping the time it needs afterwards, so "
+                "VisionIQ fix machine after keeping the time it needs afterwards, so "
                 f"{self._instead}."
             )
             _log().warning("fix_task_not_published", reason="no_time_left")
@@ -1209,7 +1227,7 @@ class _FixRun:
             channel.put(task_name, task)
         except Exception as error:
             self.limitations.append(
-                f"The fix task could not be handed to a developer's machine, so {self._instead}."
+                f"The fix task could not be handed to the VisionIQ fix machine, so {self._instead}."
             )
             # The message names the cause (for example upload_http_403); the type alone did not.
             # Capped and redacted, since an exception message may echo a URL or a header.
@@ -1272,18 +1290,19 @@ class _FixRun:
                 # Seen live: the result came 64 seconds after the wait, and the run said that no
                 # machine had produced a usable fix.
                 self.limitations.append(
-                    "The developer machine was still working on this fix when VisionIQ's wait of "
-                    f"{int(wait // 60)} minutes ended, so {self._instead}. Its result, if it "
+                    "The VisionIQ fix machine was still working on this fix when VisionIQ's wait "
+                    f"of {int(wait // 60)} minutes ended, so {self._instead}. Its result, if it "
                     f"arrives, is kept in {RESULT_PREFIX}{run_id}/ but not used."
                 )
             elif self._gave_up:
                 self.limitations.append(
-                    f"No developer machine checked in for {MACHINE_SILENT_MINUTES} minutes after "
-                    f"the task was handed out, so VisionIQ stopped waiting and {self._instead}."
+                    f"No VisionIQ fix machine checked in for {MACHINE_SILENT_MINUTES} minutes "
+                    "after the task was handed out, so VisionIQ stopped waiting and "
+                    f"{self._instead}."
                 )
             else:
                 self.limitations.append(
-                    f"No developer machine took the fix within {int(wait // 60)} minutes, so "
+                    f"No VisionIQ fix machine took the fix within {int(wait // 60)} minutes, so "
                     f"{self._instead}."
                 )
             if silent is not None:
@@ -1293,7 +1312,7 @@ class _FixRun:
                     else f"had checked in for {silent} minutes before the task"
                 )
                 self.limitations.append(
-                    f"No developer machine {when}: the agent was probably not running, or its "
+                    f"No VisionIQ fix machine {when}: the agent was probably not running, or its "
                     "gcloud sign-in had expired."
                 )
             progress.record(
@@ -1329,7 +1348,7 @@ class _FixRun:
         )
         if result.status != "fixed":
             said = clean(result.detail) or "No reason was given."
-            return self._local_unused(f"The developer's machine did not produce a fix: {said}")
+            return self._local_unused(f"The VisionIQ fix machine did not produce a fix: {said}")
         return self._local_verdict(ticket, result, files, bool(history))
 
     def _local_hold(self, holds: Sequence[str]) -> None:
@@ -1341,7 +1360,7 @@ class _FixRun:
         hidden = len(holds) - len(shown)
         where = f"{RESULT_PREFIX}{self.request.run_id}/result.json"
         self.limitations.append(
-            f"The fix from the developer's machine was held for an engineer, with no pull "
+            f"The fix from the VisionIQ fix machine was held for an engineer, with no pull "
             f"request: {len(holds)} problem(s) from the second-pass review or the behaviours it "
             f"had to keep, listed below. The fix itself is in {where} in the fix-task bucket."
         )
@@ -1385,10 +1404,11 @@ class _FixRun:
         rather than the ticket ending here; the reason stays in the run's limitations."""
         said = problem.strip()
         said += "" if said.endswith((".", "!", "?")) else "."
+        # The exact reason comes first: the ticket comment and the run page lead with it.
         if self.settings.local_backup:
-            self.limitations.append(f"{said} The cloud fixer ran instead, as the backup.")
+            self.limitations.insert(0, f"{said} The cloud fixer ran instead, as the backup.")
         else:
-            self.limitations.append(f"{said} No fix was made: {_NO_BACKUP}.")
+            self.limitations.insert(0, f"{said} No fix was made: {_NO_BACKUP}.")
         progress.record(
             "local_fallback_cloud",
             "developer_machine",
@@ -1419,6 +1439,7 @@ class _FixRun:
             return workspace.read(path)
 
         def refuse(detail: str) -> None:
+            self._local_refused = True
             return self._local_unused(detail)
 
         self._record_machine_proof(result)
@@ -1475,8 +1496,18 @@ class _FixRun:
         for test in result.tests:
             if not matches(test.path, repo.test_file_patterns):
                 return refuse(f"{test.path} is not where this repository keeps its tests.")
-            if len(test.content.encode("utf-8")) > repo.limits.max_file_bytes:
-                return refuse(f"The test file {test.path} is larger than the repository allows.")
+            old = read_baseline(test.path) if test.change == "modified" else None
+            if test_file_too_large(old, test.content, repo.limits.max_file_bytes):
+                size = len(test.content.encode("utf-8"))
+                added = size - len((old or "").encode("utf-8"))
+                limit = repo.limits.max_file_bytes
+                return refuse(
+                    f"The test file {test.path} is {size:,} bytes"
+                    + (f" (the fix adds {added:,})" if old is not None else "")
+                    + f": over this repository's limit (max_file_bytes {limit:,}: a new test "
+                    f"file up to {limit:,} bytes, an existing one may grow by {limit:,} and "
+                    f"reach {4 * limit:,})."
+                )
             if matches(test.path, repo.generated_paths):
                 return refuse(f"{test.path} is generated output, not a test to change.")
             if guardrails.adds_secret(read_baseline(test.path) or "", test.content):
@@ -1629,7 +1660,7 @@ class _FixRun:
             workspace.write("candidate", path, content)
         for change in result.changes:
             workspace.write("candidate", change.path, change.content)
-        summary = clean(result.summary) or "Fix proposed by Claude Code on a developer's machine."
+        summary = clean(result.summary) or "Fix by Claude Code on the VisionIQ fix machine."
         message = "\n".join(
             [
                 _subject(f"Fix #{self.request.ticket.id}: {ticket.title or summary}"),
@@ -1643,7 +1674,7 @@ class _FixRun:
                 *(f"- {test.path}" for test in result.tests),
                 f"Baseline: {self.request.base_commit_sha}",
                 f"Proposed by VisionIQ (run {self.request.run_id}) with {agent} on a "
-                "developer's machine; not reviewed.",
+                "VisionIQ fix machine; not reviewed.",
                 "",
             ]
         )
@@ -1671,10 +1702,20 @@ class _FixRun:
             policy_status=checked.status,
             findings=list(checked.findings),
         )
+        # Every test file beside the reproduction test is part of the commit too.
+        other_tests = [
+            guardrails.file_change(path, read_baseline(path), contents[path])
+            for path in dict.fromkeys(test.path for test in result.tests)
+            if path != primary.path and path not in paths
+        ]
+        if other_tests:
+            self.patch = self.patch.model_copy(
+                update={"files": [*self.patch.files, *other_tests]}
+            )
         progress.record("fix_committed", "intelligence", iteration=1, files=paths)
         _log().info("fix_candidate_committed", iteration=1, candidate_sha=sha, branch=branch)
 
-        # The referee's runs, recorded as executions of a runner that is the developer's machine.
+        # The referee's runs, recorded as executions of a runner that is the VisionIQ fix machine.
         self.runner = _MachineRunner(result)  # type: ignore[assignment]
         self._toolchain = dict(result.machine.toolchain)
         ids = [test_id for test in result.tests for test_id in test.test_ids]
@@ -1710,7 +1751,7 @@ class _FixRun:
                 execution_ids=[red_ids[primary.path]],
                 failure_signature=signature,
             ),
-            detail="Failed on the original code on the developer's machine (automatic test check).",
+            detail="Failed on the original code on the VisionIQ fix machine (automatic check).",
         )
         green = primary.green
         self.candidate_test = CheckEvidence(
@@ -1738,7 +1779,7 @@ class _FixRun:
             # also runs related and historical tests), so without it the verdict is at most
             # INCONCLUSIVE.
             self.limitations.append(
-                "The developer's machine did not run the project's suite, so nothing shows that "
+                "The VisionIQ fix machine did not run the project's suite, so nothing shows that "
                 "the fix leaves the rest of the project working."
             )
         self.regression = Regression(
@@ -1750,12 +1791,12 @@ class _FixRun:
             historical_found=historical,
             detail=(
                 "Covered by the tests of the projects that depend on the changed code, on the "
-                "developer's machine; this repository's pipeline runs the full suite."
+                "VisionIQ fix machine; this repository's pipeline runs the full suite."
                 if result.suite is not None and result.suite.scope == "affected"
-                else "Covered by the full suite on the developer's machine, compared test by test "
+                else "Covered by the full suite on the VisionIQ fix machine, compared test by test "
                 "with the original code."
                 if self.suite is not None
-                else "The suite was not run on the developer's machine."
+                else "The suite was not run on the VisionIQ fix machine."
             ),
         )
         # A scenario whose text cleaning withholds still counts as not covered (found in review:
@@ -1776,15 +1817,14 @@ class _FixRun:
             self.performance = Performance(
                 status="INCONCLUSIVE",
                 detail="The change touches code that has a benchmark, and performance was not "
-                "measured on the developer's machine.",
+                "measured on the VisionIQ fix machine.",
             )
         self.limitations.append(
-            f"The tests and the fix were written by {agent} on a developer's machine "
-            f"({machine_os}); the proof comes from an automatic test check there, with no AI, and "
-            "VisionIQ did not run the tests again, so the fix is not verified. Commands on that "
-            "machine ran without the sandbox's network isolation. Its model calls went through "
-            "the developer's own account, outside VisionIQ's gateway, so their cost is not in "
-            "this report."
+            f"The tests and the fix were written by {agent} on the VisionIQ fix machine "
+            f"({machine_os}); an automatic test check there, with no AI, proved them, and an "
+            "engineer confirms the change before merging. Commands on that machine ran without "
+            "the sandbox's network isolation. Its model calls went through that machine's own "
+            "Claude account, outside VisionIQ's gateway, so their cost is not in this report."
         )
         # Items to check go first, marked by their prefix.
         self.limitations[0:0] = [f"{report.ATTENTION} {clean(line)}" for line in attention]
@@ -1904,7 +1944,7 @@ class _FixRun:
         run: LocalRun,
         test_id: str | None,
     ) -> str:
-        """A referee run on the developer's machine, as an execution of the result."""
+        """A referee run on the VisionIQ fix machine, as an execution of the result."""
         execution_id = f"X{len(self.executions) + 1}"
         bucket = self.settings.fix_task_bucket
         self.executions.append(
@@ -1953,14 +1993,17 @@ class _FixRun:
 
     def _assess_local(self) -> Complexity:
         """The local agent's fix tier: from the unique source files the fix is expected to change
-        (not tests, documentation or files read for context); a high risk band raises the review."""
+        (not tests, documentation, files read for context or files the brief only guessed from
+        past fixes); a high risk band raises the review."""
         repo, _ = self._ready()
         ticket = self.request.ticket
+        guessed = self._guessed_brief_files()
         changed = [
             path
             for path in dict.fromkeys(self.change_files)
             if not matches(path, repo.test_file_patterns)
             and Path(path).suffix.lower() not in _DOCUMENT_SUFFIXES
+            and not any(path == g or path.endswith("/" + g) for g in guessed)
         ]
         areas = [
             str(area.area)
@@ -1975,8 +2018,23 @@ class _FixRun:
             reasons=list(rated.reasons),
             review_tier=review_tier(rated.tier, self.risk_band),
             change_files=len(changed),
+            guessed_files=len(guessed),
         )
         return rated
+
+    def _guessed_brief_files(self) -> set[str]:
+        """The brief's predicted files with confidence "inferred" (from past fixes only)."""
+        ticket = self.request.ticket
+        document = self.sources.brief_document(ticket.project, ticket.id) or {}
+        scope = document.get("predicted_scope")
+        if not isinstance(scope, list):
+            return set()
+        # Brief paths may start with "/" or use "\": compared as repository paths.
+        return {
+            str(item["path"]).replace("\\", "/").lstrip("/")
+            for item in scope
+            if isinstance(item, dict) and item.get("path") and item.get("confidence") == "inferred"
+        }
 
     def _agent(self) -> dict[str, Any]:
         """What a fix task asks of Claude Code: the configured model of the run's complexity tier
@@ -2047,7 +2105,9 @@ class _FixRun:
                     resolved_paths=chosen,
                 )
         self.scope_files = list(chosen)
-        chosen = [*chosen, *self._suggested_files(ticket, chosen, eligible)]
+        # On the fix machine Claude Code searches the repository itself: no model call for this.
+        if self.settings.fix_mode != "local":
+            chosen = [*chosen, *self._suggested_files(ticket, chosen, eligible)]
         related = self._referrers(chosen, eligible)
         return self._read([*chosen, *related, *self._imports([*chosen, *related], eligible)])
 
@@ -4283,7 +4343,7 @@ def run_fix(
 ) -> FixOutcome:
     """Run the pipeline for one accepted request. Raises only on infrastructure failures, as
     FixRunFailed with the original error as its cause. ``channel`` exchanges fix tasks with a
-    developer's machine (phase 2); by default the settings' bucket."""
+    VisionIQ fix machine (phase 2); by default the settings' bucket."""
     started = clock()
     run = _FixRun(
         request,

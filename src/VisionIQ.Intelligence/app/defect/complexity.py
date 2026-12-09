@@ -51,8 +51,8 @@ def assess(
 
 
 def review_tier(tier: str, risk_band: str | None) -> str:
-    """The review's tier: complex where the brief rates the area's risk high, else the fix's."""
-    return "complex" if risk_band == "HIGH" else tier
+    """The review's tier: the fix's; a high risk band lifts a simple fix to standard only."""
+    return "standard" if risk_band == "HIGH" and tier == "simple" else tier
 
 
 def tier_for_attempt(base: str, attempt: int) -> str:

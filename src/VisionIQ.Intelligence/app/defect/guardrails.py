@@ -55,6 +55,19 @@ def _line_changes(old: str, new: str) -> tuple[int, int]:
     return added, removed
 
 
+def file_change(path: str, old: str | None, content: str) -> FileChange:
+    """One file of a candidate with its complete content; ``old`` is None for a new file."""
+    added, removed = _line_changes(old or "", content)
+    return FileChange(
+        path=path,
+        change="added" if old is None else "modified",
+        sha256=sha256_text(content),
+        added_lines=added,
+        removed_lines=removed,
+        content=content,
+    )
+
+
 def _secret_count(text: str) -> int:
     counts = redact(text).counts
     return sum(counts.get(kind, 0) for kind in _SECRET_KINDS)

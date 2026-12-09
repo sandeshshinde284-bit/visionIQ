@@ -70,6 +70,7 @@ h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
 .stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;text-align:center}
 .stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .stat span{display:block;font-size:10px;color:var(--soft);text-transform:uppercase;letter-spacing:.05em}
+.stat small{display:block;margin-top:2px;font-size:12px;color:var(--soft)}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,400px);gap:14px;align-items:start}
 .main{display:grid;gap:14px;min-width:0}
 .steps{position:sticky;top:12px;display:flex;flex-direction:column;max-height:calc(100vh - 24px)}
@@ -78,9 +79,19 @@ h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
 .found dt{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--soft);padding-top:2px}
 .found dt.c{color:var(--red)}.found dt.f{color:var(--green)}
 .found dd{margin:0;overflow-wrap:anywhere;white-space:pre-line}
-.checks ul{margin:0;padding:0;list-style:none;display:grid;gap:10px}
-.checks li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:6px;font-size:14px;overflow-wrap:anywhere}
-.checks li::before{content:"\2610";color:var(--soft)}
+.mtiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.mtile{padding:12px;border-radius:8px;background:var(--code)}
+.mtile b{display:block;font-size:22px;margin:2px 0}
+.mtile span{display:block;font-size:12px;color:var(--soft)}
+.mtile.ok{background:var(--okbg)}.mtile.ok b,.mtile.ok span{color:var(--green)}
+.checks ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.checks h3{margin:14px 0 8px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--soft)}
+.checks h3:first-of-type{margin-top:4px}
+.checks li{padding:8px 10px;border-left:3px solid var(--line);border-radius:6px;background:var(--code);font-size:14px;overflow-wrap:anywhere}
+.checks li b{display:block;font-size:12px;color:var(--soft);margin-bottom:2px}
+.checks .must li{border-left-color:var(--amber);background:var(--warnbg)}
+.checks .risk li{border-left-color:var(--red);background:var(--badbg)}
+.checks .advice li{border-left-color:var(--blue)}
 .flowcard{overflow-x:auto;padding:10px}
 .flow{display:block;width:100%;min-width:760px;height:auto}
 .flow text{text-anchor:middle;font-family:inherit}
@@ -108,7 +119,7 @@ h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
 .tile .big{font-size:22px;font-weight:800;margin:2px 0 4px;color:var(--soft)}
 .tile .big::first-letter{text-transform:uppercase}
 .tile .what{font-weight:600}
-.tile .more{color:var(--soft);font-size:13px;overflow-wrap:anywhere}
+.tile .more{color:var(--soft);font-size:13px;overflow-wrap:anywhere;white-space:pre-line}
 .tile.red{border-top-color:var(--red)}.tile.red .big{color:var(--red)}
 .tile.green{border-top-color:var(--green)}.tile.green .big{color:var(--green)}
 .tile.amber{border-top-color:var(--amber)}.tile.amber .big{color:var(--amber)}
@@ -158,7 +169,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     <div class="stats">
       <div class="stat"><b id="s-elapsed">-</b><span>elapsed</span></div>
       <div class="stat"><b id="s-calls">-</b><span>AI calls</span></div>
-      <div class="stat"><b id="s-tokens">-</b><span>tokens</span></div>
+      <div class="stat"><b id="s-tokens">-</b><span>tokens</span><small id="s-cached" hidden></small></div>
       <div class="stat"><b id="s-runs">-</b><span>test runs</span></div>
       <div class="stat"><b id="s-files">-</b><span>files changed</span></div>
     </div>
@@ -172,7 +183,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       <div class="tiles" id="proof"></div>
       <pre id="failure" hidden></pre>
     </section>
-    <section class="card checks" id="checks" hidden><h2>Before you merge</h2><ul id="checklist"></ul></section>
+    <section class="card checks" id="checks" hidden><h2 id="checkshead">Before you merge</h2><div id="checklist"></div></section>
+    <section class="card manual" id="manual" hidden><h2>VisionIQ vs manual</h2><div class="mtiles" id="manuallist"></div></section>
     <section class="card flowcard">
       <svg class="flow" viewBox="0 0 1070 320" role="img" aria-label="Which part of VisionIQ is working">
         <g class="edge" id="e-api"><path d="M170,127 H215"/><circle class="runner" r="5"><animateMotion dur="1.3s" repeatCount="indefinite" path="M170,127 H215"/></circle></g>
@@ -190,7 +202,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
         <g class="node" id="n-database" transform="translate(900,10)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Knowledge base</text><text class="ns" x="80" y="41"></text></g>
         <g class="node" id="n-model" transform="translate(900,92)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">AI model</text><text class="ns" x="80" y="41"></text></g>
         <g class="node" id="n-sandbox" transform="translate(900,174)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Test sandbox</text><text class="ns" x="80" y="41"></text></g>
-        <g class="node" id="n-developer_machine" transform="translate(900,256)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Developer machine</text><text class="ns" x="80" y="41"></text></g>
+        <g class="node" id="n-developer_machine" transform="translate(900,256)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">VisionIQ fix machine</text><text class="ns" x="80" y="41"></text></g>
         <g class="node" id="n-pr" transform="translate(215,240)"><rect class="halo" x="-7" y="-7" width="174" height="68" rx="15"/><rect width="160" height="54" rx="10"/><text class="nt" x="80" y="23">Pull request</text><text class="ns" x="80" y="41"></text></g>
       </svg>
     </section>
@@ -205,7 +217,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   var PARTS = [["api", "VisionIQ service", "picks up tickets, posts results"], ["pubsub", "Event queue", "passes work along"],
     ["intelligence", "Analysis engine", "plans and checks the work"], ["database", "Knowledge base", "past tickets and fixes"],
     ["model", "AI model", "writes the brief, test and fix"], ["sandbox", "Test sandbox", "runs the tests"],
-    ["developer_machine", "Developer machine", "writes the fix on a laptop"]];
+    ["developer_machine", "VisionIQ fix machine", "writes the fix on a laptop"]];
   var PHASES = ["Pickup", "Brief", "Reproduce", "Fix", "Verify", "Pull request"];
   var base = location.pathname.replace(/\/+$/, "");
   var replay = new URLSearchParams(location.search).get("replay") === "1";
@@ -220,6 +232,18 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   function words(code) { return String(code == null ? "" : code).replace(/_/g, " ").toLowerCase(); }
   function count(n, noun) { n = Number(n) || 0; return n + " " + noun + (n === 1 ? "" : "s"); }
   function secs(ms) { ms = Number(ms) || 0; return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + " s"; }
+  function length(ms) {
+    if (isNaN(ms)) { return "-"; }
+    var h = ms / 3600000;
+    return h >= 48 ? (h / 24).toFixed(1) + " days" : h >= 1 ? h.toFixed(1) + " h" : Math.max(1, Math.round(ms / 60000)) + " min";
+  }
+  var CHECKS = [
+    { prefix: "Check before merging:", title: "Must check", cls: "must" },
+    { prefix: "Warning:", title: "Risk to confirm", cls: "risk" },
+    { prefix: "Review advice (", title: "Review advice", cls: "advice" },
+    { prefix: "Not covered by the new test, so not proven fixed", title: "Not covered by the new tests", cls: "gap" },
+    { prefix: "", title: "Notes", cls: "note" }];
+  function short(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n); }
   function span(ms) { var s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60 < 10 ? "0" : "") + (s % 60) + " s"; }
   function clock(iso) { var d = new Date(iso); return isNaN(d) ? "" : d.toLocaleTimeString([], { hour12: false }); }
   function day(iso) { var d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }); }
@@ -238,10 +262,12 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
   var OUTCOME = { PASS: "passed", FAIL_TARGET_SIGNATURE: "failed, showing the defect", FAIL_DIFFERENT_SIGNATURE: "failed for another reason",
     FLAKY: "gave different results", TIMEOUT: "timed out", ENVIRONMENT_ERROR: "could not run" };
   // Reason codes a reader would not understand from the code itself.
-  var REASON = { local_fix_held: "the second-pass review held the developer machine's fix for an engineer",
-    local_fix_unavailable: "no developer machine produced a usable fix",
-    local_proof_unchecked: "the tests ran on the developer machine and VisionIQ did not run them again",
+  var REASON = { local_fix_held: "the second-pass review held the VisionIQ fix machine's fix for an engineer",
+    local_fix_unavailable: "no VisionIQ fix machine produced a usable fix",
+    local_fix_refused: "the VisionIQ fix machine produced a fix, but VisionIQ could not use it (the reason is listed first)",
+    local_proof_unchecked: "tested by the automatic test check on the VisionIQ fix machine; an engineer confirms the change before merging",
     reproduction_partial: "the new test does not cover every way the ticket's fault can be reached",
+    existing_test_updated: "the new tests were added to an existing test file: check its existing tests are unchanged",
     reproduction_indirect: "the new test checks an internal step, not the result the ticket describes",
     regression_failed: "the change breaks existing tests that passed before",
     suite_failed: "the project's test suite fails with the change",
@@ -257,29 +283,29 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     return m == null ? "no heartbeat yet (an older agent writes none and may still take the task)"
       : "none has checked in for " + m + " min (is the agent running and signed in to gcloud?)";
   }
-  // The developer machine's own steps, sent while it works (fix-progress), and the step each one ends.
+  // The VisionIQ fix machine's own steps, sent while it works (fix-progress), and the step each one ends.
   var ENDS = { machine_fix_done: "machine_fix_started", machine_review_done: "machine_review_started",
     machine_red_green_done: "machine_referee_started", machine_suite_done: "machine_suite_started" };
   function machine(r) {
     var f = r.facts || {};
     switch (r.stage) {
-      case "machine_claimed": return "A developer machine took the task";
+      case "machine_claimed": return "The VisionIQ fix machine took the task";
       case "machine_code_fetched": return "Code fetched at the ticket's commit (nothing newer)";
       case "machine_fix_started": return "Claude Code is investigating and writing the fix" + (f.model ? " (" + f.model + ", up to " + (f.max_turns || "?") + " turns)" : "");
       case "machine_fix_done": return f.timed_out ? "Claude Code ran out of time" : f.summary === false ? "Claude Code ended without a fix" : "Claude Code wrote the tests and the fix (" + count(f.turns, "turn") + ")";
-      case "machine_review_started": return Number(f.round) > 1 ? "Second-pass review of revision " + (f.round - 1) + " (it cannot edit)" : "Second-pass review of the change (it cannot edit)";
+      case "machine_review_started": return Number(f.round) > 1 ? "Second-pass review of the improved fix" : "Second-pass review of the fix (read-only)";
       case "machine_review_done": return "Second-pass review: " + (REVIEW[f.verdict] || words(f.verdict)) + (Number(f.findings) ? " (" + count(f.findings, "problem") + ")" : "")
         + (f.reason ? " — " + (NOREVIEW[f.reason] || words(f.reason)) : "");
-      case "machine_revise_started": return "Back to the fix: " + count(f.findings, "problem") + " to address (round " + (f.round || 1) + ")";
-      case "machine_correct_started": return "Back to the fix: the automatic test check found " + count(f.problems, "problem") + " (correction " + (f.round || 1) + ")";
+      case "machine_revise_started": return "Improving the fix: the review suggested " + count(f.findings, "change");
+      case "machine_correct_started": return "Improving the fix: the automatic test check found " + count(f.problems, "point") + " to correct";
       case "machine_correct_done": return f.summary ? "Fix corrected: checking it again" : "The correction ended without a new result";
       case "machine_referee_started": return "Automatic test check (no AI): the new tests on the original code, then with the fix";
       case "machine_red_green_done": return "Automatic test check: the new tests " + (Number(f.failed_before) ? "fail" : "do not fail") + " on the original code and " + (Number(f.passed_after) === Number(f.files) ? "pass" : "do not all pass") + " with the fix";
       case "machine_suite_started": return f.scope === "affected" ? "Tests near the change, on the original and the fixed code" : "Full test suite on the original and the fixed code (it takes a while)";
       case "machine_suite_done": return (f.scope === "affected" ? "Tests near the change: " : "Full test suite: ") + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + (Number(f.already_failing) ? ", " + f.already_failing + " already failing before" : "") + ")";
-      case "machine_suite_skipped": return f.reason === "deadline" ? "Other tests not completed before the deadline: the fix is not verified"
+      case "machine_suite_skipped": return f.reason === "deadline" ? "Other tests not completed before the deadline: an engineer checks the rest"
         : f.reason === "red_green" ? "Other tests skipped: the new tests did not prove the fix" : "Other tests skipped: the review held the fix";
-      case "machine_ended": return "The developer machine ended without a fix (" + words(f.result) + ")";
+      case "machine_ended": return "The VisionIQ fix machine ended without a fix (" + words(f.result) + ")";
       case "machine_result_sent": return "Result sent to VisionIQ";
       default: return null;
     }
@@ -292,8 +318,8 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     if (o && o.pull_request_problem) { return "The fix was ready, but the pull request could not be opened (" + words(o.pull_request_problem) + "). The result is kept; an administrator can check VisionIQ's Azure DevOps access."; }
     if (heldFix || has("local_fix_held")) { return "The second-pass review found problems in the change. An engineer should read the findings in the comment on the ticket and finish the fix by hand."; }
     if (has("local_fix_unavailable")) {
-      return silent ? "No developer machine answered. Start the VisionIQ agent on a developer machine (and check its gcloud sign-in), then change the ticket's state again to start a new run."
-        : "The developer machine sent no usable fix. An engineer should take the ticket from here; the brief's advice still applies.";
+      return silent ? "No VisionIQ fix machine answered. Start the VisionIQ agent on the VisionIQ fix machine (and check its gcloud sign-in), then change the ticket's state again to start a new run."
+        : "The VisionIQ fix machine sent no usable fix. An engineer should take the ticket from here; the brief's advice still applies.";
     }
     if (o && (o.verdict === "BLOCKED" || o.reproducibility === "NOT_REPRODUCED")) { return "VisionIQ could not show the defect with a test, so it proposed no change. An engineer should reproduce it; exact steps or data in the ticket help the next run."; }
     if (o && o.verdict === "FAIL") { return "VisionIQ's change did not pass its checks. An engineer should take the ticket from here; the brief's advice still applies."; }
@@ -320,18 +346,18 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       case "workspace_ready": return "Code ready: " + count(f.baseline_files, "file") + ", " + count(list(f.context_files).length, "file") + " chosen to read";
       case "files_chosen": return "Files chosen from the brief and a search of the code: " + list(f.files).length;
       case "fix_not_started": return "Fix not started: " + words(f.reason);
-      case "local_task_published": return "Fix task handed to a developer machine";
-      case "local_result_received": return "The developer machine answered";
-      case "local_fallback_cloud": return "No usable answer from a developer machine; " + (f.backup === false ? "the cloud fixer is off, so no fix is made" : "the cloud fixer takes over");
+      case "local_task_published": return "Fix task handed to the VisionIQ fix machine";
+      case "local_result_received": return "The VisionIQ fix machine answered";
+      case "local_fallback_cloud": return "No usable answer from the VisionIQ fix machine; " + (f.backup === false ? "the cloud fixer is off, so no fix is made" : "the cloud fixer takes over");
       case "model_call": return (started ? "AI model working: " : failed ? "AI model call failed: " : "AI model answered: ") + words(f.task) + (f.model ? " (" + f.model + ")" : "");
       case "sandbox_run": return started ? "Test sandbox running " + (PURPOSE[f.purpose] || words(f.purpose)) : "Test sandbox ran " + (PURPOSE[f.purpose] || words(f.purpose)) + ": " + (OUTCOME[f.outcome] || words(f.outcome));
-      case "test_checked": return (failed ? "The test did not show the defect (" + (OUTCOME[f.outcome] || words(f.outcome)) + ")" : "Defect reproduced: the new test fails on the current code") + (onMachine(r) ? " (reported by the developer machine)" : "");
+      case "test_checked": return (failed ? "The test did not show the defect (" + (OUTCOME[f.outcome] || words(f.outcome)) + ")" : "Defect reproduced: the new test fails on the current code") + (onMachine(r) ? " (reported by the VisionIQ fix machine)" : "");
       case "not_reproduced": return "Defect not reproduced";
       case "fix_checked": return failed ? "The change was refused by the repository's rules" : "The change passed the repository's rules";
       case "fix_committed": return "Change committed to a branch";
-      case "fix_tested": return (failed ? "The new test still fails with the change" : "The new test passes with the change") + (onMachine(r) ? " (reported by the developer machine)" : "");
-      case "machine_busy": return "The developer machine is busy with another fix; this one is next";
-      case "no_machine_listening": return (((r.facts || {}).silent_minutes == null) ? "Developer machine: " : "No developer machine is listening: ") + silence(r);
+      case "fix_tested": return (failed ? "The new test still fails with the change" : "The new test passes with the change") + (onMachine(r) ? " (reported by the VisionIQ fix machine)" : "");
+      case "machine_busy": return "The VisionIQ fix machine is busy with another fix; this one is next";
+      case "no_machine_listening": return (((r.facts || {}).silent_minutes == null) ? "VisionIQ fix machine: " : "No VisionIQ fix machine is listening: ") + silence(r);
       case "fix_held": return "Fix held for an engineer: the second-pass review found " + count(f.problems, "problem") + "; no pull request";
       case "regression_checked": return "Related tests: " + words(f.outcome);
       case "suite_checked": return (f.scope === "affected" ? "Tests near the change: " : "Full test suite: ") + words(f.outcome) + " (" + count(f.cases, "test") + (Number(f.broken) ? ", " + f.broken + " broken" : "") + ")";
@@ -437,17 +463,18 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     if (done) {
       var verified = o && o.verdict === "VERIFIED";
       if (pull) {
-        verdict(verified ? "ok" : "warn", "Ready for review", "Draft pull request " + pull + (verified ? ", verified in the sandbox" : o ? ", not verified by VisionIQ" : " opened"));
+        verdict(verified ? "ok" : "warn", "Ready for review", "Draft pull request " + pull + (verified ? ", verified in the sandbox" : o && list(o.reasons).indexOf("local_proof_unchecked") >= 0 ? ", checked on the VisionIQ fix machine" : o ? ", for an engineer to confirm" : " opened"));
       } else if (data.has_fix_run || noPull) {
-        verdict("bad", "No pull request", heldFix ? "The fix was held for an engineer" : late ? "The developer machine was still working when the wait ended"
-          : o && list(o.reasons).indexOf("local_fix_unavailable") >= 0 ? (silent ? "No developer machine answered" : "No usable fix came back from the developer machine")
+        verdict("bad", "No pull request", heldFix ? "The fix was held for an engineer" : late ? "The VisionIQ fix machine was still working when the wait ended"
+          : o && list(o.reasons).indexOf("local_fix_refused") >= 0 ? "The VisionIQ fix machine's fix was refused: the reason is listed first"
+          : o && list(o.reasons).indexOf("local_fix_unavailable") >= 0 ? (silent ? "No VisionIQ fix machine answered" : "No usable fix came back from the VisionIQ fix machine")
           : o && o.pull_request_problem ? "The fix was ready, but the pull request could not be opened" : o && o.verdict === "BLOCKED" ? "The defect could not be shown with a test" : "No pull request was opened");
       } else {
         verdict("ok", "Finished", "The brief is posted on the ticket");
       }
       if (data.has_fix_run) {
         var reasons = list(o && o.reasons).filter(function (c) { return c !== "local_fix_unavailable" || !(silent || late); });
-        why = late ? "Why: the fix with its tests took longer than VisionIQ's wait for a developer machine."
+        why = late ? "Why: the fix with its tests took longer than VisionIQ's wait for the VisionIQ fix machine."
           : reasons.length ? "Why: " + reasons.map(reason).join("; ") + "." : "";
         nextStep = next(o, pull, heldFix, silent, late);
       }
@@ -455,13 +482,14 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       // The machine's own steps (fix-progress): what it is doing now, and for how long.
       var m = minutesSince(onMachineNow.at);
       verdict("live", "Running", label(onMachineNow) + (onMachineNow.status === "started" ? " · " + m + " min so far" : " · " + (m ? m + " min ago" : "just now")), true);
-      why = "On a developer machine. This page updates by itself.";
+      why = "On the VisionIQ fix machine. This page updates by itself.";
     } else if (waiting) {
-      var left = Math.max(0, Math.round((Number((waiting.facts || {}).deadline_epoch) * 1000 - now()) / 60000));
+      var waited = minutesSince(waiting.at);
       // Warn only for a stale heartbeat; none at all may be an older agent.
       var stale = silent && (silent.facts || {}).silent_minutes != null;
-      verdict(stale ? "warn" : "live", "Running", "Waiting for a developer machine" + (isFinite(left) ? " (up to " + left + " min more)" : ""), !stale);
-      why = silent ? silence(silent) : busy ? "It is busy with another fix and starts this one next." : "";
+      verdict(stale ? "warn" : "live", "Running", "Handed to the VisionIQ fix machine" + (waited ? " · " + waited + " min ago" : " · just now"), !stale);
+      why = silent ? silence(silent) : busy ? "It is busy with another fix and starts this one next."
+        : "It starts within a minute when it is free. This page updates by itself.";
     } else {
       verdict("live", last ? "Running" : "Waiting", last ? label(last) : "Waiting to start", true);
       why = "This page updates by itself.";
@@ -498,10 +526,46 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       row("Files", list(o.files).map(function (f) { return f.path + (f.added != null ? " (+" + f.added + " −" + (f.removed || 0) + ")" : ""); }).join("\n") || null);
     }
     line("foundnote", !dl.firstChild ? (late ? "The machine's fix arrived after the wait ended, so it is not shown here." : done ? "No change was proposed." : "Shown when the fix is ready.") : "");
-    var checks = document.getElementById("checks"), ul = document.getElementById("checklist");
+    var checks = document.getElementById("checks"), ul = document.getElementById("checklist"), checkCount = 0;
     ul.replaceChildren();
-    if (o && pull) { list(o.checks).forEach(function (text) { ul.appendChild(el("li", null, text)); }); }
+    if (o && pull) {
+      var groups = CHECKS.map(function (g) { return { g: g, items: [] }; });
+      list(o.checks).forEach(function (text) {
+        var hit = groups.filter(function (x) { return x.g.prefix && text.indexOf(x.g.prefix) === 0; })[0] || groups[groups.length - 1];
+        var said = hit.g.prefix ? text.slice(hit.g.prefix.length).replace(/^[\s:]+/, "") : text;
+        said = said.charAt(0).toUpperCase() + said.slice(1);
+        hit.items.push(said.replace(/\.\.(\s|$)/g, ".$1").replace(/\s*Check this before merging\.$/, ""));
+      });
+      groups.forEach(function (x) {
+        if (!x.items.length) { return; }
+        ul.appendChild(el("h3", null, x.g.title + " (" + x.items.length + ")"));
+        var box = el("ul", x.g.cls);
+        x.items.forEach(function (text) {
+          var li = el("li"), m = x.g.cls === "advice" ? /^([A-Z]+\d+), ([a-z_]+)\):\s*(.*)$/.exec(text) : null;
+          if (m) { li.appendChild(el("b", null, m[1] + " · " + m[2].replace(/_/g, " "))); li.appendChild(document.createTextNode(m[3])); }
+          else { li.textContent = text; }
+          box.appendChild(li); checkCount += 1;
+        });
+        ul.appendChild(box);
+      });
+    }
+    document.getElementById("checkshead").textContent = "Before you merge" + (checkCount ? " (" + checkCount + ")" : "");
     checks.hidden = !ul.firstChild;
+    var manual = data.manual, opened = null, ml = document.getElementById("manuallist");
+    items.forEach(function (r) { if (r.stage === "pull_request_opened" && !opened) { opened = r; } });
+    ml.replaceChildren();
+    if (manual && (Number(manual.median_ms) > 0 || Number(manual.pr_median_ms) > 0)) {
+      var took = opened && items.length ? Date.parse(opened.at) - Date.parse(items[0].at) : NaN;
+      var manualTile = function (cls, label, value, sub) {
+        var t = el("div", "mtile" + (cls ? " " + cls : ""));
+        t.appendChild(el("span", null, label)); t.appendChild(el("b", null, value)); t.appendChild(el("span", null, sub));
+        ml.appendChild(t);
+      };
+      manualTile("ok", "With VisionIQ", !isNaN(took) ? length(took) : done ? "-" : "running", !isNaN(took) ? "active to draft pull request" : done ? "no pull request in this run" : "so far");
+      if (Number(manual.pr_median_ms) > 0) { manualTile("", "Manual, median", length(Number(manual.pr_median_ms)) + " approx", "active to first pull request" + (manual.pr_bugs ? ", " + count(manual.pr_bugs, "bug") : "")); }
+      if (Number(manual.median_ms) > 0) { manualTile("", "Manual, median", length(Number(manual.median_ms)) + " approx", "active to resolved" + (manual.bugs ? ", " + count(manual.bugs, "bug") : "")); }
+    }
+    document.getElementById("manual").hidden = !ml.firstChild;
 
     // While the run is going, the steps follow the newest entry unless the reader has scrolled up
     // to read an earlier one. A finished run opens at its first step.
@@ -558,7 +622,7 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
       part("n-" + p[0], "node", mark, active === p[0] ? (activeModel || "working now") : seen[p[0]] ? "done" : p[2]);
       part("e-" + p[0], "edge", mark);
     });
-    // Tests ran on the developer machine: the sandbox had no part in this run.
+    // Tests ran on the VisionIQ fix machine: the sandbox had no part in this run.
     if (seen.developer_machine && !seen.sandbox) { part("n-sandbox", "node", "off", "not used this run"); }
     part("n-ticket", "node", picked ? "seen" : "", run.ticket ? "#" + run.ticket : "Azure DevOps");
     part("n-pr", "node", pull ? "seen" : "", pull ? "draft " + pull : done && data.has_fix_run ? "not opened" : "for an engineer to review");
@@ -587,17 +651,23 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
         : i === reached && !done && !isNaN(start) ? "running, " + minutesSince(marks[i][0].at) + " min so far" : "–";
     });
 
-    var calls = 0, tokens = 0, runs = 0;
+    var calls = 0, tokens = 0, runs = 0, machineTokens = 0, cached = 0;
     items.forEach(function (r) {
       var f = r.facts || {};
       if (r.status === "started") { return; }
       if (r.stage === "model_call") { calls += 1; tokens += (Number(f.input_tokens) || 0) + (Number(f.output_tokens) || 0); }
+      if (r.stage === "machine_fix_done" || r.stage === "machine_review_done" || r.stage === "machine_correct_done") {
+        machineTokens += Number(f.tokens) || 0; cached += Number(f.cached_tokens) || 0;
+      }
       if (r.stage === "sandbox_run") { runs += 1; }
       // The machine's referee runs count as test runs.
       if ((r.stage === "test_checked" || r.stage === "fix_tested") && onMachine(r)) { runs += 1; }
     });
     document.getElementById("s-calls").textContent = calls;
-    document.getElementById("s-tokens").textContent = tokens.toLocaleString();
+    var allTokens = tokens + machineTokens, note = document.getElementById("s-cached");
+    document.getElementById("s-tokens").textContent = allTokens ? short(allTokens) : "0";
+    note.textContent = cached ? short(cached) + " (" + Math.round(cached * 100 / allTokens) + "%) read from cache" : "";
+    note.hidden = !cached;
     document.getElementById("s-runs").textContent = runs;
     document.getElementById("s-files").textContent = committed ? list((committed.facts || {}).files).length : "-";
     began = items.length ? Date.parse(items[0].at) : NaN;
@@ -641,23 +711,24 @@ footer{margin-top:16px;color:var(--soft);font-size:12px}
     var testName = test ? String((test.facts || {}).test_id || "").split(" > ").pop() : "";
     tile(0, test || red ? "red" : "", test ? "Fails" : red ? "Fails, checking" : null,
       test ? "The defect is shown by a test" : red ? "The test failed on the current code; running it again to be sure" : "A test that shows the defect",
-      test && test.machine ? "The new tests fail on the original code (reported by the automatic test check on the developer machine)."
+      test && test.machine ? "The new tests fail on the original code (reported by the automatic test check on the VisionIQ fix machine)."
         : test ? (testName || (test.facts || {}).test_path || "The test") + " fails on the current code." : "It must fail on the current code, for the reason the ticket gives.");
     tile(1, green ? (green.status === "done" ? "green" : "red") : "", green ? (green.status === "done" ? "Passes" : "Still fails") : null,
       green ? (green.status === "done" ? "The same test passes with the change" : "The test still fails with the change") : "A change that makes that test pass",
-      green ? (onMachine(green) ? "Reported by the automatic test check on the developer machine (no AI); VisionIQ did not run it again." : "Checked in the sandbox on the changed code.") : null);
-    tile(2, suite ? (suite.status === "done" ? "green" : "red") : cut ? "amber" : "", suite ? words((suite.facts || {}).outcome) : cut ? "Not completed" : held || unproven ? "Not run" : null,
+      green ? (onMachine(green) ? "Tested by the automatic test check on the VisionIQ fix machine (no AI)." : "Checked in the sandbox on the changed code.") : null);
+    tile(2, suite ? (suite.status === "done" ? "green" : "red") : cut ? "amber" : "", suite ? ((suite.facts || {}).outcome === "PASS" ? "Passes" : words((suite.facts || {}).outcome)) : cut ? "Not completed" : held || unproven ? "Not run" : null,
       suite ? "Other tests" : "Other tests still pass",
       suite && (suite.facts || {}).cases != null ? count((suite.facts || {}).cases, "test") + " run" + (Number((suite.facts || {}).broken) ? ", " + (suite.facts || {}).broken + " broken by the change" : "")
         + (Number((suite.facts || {}).already_failing) ? "; " + (suite.facts || {}).already_failing + " already failing before" : "")
-        : cut ? "The other tests did not finish before the deadline, so nothing shows the rest of the project still works. The fix is not verified."
+        : cut ? "The other tests did not finish before the deadline, so an engineer checks the rest of the project."
         : unproven ? "Not run: the new tests did not prove the fix, so it cannot be taken."
         : held ? "Not run: the fix was held, so the other tests were skipped." : null);
     tile(3, pull ? "green" : held ? "red" : "", pull ? "PR " + pull : held ? "Held" : end ? words((end.facts || {}).verdict) : null,
       pull ? "Draft pull request for an engineer" : held ? "Held for an engineer, no pull request" : end ? "Result of the fix run" : "A draft pull request for an engineer to review",
       held ? count((held.facts || {}).problems, "problem") + " from the second-pass review, listed in the comment on the ticket."
         : late ? "Not used: the machine's result came after VisionIQ stopped waiting."
-        : end && list((end.facts || {}).reason_codes).length ? "Why: " + list((end.facts || {}).reason_codes).map(reason).join(", ") : null);
+        : end && list((end.facts || {}).reason_codes).length ? (pull ? "For the engineer to confirm:\n" : "Why:\n")
+          + list((end.facts || {}).reason_codes).map(function (c) { var s = reason(c); return "• " + s.charAt(0).toUpperCase() + s.slice(1) + "."; }).join("\n") : null);
   }
 
   function part(id, kind, mark, sub) {

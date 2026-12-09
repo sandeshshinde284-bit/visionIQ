@@ -79,6 +79,8 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<VisionIQ.Api.Features.RunPage.IRunPageReader>(services =>
     new VisionIQ.Api.Features.RunPage.PostgresRunPageReader(
         services.GetRequiredService<NpgsqlDataSource>(), services.GetRequiredService<TimeProvider>(), pickup?.Policy));
+builder.Services.AddSingleton(services =>
+    VisionIQ.Api.Features.RunPage.AdoManualFixBaseline.Create(builder.Configuration, services, pickup?.Policy));
 // BRF-05 brief delivery: off unless BRIEF_PUBLISH_MODE is record or ado (ado also needs ADO_COMMENT_PAT).
 builder.Services.AddBriefPublishing(builder.Configuration, pickup?.Policy);
 // DEF-05 draft pull requests: off unless FIX_PR_MODE is record or ado (ado also needs ADO_PR_PAT).
